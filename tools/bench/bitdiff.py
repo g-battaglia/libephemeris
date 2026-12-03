@@ -232,12 +232,9 @@ def capture(options):
     extended = profile == "leb-extended-indexed"
     iers = bool(spec["public"].get("iers"))
     build = identity(options.wheel, options.commit, options.build_options)
-    build["leb_cache_mib"] = os.environ.get("LIBEPHEMERIS_LEB_CACHE_MB")
     build["leb_reader"] = os.environ.get("LIBEPHEMERIS_LEB_READER")
     build["shared_leb_medium"] = "LIBEPHEMERIS_LEB_SHARED_DIR" in os.environ
-    build["positional_centers"] = (
-        os.environ.get("LIBEPHEMERIS_EXPERIMENTAL_POSITIONAL_CENTERS") == "1"
-    )
+    build["apfs_leb_medium"] = os.environ.get("LIBEPHEMERIS_LEB_APFS_SNAPSHOT") == "1"
     if options.role == "baseline" and build["version"] != "4.0.0":
         raise PrerequisiteError("baseline interpreter must have the published 4.0.0 wheel")
     part = options.output.with_suffix(".partial")
@@ -291,10 +288,6 @@ def capture(options):
                     fn(*args)  # Fail loudly if either required preflight call failed.
                 if index == 0 and (mode, tier) == ("leb", "medium") and build["shared_leb_medium"]:
                     shared_medium_identity()
-                if index == 0 and mode != "skyfield" and build["leb_cache_mib"] is not None:
-                    usage = eph.get_leb_cache_usage()
-                    if usage is None or usage[1] != int(build["leb_cache_mib"]) * 1024**2:
-                        raise PrerequisiteError("candidate did not activate the requested LEB process cache")
                 row = [mode, tier, index, api, encode(args), result]
                 print(dump(row), file=out)
                 coverage[f"{mode}/{tier}/{api}"] += 1
@@ -406,9 +399,14 @@ def run(options):
         raise PrerequisiteError("the extended comparison requires the indexed reader")
     if options.iers_data and not extended:
         raise PrerequisiteError("--iers-data is supported by the extended indexed profile")
+    if options.candidate_apfs_snapshot and (
+        sys.platform != "darwin" or "leb" not in modes or "medium" not in tiers
+        or options.leb_reader == "indexed"
+    ):
+        raise PrerequisiteError("APFS snapshot comparison requires macOS and owned leb/medium coverage")
     if options.candidate_shared_leb and (
         sys.platform != "linux" or "leb" not in modes or "medium" not in tiers
-        or options.leb_reader == "indexed" or options.candidate_cache_mib is not None
+        or options.leb_reader == "indexed"
     ):
         raise PrerequisiteError("shared LEB needs Linux, leb/medium coverage and the ordinary cache")
     matrix = list(itertools.product(modes, tiers))
@@ -441,10 +439,8 @@ def run(options):
                 env["LIBEPHEMERIS_LEB_READER"] = options.leb_reader or "indexed"
             if iers:
                 env["LIBEPHEMERIS_IERS_AUTO_DOWNLOAD"] = "false"
-            if role == "candidate" and options.candidate_cache_mib is not None:
-                env["LIBEPHEMERIS_LEB_CACHE_MB"] = str(options.candidate_cache_mib)
-            if role == "candidate" and options.candidate_positional_centers:
-                env["LIBEPHEMERIS_EXPERIMENTAL_POSITIONAL_CENTERS"] = "1"
+            if role == "candidate" and options.candidate_apfs_snapshot:
+                env["LIBEPHEMERIS_LEB_APFS_SNAPSHOT"] = "1"
             if role == "candidate" and options.candidate_shared_leb:
                 env["LIBEPHEMERIS_LEB_SHARED_DIR"] = str(shared)
             with (options.output / f"{role}.log").open("w", encoding="utf-8", buffering=1) as log:
@@ -477,10 +473,10 @@ def main():
     runner.add_argument("--data", type=Path, required=True)
     runner.add_argument("--output", type=Path, required=True)
     runner.add_argument("--iers-data", type=Path, help="use the same captured IERS files in both builds")
-    runner.add_argument("--candidate-cache-mib", type=int)
     runner.add_argument("--leb-reader", choices=("owned", "indexed"),
                         help="use this LEB acquisition policy in both processes")
-    runner.add_argument("--candidate-positional-centers", action="store_true")
+    runner.add_argument("--candidate-apfs-snapshot", action="store_true",
+                        help="opt the macOS candidate into the discovered medium snapshot")
     runner.add_argument("--candidate-shared-leb", action="store_true")
     for role in ("baseline", "candidate"):
         runner.add_argument(f"--{role}", type=Path, required=True)
@@ -500,8 +496,6 @@ def main():
     options = cli.parse_args()
     try:
         if options.action == "run":
-            if options.candidate_cache_mib is not None and options.candidate_cache_mib < 0:
-                cli.error("the candidate cache size must be nonnegative")
             return run(options)
         if options.action == "capture":
             capture(options)

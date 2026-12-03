@@ -7,6 +7,7 @@ explicit maintainer action: it verifies the frozen files and asks for a token.
 
 from __future__ import annotations
 
+import argparse
 from email.parser import BytesParser
 import hashlib
 import json
@@ -81,13 +82,15 @@ def on_pypi(version: str) -> bool:
         raise
 
 
-def checked_head() -> str:
+def checked_head(require_push_workflow: bool = True) -> str:
     """Require a clean checkout and the same commit on the remote branch."""
     if output(["git", "-C", ROOT, "status", "--porcelain"]):
         raise ReleaseError("commit or stash local changes before preparing a release")
     branch = output(["git", "-C", ROOT, "branch", "--show-current"])
-    if branch not in ("main", "beta-v4") and not branch.startswith("release/"):
-        raise ReleaseError("check out a branch built by CI: main, beta-v4 or release/*")
+    if not branch:
+        raise ReleaseError("check out the pushed candidate branch")
+    if require_push_workflow and branch not in ("main", "beta-v4") and not branch.startswith("release/"):
+        raise ReleaseError("pass --ci-run with the manual wheel run for this branch")
     sha = output(["git", "-C", ROOT, "rev-parse", "HEAD"])
     remote = output(["git", "-C", ROOT, "ls-remote", "origin", f"refs/heads/{branch}"]).split()
     if remote[:1] != [sha]:
@@ -125,6 +128,14 @@ def find_run(sha: str) -> str:
             return str(max(item["databaseId"] for item in runs))
         time.sleep(10)
     raise ReleaseError(f"no {WORKFLOW} run for {sha[:12]}: push the candidate to a CI branch")
+
+
+def check_manual_run_source(run_id: int, sha: str) -> None:
+    record = json.loads(output(["gh", "api", f"repos/{REPO}/actions/runs/{run_id}"]))
+    if (record["path"], record["event"], record["head_sha"]) != (
+        f".github/workflows/{WORKFLOW}", "workflow_dispatch", sha,
+    ):
+        raise ReleaseError("the selected run must be the manual wheel workflow for this exact commit")
 
 
 def check_ci_run(record: dict, sha: str) -> None:
@@ -279,15 +290,19 @@ uv publish --trusted-publishing never --publish-url https://upload.pypi.org/lega
     publisher.chmod(0o700)
 
 
-def prepare() -> None:
+def prepare(ci_run: int | None = None) -> None:
     if sys.platform != "darwin":
         raise ReleaseError("prepare on macOS; CI provides the native Linux/Windows wheels")
-    sha = checked_head()
+    sha = checked_head(require_push_workflow=ci_run is None)
     tag = release_tag(sha)
     work = ROOT / "target/pypi-release" / sha[:12]
     if work.exists():
         raise ReleaseError(f"{work} already exists: preserve/review it; never rebuild release files in place")
-    run_id = find_run(sha)
+    if ci_run is None:
+        run_id = find_run(sha)
+    else:
+        check_manual_run_source(ci_run, sha)
+        run_id = str(ci_run)
     print(f"CI run: https://github.com/{REPO}/actions/runs/{run_id}", flush=True)
     (work / "reports").mkdir(parents=True)
     local = work / "local"
@@ -350,11 +365,11 @@ def prepare() -> None:
 
 
 def main() -> int:
-    if sys.argv[1:]:
-        print(__doc__)
-        return 0 if sys.argv[1:] in (["-h"], ["--help"]) else 2
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ci-run", type=int, help="manual wheel workflow run for the pushed commit")
+    options = parser.parse_args()
     try:
-        prepare()
+        prepare(options.ci_run)
     except (ReleaseError, subprocess.CalledProcessError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

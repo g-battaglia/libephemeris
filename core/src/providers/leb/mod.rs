@@ -80,7 +80,7 @@ mod bundled;
 #[cfg(feature = "bundled-data")]
 pub use bundled::bundled_base_core;
 #[cfg(feature = "bundled-data")]
-pub(crate) use bundled::{bundled_base_core_with_process_cache, exact_installed_base};
+pub(crate) use bundled::exact_installed_base;
 
 /// Common header size in bytes (`<4sIIIdddI20s`).
 pub const HEADER_SIZE: usize = 64;
@@ -830,8 +830,6 @@ impl LebFile {
 mod access;
 mod access_api;
 mod packing;
-mod process_cache;
-pub(crate) use process_cache::{configured_cache, process_cache_usage, set_process_cache_bytes};
 mod resources;
 pub(crate) use access::LebSource;
 pub use access::{IndexedLimits, LebReadPolicy};

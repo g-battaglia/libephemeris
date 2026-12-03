@@ -197,7 +197,7 @@ instead of being rebuilt for each request.
 | `auto` | 787 µs | 1.07 ms |
 | `skyfield` | 1.64 ms | 1.77 ms |
 
-These are medians for the published Python 4.0.0 wheel on an Apple M5 Pro
+The table gives the baseline on the published Python 4.0.0 wheel on an Apple M5 Pro
 with CPython 3.12.13. Each case uses five fresh processes with 300 charts
 per process. A chart computes Sun–Pluto and the true node with
 `FLG_SWIEPH | FLG_SPEED` (258), followed by Placidus houses. The driver uses

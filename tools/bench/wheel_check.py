@@ -93,8 +93,6 @@ def main():
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
     parser.add_argument("--reference-wheel", type=lambda p: Path(p).resolve())
     parser.add_argument("--reference-commit")
-    parser.add_argument("--candidate-cache-mib", type=int)
-    parser.add_argument("--candidate-positional-centers", action="store_true")
     parser.add_argument("--candidate-shared-leb", action="store_true")
     parser.add_argument("--leb-reader", choices=("owned", "indexed"))
     parser.add_argument("--indexed-memory", action="store_true")
@@ -155,10 +153,6 @@ def main():
             "--candidate-wheel", str(candidate_wheel), "--candidate-commit", candidate_commit,
             "--candidate-build-options", "maturin build --release --locked (wheel matrix)",
         ]
-        if options.candidate_cache_mib is not None:
-            candidate_args.extend(("--candidate-cache-mib", str(options.candidate_cache_mib)))
-        if options.candidate_positional_centers:
-            candidate_args.append("--candidate-positional-centers")
         if options.candidate_shared_leb:
             candidate_args.append("--candidate-shared-leb")
         comparison = subprocess.run(candidate_args, cwd=root).returncode
@@ -193,10 +187,6 @@ def main():
             ]
             if options.leb_reader:
                 benchmark.extend(("--leb-reader", options.leb_reader))
-            if role == "candidate" and options.candidate_cache_mib is not None:
-                benchmark.extend(("--leb-cache-mib", str(options.candidate_cache_mib)))
-            if role == "candidate" and options.candidate_positional_centers:
-                benchmark.append("--positional-centers")
             if role == "candidate" and options.candidate_shared_leb and options.linux_memory_case == "leb/medium":
                 benchmark.append("--shared-leb-medium")
             if options.linux_memory:

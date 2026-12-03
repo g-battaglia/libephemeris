@@ -29,14 +29,6 @@ on:
         description: Compare against 4.0.0 with the pinned SPK center correction
         type: boolean
         default: false
-      candidate_cache_mib:
-        description: Optional LEB process cache budget for candidate only
-        type: string
-        default: ''
-      candidate_positional_centers:
-        description: Enable the positional center experiment only on the candidate
-        type: boolean
-        default: false
       compare_indexed_leb:
         description: Use the indexed LEB reader on both sides of the comparison
         type: boolean
@@ -238,8 +230,6 @@ jobs:
           BITDIFF_PROFILE: ${{ inputs.bitdiff_profile || 'smoke' }}
           BITDIFF_CORRECTED_REFERENCE: ${{ inputs.corrected_spk_reference }}
           PYTHON_312: ${{ steps.python312.outputs.python-path }}
-          BITDIFF_CACHE_MIB: ${{ inputs.candidate_cache_mib }}
-          BITDIFF_POSITIONAL_CENTERS: ${{ inputs.candidate_positional_centers }}
           BITDIFF_INDEXED_LEB: ${{ inputs.compare_indexed_leb }}
           BITDIFF_SHARED_LEB: ${{ inputs.candidate_shared_leb && runner.os == 'Linux' }}
           BITDIFF_INDEXED_MEMORY: ${{ inputs.indexed_memory && runner.os == 'Linux' }}
@@ -252,12 +242,6 @@ jobs:
             reference=(fixed-reference/dist/*.whl)
             args+=(--reference-wheel "${reference[0]}"
                    --reference-commit "$(git -C fixed-reference rev-parse HEAD)")
-          fi
-          if [[ -n "$BITDIFF_CACHE_MIB" ]]; then
-            args+=(--candidate-cache-mib "$BITDIFF_CACHE_MIB")
-          fi
-          if [[ "$BITDIFF_POSITIONAL_CENTERS" == true ]]; then
-            args+=(--candidate-positional-centers)
           fi
           if [[ "$BITDIFF_INDEXED_LEB" == true ]]; then
             args+=(--leb-reader indexed)

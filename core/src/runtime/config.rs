@@ -386,30 +386,6 @@ impl Runtime {
         Ok(())
     }
 
-    /// Opt owned runtime readers into the process-wide decoded coefficient
-    /// budget, or resize it. Zero disables retention. Existing managed images
-    /// share the new limit immediately.
-    pub fn set_leb_cache_bytes(&self, bytes: usize) {
-        crate::leb::set_process_cache_bytes(bytes);
-        self.edit().invalidate_readers();
-    }
-
-    /// `(retained bytes, budget bytes, entry count)` for the process pool.
-    /// Explicit SDK-owned and indexed readers use their own limits.
-    pub fn leb_cache_usage(&self) -> Option<(usize, usize, usize)> {
-        crate::leb::process_cache_usage()
-    }
-
-    /// Resolve the optional process budget without opening data.
-    pub(crate) fn configured_leb_cache_bytes(&self) -> Result<Option<usize>> {
-        let state = self.lock();
-        state
-            .reloaded_sources
-            .as_ref()
-            .unwrap_or(&self.sources)
-            .leb_cache_bytes()
-    }
-
     /// Select an explicit local LEB path, or remove that override with `None`.
     ///
     /// `None` resumes captured file selection and then ordinary discovery; it
@@ -967,7 +943,7 @@ impl Runtime {
         let session = if body == crate::constants::ECL_NUT {
             self.model_session()?
         } else {
-            self.scalar_position_session(resources)?
+            self.shared_session_for(resources)?
         };
         let mut position = session.position_with_native_minor_and_main_image(
             &supplier,
@@ -2052,6 +2028,57 @@ mod tests {
             matches!(error.primary_error(), Error::ResourceLimit { .. }),
             "{error:?}"
         );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a pinned medium core and an APFS temporary directory"]
+    fn medium_apfs_snapshot_requires_opt_in_and_automatic_discovery() {
+        let source = std::env::var_os("LIBEPHEMERIS_TEST_MEDIUM_CORE").unwrap();
+        let directory = discovery_directory("medium-apfs-opt-in");
+        std::fs::create_dir(directory.join("leb")).unwrap();
+        let medium = directory.join("leb/medium_core.leb2");
+        std::fs::copy(source, &medium).unwrap();
+        let mut reference = None;
+        for setting in [None, Some("0"), Some("1")] {
+            let mut environment = std::collections::BTreeMap::from([
+                (
+                    "LIBEPHEMERIS_DATA_DIR".into(),
+                    directory.to_string_lossy().into_owned(),
+                ),
+                ("LIBEPHEMERIS_MODE".into(), "leb".into()),
+                ("LIBEPHEMERIS_PRECISION".into(), "medium".into()),
+                ("LIBEPHEMERIS_NETWORK_POLICY".into(), "sealed".into()),
+                ("LIBEPHEMERIS_IERS_DELTA_T".into(), "0".into()),
+            ]);
+            if let Some(value) = setting {
+                environment.insert("LIBEPHEMERIS_LEB_APFS_SNAPSHOT".into(), value.into());
+            }
+            let runtime =
+                Runtime::with_sources(ConfigurationSources::load(environment, None, None));
+            let session = runtime.session().unwrap();
+            let image = session
+                .context()
+                .leb_files()
+                .iter()
+                .find(|image| image.path().ends_with("medium_core.leb2"))
+                .unwrap();
+            assert_eq!(image.allocated_image_bytes() == 0, setting == Some("1"));
+            let position = session
+                .calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED)
+                .unwrap();
+            if let Some(expected) = &reference {
+                assert_eq!(&position, expected);
+            } else {
+                reference = Some(position);
+            }
+            if setting == Some("1") {
+                runtime.set_leb_file(Some(medium.clone()));
+                let explicit = runtime.session().unwrap();
+                assert!(explicit.context().leb_files()[0].allocated_image_bytes() > 0);
+            }
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 

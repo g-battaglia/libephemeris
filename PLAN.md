@@ -19,15 +19,27 @@ recorded in the qualification summary.
 
 ## Python 4.1.0 candidate
 
-The candidate pairs Python 4.1.0 with Rust core 1.1.0 and the published
-1.0.0 data crate. It uses the existing LEB files and indexed cache default.
+The candidate pairs Python 4.1.0 with Rust core 1.1.0 and the bundled
+1.0.0 data crate. It uses the existing LEB files and the 8 MiB indexed
+cache default.
 Owned Delta-T queries borrow the original row bytes and call the common
 interpolator. Catalog scans group positional reads within the configured
 range limit. Name lookup uses the generated stable catalog order, including
 first-match precedence for equal normalized names. Numeric IDs, generator
 inputs and stored astronomical measurements retain their release values.
 
-On macOS ARM64 the installed 4.1.0 candidate matched the published 4.0.0
+The release review retained the per-image cache for owned readers and the
+verified owned path for automatic SPK centers. Both experimental paths
+described later were removed from the candidate and the benchmark switches.
+Mac APFS snapshots and Linux sealed sharing require [explicit configuration](docs/data.md#large-leb-files).
+The SPK role-retention fix is included and documented in the release notes.
+
+The following measurements and qualifications identify the preceding
+candidate at `5a6c54ff` or the individual revisions stated in the reports.
+The [PR](https://github.com/g-battaglia/libephemeris/pull/87) records the
+test and artifact identities for the final commit.
+
+On macOS ARM64 the preceding 4.1.0 wheel matched the published 4.0.0
 wheel on all 2,100,000 full-corpus calls and 350,000 cumulative
 extended/indexed calls with the local IERS snapshot. Another 16,734
 public Python results covered both readers, every built-in star ID and
@@ -51,14 +63,14 @@ These are operation-level measurements taken while other validation was
 active. The separate container results below describe whole charts and
 process memory. The published data-v4 manifest and LEB files require no migration.
 
-The external Kerykeion test fixture registry recognizes 4.0.0 and
-requires a reviewed model entry for 4.1.0. It stops three modules at
-collection and rejects further fixture-backed cases. In an independent
-replay, 82 complete subject/Arabic-part outputs from its own recipes were
-byte-identical between the two installed versions in extended/indexed
-mode. The consumer registry qualification stays open. The external
-scientific pytest comparison matched the published outcome on all
-21,359 case IDs, including pre-existing failures.
+The [Kerykeion qualification branch](https://github.com/g-battaglia/kerykeion/commit/bbbbf8dc81ab0f1eff3edc5ded4c0379f10d717d)
+reproduced its frozen references with the preceding 4.1.0 wheel. The API v6
+registry still recognizes Kerykeion 6.1.0 with LibEphemeris 4.0.0.
+An independent replay with the v6 lock reproduced all 119 frozen JSON and
+SVG files across 94 scenarios. Adoption requires a reviewed registry entry
+and dependency update in that consumer. The external scientific pytest
+comparison matched the published outcome on all 21,359 case IDs, including
+pre-existing failures.
 
 To reproduce the numerical gates with isolated installed wheels, run the
 `full` and `leb-extended-indexed` profiles documented in
@@ -67,7 +79,7 @@ directory on both sides and pass the IERS directory to the extended
 profile. The local logs, direct replays, wheel checksums and raw timing
 samples are under `target/bench/v410/`.
 
-## Current qualification
+## Qualification and measurements on the preceding candidate
 
 The draft combines the measurement harness and the measured Phase 1 changes.
 The release comparison is direct against the published 4.0.0 wheel on
@@ -86,9 +98,9 @@ Local runs use the application image's observed IERS snapshot.
 | Mode and case | Measured memory result | Timing context |
 | --- | --- | --- |
 | LEB base, Linux ARM64, eight workers | Summed PSS 259 → 186 MB | Default bundled reader |
-| LEB medium, macOS, eight workers | Physical footprint 526 → 198 MB | Random chart median 597 → 626 µs, warm first call 3.66 → 16.19 ms |
+| LEB medium, macOS, eight workers, with APFS snapshot | Physical footprint 526 → 198 MB | Random chart median 597 → 626 µs, warm first call 3.66 → 16.19 ms |
 | LEB medium, Linux ARM64, eight workers | Default reader flat. Opt-in compressed sharing PSS 443 → 183 MB and cgroup anon + file 516 → 255 MB | Opt-in warm first call 13.6 → 30.9 ms on the ordinary owned reader |
-| Auto medium, Linux x86-64, eight workers | Default storage PSS 4.76 → 3.16 GB. Experimental positional comparison 4.76 → 1.55 GB | Separate opt-in positional center policy |
+| Auto medium, Linux x86-64, eight workers | Default storage PSS 4.76 → 3.16 GB | Paired published and candidate wheels |
 | Skyfield medium, Linux x86-64, eight workers | Summed PSS 5.29 → 2.73 GB | Paired macOS chart timing separately showed roughly 40% lower median |
 | LEB extended/indexed, application, one web worker | Container usage 279.8 → 277.9 MB at idle and 306.6 → 307.8 MB at nominal 10 requests/s | CPU 39.9 → 39.6 ms/success, HTTP p95 169.6 → 167.2 ms at that load |
 

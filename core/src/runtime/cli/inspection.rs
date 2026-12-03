@@ -23,9 +23,15 @@ const CONFIG_ENV_VARS: &[(&str, &str)] = &[
     (IERS_DELTA_T_ENV_VAR, "IERS Delta-T override"),
     (NETWORK_POLICY_ENV_VAR, "network policy override"),
     ("LIBEPHEMERIS_LEB", "explicit coefficient image"),
+    #[cfg(target_os = "macos")]
     (
-        "LIBEPHEMERIS_LEB_CACHE_MB",
-        "process coefficient cache budget in MiB",
+        "LIBEPHEMERIS_LEB_APFS_SNAPSHOT",
+        "opt-in APFS medium snapshot",
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "LIBEPHEMERIS_LEB_SHARED_DIR",
+        "opt-in sealed medium sharing directory",
     ),
     ("LIBEPHEMERIS_EPHEMERIS", "main kernel selection"),
     (
@@ -114,16 +120,13 @@ pub(super) fn run_status(
     json: bool,
     verbose: i32,
 ) -> i32 {
-    let configured =
-        crate::config::Runtime::with_sources(crate::config::ConfigurationSources::discover());
-    let outcome = configured.configured_leb_cache_bytes().and_then(|budget| {
-        let runtime =
-            provision::configured_runtime_from(data_dir.as_deref().map(Path::new), configured)?;
-        if let Some(tier) = tier {
-            runtime.set_precision_tier(tier.name())?;
-        }
-        runtime.data_status_text_with_cache_config(json, verbose, budget)
-    });
+    let outcome =
+        provision::configured_runtime(data_dir.as_deref().map(Path::new)).and_then(|runtime| {
+            if let Some(tier) = tier {
+                runtime.set_precision_tier(tier.name())?;
+            }
+            runtime.data_status_text(json, verbose)
+        });
     match outcome {
         Ok(text) => {
             println!("{text}");

@@ -43,6 +43,11 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 .venv/bin/python tools/release/prepare_pypi_release.py
 ```
 
+To prepare from an existing pull request branch, dispatch the wheel workflow
+on the pushed commit and pass its run ID with `--ci-run`. The preparer
+checks the selected workflow and commit before it builds the local files.
+The installed wheel and archive checks apply on either branch.
+
 The script stops at the first problem. It:
 
 1. requires a clean, pushed HEAD and a source tag that does not identify another commit;

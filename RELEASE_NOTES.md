@@ -2,7 +2,22 @@
 
 ## Python 4.1.0 release preparation
 
-Python 4.1.0 uses Rust core 1.1.0 and bundled data 1.0.0. Existing installations can keep their LEB files, configuration and public API calls. This release improves indexed coefficient decoding, SPK storage, stored Delta-T queries and fixed-star lookups. The [performance plan](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/PLAN.md) records the workloads, memory trade-offs and qualification results.
+Python 4.1.0 uses Rust core 1.1.0 and bundled data 1.0.0. It uses the
+existing data-v4 LEB files and improves indexed coefficient decoding, SPK
+storage, stored Delta-T queries and fixed-star lookups.
+
+Automatic planet-center registrations now survive SPK image replacement.
+This fixes a process-dependent result in `auto` that affected the published
+Windows 4.0.0 wheel. Windows Auto qualification uses the corrected 4.0.0
+reference at commit `d86cea0f`. Extended indexed LEB qualification compares
+directly with the published 4.0.0 wheel.
+
+The pinned medium LEB core supports optional storage policies for
+multiprocess use. On macOS, `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` enables a
+private clone. On Linux, `LIBEPHEMERIS_LEB_SHARED_DIR` opts into sharing a
+kernel-sealed image. Both options add verification work at first use.
+See the [data guide](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/docs/data.md#large-leb-files)
+and [benchmark setup](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/tools/bench/README.md).
 
 ## Python 4.0.0 release history
 

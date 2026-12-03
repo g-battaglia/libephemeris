@@ -18,19 +18,13 @@ use libephemeris_core_data::BASE_CORE_LEB2 as BASE;
 /// Returned clones retain the immutable data independently of runtime resets.
 pub fn bundled_base_core() -> Result<LebFile> {
     static READER: OnceLock<Result<LebFile>> = OnceLock::new();
-    bundled_reader(&READER, || {
-        LebFile::from_static_bytes("bundled/base_core.leb2".into(), BASE)
-    })
-}
-
-pub(crate) fn bundled_base_core_with_process_cache(
-    pool: std::sync::Arc<super::process_cache::ProcessCache>,
-) -> Result<LebFile> {
-    static READER: OnceLock<Result<LebFile>> = OnceLock::new();
-    bundled_reader(&READER, || {
-        LebFile::from_static_bytes("bundled/base_core.leb2".into(), BASE)
-            .map(|file| file.with_process_cache(pool))
-    })
+    READER
+        .get_or_init(|| {
+            let file = LebFile::from_static_bytes("bundled/base_core.leb2".into(), BASE)?;
+            pin_digest(&file);
+            Ok(file)
+        })
+        .clone()
 }
 
 /// Reuse the executable's immutable payload for an exact installed copy.
@@ -59,18 +53,6 @@ pub(crate) fn exact_installed_base(path: &Path) -> Result<Option<LebFile>> {
     let image = LebFile::from_static_bytes(path.to_string_lossy().into_owned(), BASE)?;
     pin_digest(&image);
     Ok(Some(image))
-}
-
-fn bundled_reader(
-    cell: &'static OnceLock<Result<LebFile>>,
-    open: impl FnOnce() -> Result<LebFile>,
-) -> Result<LebFile> {
-    cell.get_or_init(|| {
-        let file = open()?;
-        pin_digest(&file);
-        Ok(file)
-    })
-    .clone()
 }
 
 fn pin_digest(file: &LebFile) {
