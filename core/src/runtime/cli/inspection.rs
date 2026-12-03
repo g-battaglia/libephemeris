@@ -23,6 +23,16 @@ const CONFIG_ENV_VARS: &[(&str, &str)] = &[
     (IERS_DELTA_T_ENV_VAR, "IERS Delta-T override"),
     (NETWORK_POLICY_ENV_VAR, "network policy override"),
     ("LIBEPHEMERIS_LEB", "explicit coefficient image"),
+    #[cfg(target_os = "macos")]
+    (
+        "LIBEPHEMERIS_LEB_APFS_SNAPSHOT",
+        "opt-in APFS medium snapshot",
+    ),
+    #[cfg(target_os = "linux")]
+    (
+        "LIBEPHEMERIS_LEB_SHARED_DIR",
+        "opt-in sealed medium sharing directory",
+    ),
     ("LIBEPHEMERIS_EPHEMERIS", "main kernel selection"),
     (
         "LIBEPHEMERIS_AUTO_SPK",

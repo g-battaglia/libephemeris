@@ -1,6 +1,25 @@
-# LibEphemeris 4.0.0 — native Rust rewrite
+# LibEphemeris release notes
 
-**Stable release preparation:** Python `4.0.0`; Rust core/data `1.0.0`.
+## Python 4.1.0 release preparation
+
+Python 4.1.0 uses Rust core 1.1.0 and bundled data 1.0.0. It uses the
+existing data-v4 LEB files and improves indexed coefficient decoding, SPK
+storage, stored Delta-T queries and fixed-star lookups.
+
+Automatic planet-center registrations now survive SPK image replacement.
+This fixes a process-dependent result in `auto` that affected the published
+Windows 4.0.0 wheel.
+
+The pinned medium LEB core supports optional storage policies for
+multiprocess use. On macOS, `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` enables a
+private clone. On Linux, `LIBEPHEMERIS_LEB_SHARED_DIR` opts into sharing a
+kernel-sealed image. Both options add verification work at first use.
+See the [data guide](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/docs/data.md#large-leb-files)
+and [benchmark setup](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/tools/bench/README.md).
+
+## Python 4.0.0 release history
+
+**Previous stable preparation:** Python `4.0.0`; Rust core/data `1.0.0`.
 Source tag: `python-v4.0.0`. Earlier tags and published packages remain immutable.
 Registry publication and platform availability must be checked separately from
 these source notes. Preparing Python packages does not publish Rust crates.

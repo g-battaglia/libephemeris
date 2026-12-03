@@ -1963,7 +1963,11 @@ mod tests {
         let runtime = discovery_runtime(&directory);
         let owned = runtime.session().unwrap();
         let expected = owned.calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED).unwrap();
-        assert!(owned.context().leb_files()[0].allocated_image_bytes() > 0);
+        // Owned discovery can use an exact copy from the executable's static data.
+        // The policy distinction is a contiguous immutable snapshot.
+        let snapshot = &owned.context().leb_files()[0];
+        let retained_bytes = snapshot.bytes().unwrap();
+        assert!(!retained_bytes.is_empty());
         let expected_inventory = runtime.leb_inventory().unwrap();
         runtime
             .set_leb_read_policy(Some(LebReadPolicy::Indexed(IndexedLimits::default())))
@@ -1988,7 +1992,11 @@ mod tests {
         runtime
             .set_leb_read_policy(Some(LebReadPolicy::Owned))
             .unwrap();
-        assert!(runtime.session().unwrap().context().leb_files()[0].allocated_image_bytes() > 0);
+        let owned_again = runtime.session().unwrap();
+        assert!(
+            owned_again.context().leb_files()[0].bytes().unwrap() == retained_bytes,
+            "owned policy must restore the same contiguous snapshot"
+        );
         assert_eq!(
             indexed
                 .calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED)
@@ -2020,6 +2028,57 @@ mod tests {
             matches!(error.primary_error(), Error::ResourceLimit { .. }),
             "{error:?}"
         );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a pinned medium core and an APFS temporary directory"]
+    fn medium_apfs_snapshot_requires_opt_in_and_automatic_discovery() {
+        let source = std::env::var_os("LIBEPHEMERIS_TEST_MEDIUM_CORE").unwrap();
+        let directory = discovery_directory("medium-apfs-opt-in");
+        std::fs::create_dir(directory.join("leb")).unwrap();
+        let medium = directory.join("leb/medium_core.leb2");
+        std::fs::copy(source, &medium).unwrap();
+        let mut reference = None;
+        for setting in [None, Some("0"), Some("1")] {
+            let mut environment = std::collections::BTreeMap::from([
+                (
+                    "LIBEPHEMERIS_DATA_DIR".into(),
+                    directory.to_string_lossy().into_owned(),
+                ),
+                ("LIBEPHEMERIS_MODE".into(), "leb".into()),
+                ("LIBEPHEMERIS_PRECISION".into(), "medium".into()),
+                ("LIBEPHEMERIS_NETWORK_POLICY".into(), "sealed".into()),
+                ("LIBEPHEMERIS_IERS_DELTA_T".into(), "0".into()),
+            ]);
+            if let Some(value) = setting {
+                environment.insert("LIBEPHEMERIS_LEB_APFS_SNAPSHOT".into(), value.into());
+            }
+            let runtime =
+                Runtime::with_sources(ConfigurationSources::load(environment, None, None));
+            let session = runtime.session().unwrap();
+            let image = session
+                .context()
+                .leb_files()
+                .iter()
+                .find(|image| image.path().ends_with("medium_core.leb2"))
+                .unwrap();
+            assert_eq!(image.allocated_image_bytes() == 0, setting == Some("1"));
+            let position = session
+                .calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED)
+                .unwrap();
+            if let Some(expected) = &reference {
+                assert_eq!(&position, expected);
+            } else {
+                reference = Some(position);
+            }
+            if setting == Some("1") {
+                runtime.set_leb_file(Some(medium.clone()));
+                let explicit = runtime.session().unwrap();
+                assert!(explicit.context().leb_files()[0].allocated_image_bytes() > 0);
+            }
+        }
         std::fs::remove_dir_all(directory).unwrap();
     }
 

@@ -68,6 +68,8 @@ this uses `USERPROFILE` and the native profile API, not the working directory.
 | `LIBEPHEMERIS_AUTO_SPK` | Automatic minor-body SPK acquisition |
 | `LIBEPHEMERIS_STRICT_PRECISION` | Refuse approximate fallback |
 | `LIBEPHEMERIS_LEB_READER` | `owned` or `indexed` storage |
+| `LIBEPHEMERIS_LEB_APFS_SNAPSHOT` | Set to `1` on macOS to opt into a private snapshot of the pinned medium core |
+| `LIBEPHEMERIS_LEB_SHARED_DIR` | Linux opt-in directory for sharing the pinned medium core across processes |
 
 For deterministic offline work, set the network policy to `sealed`, select
 local resources and choose whether to use local IERS data. The
@@ -80,6 +82,46 @@ provisioning command requests a download. `allow` permits acquisition but does
 not itself start it. Avoid global configuration changes during concurrent work.
 
 ## Large LEB files
+
+`base_core.leb2` discovered at the configured data root can share the
+immutable base data built into the wheel. The runtime checks every byte
+against the bundled file and uses the shared bytes when they match. This
+preserves the discovered path and gives each admitted image a fresh
+coefficient cache. Explicit paths and indexed readers use their
+configured acquisition policy.
+
+On macOS, set `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` to hold the automatically
+discovered pinned medium core as a private APFS clone in LEB mode with the
+`owned` reader. The process temporary directory must allow cloning on the
+same filesystem as the ephemeris data. The runtime
+unlinks the clone, verifies its digest, and reads through the retained
+descriptor. Failed clone creation or verification falls back to the
+ordinary owned image. Explicit paths and indexed readers use their
+configured acquisition policy. A Rust caller borrowing the complete
+image materializes verified contiguous bytes on demand.
+
+On Apple Silicon, eight processes running 100,000 full-coverage medium
+charts each reduced the sampled footprint from 526 to 198 MB compared
+with the published 4.0.0 wheel. In a same-wheel comparison with the
+ordinary owned path, median random chart time rose from 597 to 626 µs
+and the warm-page first call from 3.7 to 16.2 ms.
+[Benchmark setup and input selection](../tools/bench/README.md#time-and-memory).
+
+On Linux, set `LIBEPHEMERIS_LEB_SHARED_DIR` in the environment or `.env`
+to the same existing absolute directory in every worker. Use a dedicated
+local runtime directory owned by the worker UID with permissions `0700`.
+Workers need a shared PID namespace and permission to open peers' file
+descriptors through `/proc`. This applies to the automatically discovered,
+pinned `medium_core.leb2` in sealed LEB mode using the ordinary `owned`
+cache. Explicit input files and indexed readers use their configured
+acquisition policy. Each worker verifies its source against the pinned
+image before using the immutable kernel-sealed copy. Workers unregister their
+own descriptors when they release the image. Later acquisitions can remove
+stale records and search for another peer within a 256-entry directory scan.
+The image digest identifies the lock and records, so workers using different
+image versions can use the same directory. Waiting for the acquisition lock
+can take up to two seconds. Unavailable coordination or failed source
+verification falls back to ordinary acquisition.
 
 `owned` retains a complete immutable snapshot. `indexed` keeps a read-only file
 descriptor, indexes and bounded decoded chunks:
@@ -121,3 +163,28 @@ Related runtime images share allocation-domain counters; do not sum them once
 per image. Independent opens need not share a budget. These limits do **not**
 bound process RSS, Python/SPK allocations or the OS cache. The static bundled
 image is already zero-copy and is not converted into an indexed file.
+
+### Measured multi-process LEB memory
+
+In sealed LEB mode on Linux, eight processes each calculated 100,000
+random charts with speeds over the covered portion of 1550–2650. The
+same wheel and released companion files were used for both readers.
+The indexed reader used `leb_limits.cache_bytes = 6291456` (6 MiB).
+The table reports steady proportional set size summed across all workers.
+
+| Tier | Linux ARM64, owned → indexed | Linux x86-64, owned → indexed |
+| --- | ---: | ---: |
+| Base | 254.3 → 229.8 MB | 257.4 → 232.2 MB |
+| Medium | 560.4 → 229.1 MB | 563.5 → 231.8 MB |
+
+PSS apportions shared resident pages across processes. The comparable
+macOS base run recorded summed RSS of 455.1 → 515.7 MB. Raw Linux
+artifacts include the 1/2/4/8-worker cases, opening peaks and the
+separate anonymous and file-backed counters.
+[Paired Linux reports](https://github.com/g-battaglia/libephemeris/actions/runs/43879751526).
+
+To run the same comparison from a source checkout, pass `--workload memory
+--window 1550-2650 --companions` to the benchmark driver. Use
+`--leb-reader owned` for one run and `--leb-reader indexed
+--indexed-cache-mib 6` for the other.
+[Benchmark setup](../tools/bench/README.md).

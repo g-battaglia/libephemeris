@@ -264,7 +264,37 @@ impl Runtime {
                 if let Some((_, image)) = state.reader.iter().find(|(loaded, _)| loaded == &path) {
                     image.clone()
                 } else {
-                    let image = match context.open_leb_file(&path) {
+                    let acquired = (|| {
+                        #[cfg(any(target_os = "macos", target_os = "linux"))]
+                        if matches!(policy, crate::leb::LebReadPolicy::Owned)
+                            && context.leb_file().is_none()
+                            && context.mode() == ProviderMode::SealedLeb
+                            && context.tier() == crate::context::Tier::Medium
+                            && path.file_name().and_then(|name| name.to_str())
+                                == Some("medium_core.leb2")
+                        {
+                            let sources = state.reloaded_sources.as_ref().unwrap_or(&self.sources);
+                            #[cfg(target_os = "macos")]
+                            let snapshot = sources
+                                .environment("LIBEPHEMERIS_LEB_APFS_SNAPSHOT")
+                                .filter(|&value| value == "1")
+                                .and_then(|_| LebFile::try_private_apfs_snapshot(&path));
+                            #[cfg(target_os = "linux")]
+                            let snapshot = sources
+                                .environment("LIBEPHEMERIS_LEB_SHARED_DIR")
+                                .and_then(|dir| {
+                                    LebFile::try_sealed_linux_medium_snapshot(
+                                        &path,
+                                        std::path::Path::new(dir),
+                                    )
+                                });
+                            if let Some(image) = snapshot {
+                                return Ok(image);
+                            }
+                        }
+                        context.open_leb_file(&path)
+                    })();
+                    let image = match acquired {
                         Ok(image) => image,
                         Err(error)
                             if guarded

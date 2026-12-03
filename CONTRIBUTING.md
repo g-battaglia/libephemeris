@@ -158,13 +158,12 @@ No private harness or local scientific data directory is required. On Windows,
 Git Bash's `HOME` is removed from child processes so discovery problems seen
 by ordinary PowerShell/cmd users are not hidden.
 
-The workflow has read-only repository permissions and no registry credentials,
-OIDC write permission, publication, repository mutations, execution of Rust
-tests or shared caches. Windows additionally type-checks all core targets,
-including ignored native tests, to catch Unix-only compilation assumptions.
-macOS builds, source-install checks and native Rust numerical qualification
-stay local. The workflow guard is a review aid, not a sandbox for arbitrary
-scripts.
+The workflow has read-only repository permissions. Linux runs focused native
+tests for the sealed LEB registry. Windows additionally type-checks all core
+targets, including ignored native tests, to catch Unix-only compilation
+assumptions. macOS builds, source-install checks and native Rust numerical
+qualification stay local. The workflow guard is a review aid for the
+build-and-test scope.
 
 ## Issues and pull requests
 

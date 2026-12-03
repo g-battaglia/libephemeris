@@ -18,6 +18,24 @@ PREPARE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PREPARE)
 
 
+@pytest.mark.parametrize("problem", [None, "path", "event", "head_sha"])
+def test_manual_run_must_build_the_same_commit_in_the_wheel_workflow(monkeypatch, problem):
+    sha = "a" * 40
+    record = {
+        "path": ".github/workflows/wheels.yml",
+        "event": "workflow_dispatch",
+        "head_sha": sha,
+    }
+    if problem is not None:
+        record[problem] = "unexpected"
+    monkeypatch.setattr(PREPARE, "output", lambda command: json.dumps(record))
+    if problem is None:
+        PREPARE.check_manual_run_source(12345, sha)
+    else:
+        with pytest.raises(PREPARE.ReleaseError, match="manual wheel workflow"):
+            PREPARE.check_manual_run_source(12345, sha)
+
+
 @pytest.mark.parametrize("problem", [None, "sha", "running", "conclusion", "missing_job", "failed_job"])
 def test_ci_gate_requires_the_exact_successful_native_matrix(problem):
     sha = "a" * 40
