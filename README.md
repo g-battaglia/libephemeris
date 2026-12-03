@@ -191,6 +191,8 @@ Calculation kernels, JPL/SPK evaluation, LEB reading and N-body integration all
 run in Rust. Immutable data and decoded caches are shared across contexts
 instead of being rebuilt for each request.
 
+### Published Python 4.0.0 baseline
+
 | Mode, base tier | Consecutive chart | Random-date chart |
 | --- | ---: | ---: |
 | `leb` | 118 µs | 606 µs |

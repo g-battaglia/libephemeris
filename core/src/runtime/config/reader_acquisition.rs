@@ -273,20 +273,19 @@ impl Runtime {
                             && path.file_name().and_then(|name| name.to_str())
                                 == Some("medium_core.leb2")
                         {
+                            let sources = state.reloaded_sources.as_ref().unwrap_or(&self.sources);
                             #[cfg(target_os = "macos")]
-                            let snapshot = state
-                                .reloaded_sources
-                                .as_ref()
-                                .unwrap_or(&self.sources)
+                            let snapshot = sources
                                 .environment("LIBEPHEMERIS_LEB_APFS_SNAPSHOT")
                                 .filter(|&value| value == "1")
                                 .and_then(|_| LebFile::try_private_apfs_snapshot(&path));
                             #[cfg(target_os = "linux")]
-                            let snapshot = std::env::var_os("LIBEPHEMERIS_LEB_SHARED_DIR")
+                            let snapshot = sources
+                                .environment("LIBEPHEMERIS_LEB_SHARED_DIR")
                                 .and_then(|dir| {
                                     LebFile::try_sealed_linux_medium_snapshot(
                                         &path,
-                                        std::path::Path::new(&dir),
+                                        std::path::Path::new(dir),
                                     )
                                 });
                             if let Some(image) = snapshot {

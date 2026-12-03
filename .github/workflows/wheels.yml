@@ -120,6 +120,7 @@ jobs:
         if: inputs.corrected_spk_reference
         uses: actions/checkout@v4
         with:
+          # Also retained by the independent codex/spk-center-retention ref.
           ref: d86cea0f5ffd62c48987acac2fdb3f834295c7af
           path: fixed-reference
           persist-credentials: false
@@ -259,6 +260,10 @@ jobs:
             args+=(--linux-startup)
           fi
           "$PYTHON_312" tools/bench/wheel_check.py "${args[@]}"
+
+      - name: Test sealed LEB registry on Linux
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p libephemeris-core --lib leb::sealed_snapshot::tests
 
       # Type-check test-only native code too; ignored tests still have to
       # compile on Windows. Do not block independent Python diagnostics, and

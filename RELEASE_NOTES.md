@@ -8,9 +8,7 @@ storage, stored Delta-T queries and fixed-star lookups.
 
 Automatic planet-center registrations now survive SPK image replacement.
 This fixes a process-dependent result in `auto` that affected the published
-Windows 4.0.0 wheel. Windows Auto qualification uses the corrected 4.0.0
-reference at commit `d86cea0f`. Extended indexed LEB qualification compares
-directly with the published 4.0.0 wheel.
+Windows 4.0.0 wheel.
 
 The pinned medium LEB core supports optional storage policies for
 multiprocess use. On macOS, `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` enables a

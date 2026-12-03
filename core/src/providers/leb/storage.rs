@@ -19,6 +19,9 @@ pub(super) enum ImageStorage {
     },
     Mapped {
         map: memmap2::Mmap,
+        // Drop the registration before the descriptor can be reused.
+        #[cfg(target_os = "linux")]
+        _registration: Option<super::sealed_snapshot::Registration>,
         file: File,
     },
 }
@@ -178,7 +181,12 @@ impl ImageStorage {
                 offset: 0,
             }
         })?;
-        Ok(Self::Mapped { map, file })
+        Ok(Self::Mapped {
+            map,
+            #[cfg(target_os = "linux")]
+            _registration: None,
+            file,
+        })
     }
 
     pub(super) fn source(&self) -> super::LebSource<'_> {
@@ -267,7 +275,7 @@ impl ImageStorage {
         if let Self::PrivateSnapshot { file, .. } = self {
             file.release_pages();
         }
-        if let Self::Mapped { map, file } = self {
+        if let Self::Mapped { map, file, .. } = self {
             #[cfg(unix)]
             {
                 // SAFETY: only a read-only file map of an immutable inode. No

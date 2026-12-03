@@ -72,12 +72,16 @@ mod tests {
 
     #[test]
     fn discovered_base_reuses_only_an_exact_snapshot() {
-        let dir = std::env::temp_dir().join(format!(
-            "libephemeris-discovered-base-{}",
-            std::process::id()
-        ));
+        struct Directory(std::path::PathBuf);
+        impl Drop for Directory {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = crate::download::temp_path_for(&std::env::temp_dir().join("discovered-base"));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("base_core.leb2");
+        let dir = Directory(dir);
+        let path = dir.0.join("base_core.leb2");
         std::fs::write(&path, BASE).unwrap();
 
         let mut context = crate::context::EphemerisContext::new();
@@ -99,7 +103,6 @@ mod tests {
         context.set_leb_file(None);
         assert!(context.open_leb_file(&path).is_err());
         assert_eq!(discovered.bytes().unwrap(), BASE);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

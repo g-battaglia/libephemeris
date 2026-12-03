@@ -107,7 +107,7 @@ ordinary owned path, median random chart time rose from 597 to 626 µs
 and the warm-page first call from 3.7 to 16.2 ms.
 [Benchmark setup and input selection](../tools/bench/README.md#time-and-memory).
 
-On Linux, set the process environment variable `LIBEPHEMERIS_LEB_SHARED_DIR`
+On Linux, set `LIBEPHEMERIS_LEB_SHARED_DIR` in the environment or `.env`
 to the same existing absolute directory in every worker. Use a dedicated
 local runtime directory owned by the worker UID with permissions `0700`.
 Workers need a shared PID namespace and permission to open peers' file
@@ -115,11 +115,13 @@ descriptors through `/proc`. This applies to the automatically discovered,
 pinned `medium_core.leb2` in sealed LEB mode using the ordinary `owned`
 cache. Explicit input files and indexed readers use their configured
 acquisition policy. Each worker verifies its source against the pinned
-image before using the immutable kernel-sealed copy. The last holder's exit
-releases the shared image. Later acquisitions clean obsolete peer records
-and bound the directory scan to 256 entries. Unavailable coordination or
-failed verification falls back to ordinary acquisition. The first
-calculation includes the verification cost.
+image before using the immutable kernel-sealed copy. Workers unregister their
+own descriptors when they release the image. Later acquisitions can remove
+stale records and search for another peer within a 256-entry directory scan.
+The image digest identifies the lock and records, so workers using different
+image versions can use the same directory. Waiting for the acquisition lock
+can take up to two seconds. Unavailable coordination or failed source
+verification falls back to ordinary acquisition.
 
 `owned` retains a complete immutable snapshot. `indexed` keeps a read-only file
 descriptor, indexes and bounded decoded chunks:
