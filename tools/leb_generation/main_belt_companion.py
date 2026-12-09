@@ -7,6 +7,7 @@ four-channel image identified by its recorded digest. No registry update.
 import argparse
 import hashlib
 from pathlib import Path
+import shutil
 import tempfile
 
 from . import compression, format as wire
@@ -37,10 +38,11 @@ def coefficients(path, entry, directory):
                                   entry.compressed_size-wire.CHUNK_INDEX_HEADER_SIZE, 'chunks')
         rows = [wire.read_chunk_entry(source.read(wire.CHUNK_ENTRY_SIZE), 0) for _ in range(n)]
         next_segment = 0
+        payload_start = source.tell()
         for row in rows:
             length = row.segment_count * wire.segment_byte_size(entry.degree, entry.components)
-            if (row.segment_start != next_segment or length != row.uncompressed_size or
-                    row.blob_offset < entry.data_offset or
+            if (row.segment_count < 1 or row.segment_start != next_segment or
+                    length != row.uncompressed_size or row.blob_offset < payload_start or
                     row.blob_offset + row.compressed_size > entry.data_offset + entry.compressed_size):
                 raise ValueError('invalid coefficient extent')
             source.seek(row.blob_offset)
@@ -63,15 +65,22 @@ def main():
     args = p.parse_args()
     if args.output.exists():
         raise FileExistsError(args.output)
-    header, old = checked_index(args.released, RELEASED, {15, 17, 18, 19, 20})
-    _, new = checked_index(args.qualified_four, args.qualified_sha256, {17, 18, 19, 20})
-    for e in new:
-        if (e.jd_start, e.jd_end, e.coord_type, e.components) != (1721424.5, 2817154.5, 0, 3):
-            raise ValueError('unexpected main-belt coordinate type or domain')
     with tempfile.TemporaryDirectory() as tmp:
         workspace = Path(tmp)
-        kept = coefficients(args.released, next(e for e in old if e.body_id == 15), workspace)
-        bodies = [kept] + [coefficients(args.qualified_four, e, workspace) for e in new]
+        # Index validation and coefficient streaming open each image separately.
+        # Verify private snapshots so a later input replacement cannot change
+        # which polynomial bytes the release and qualification digests attest.
+        released = workspace / 'released.leb2'
+        qualified = workspace / 'qualified.leb2'
+        shutil.copyfile(args.released, released)
+        shutil.copyfile(args.qualified_four, qualified)
+        header, old = checked_index(released, RELEASED, {15, 17, 18, 19, 20})
+        _, new = checked_index(qualified, args.qualified_sha256, {17, 18, 19, 20})
+        for e in new:
+            if (e.jd_start, e.jd_end, e.coord_type, e.components) != (1721424.5, 2817154.5, 0, 3):
+                raise ValueError('unexpected main-belt coordinate type or domain')
+        kept = coefficients(released, next(e for e in old if e.body_id == 15), workspace)
+        bodies = [kept] + [coefficients(qualified, e, workspace) for e in new]
         write_leb2(args.output, bodies, header, lossless=True)
 
 
