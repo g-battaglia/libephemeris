@@ -3184,7 +3184,7 @@ pub(super) fn local_jpl_site_clock_support(whole: f64, fraction: f64) -> (f64, f
 /// TT derivative of the actual rotating-site position, including its bundled
 /// UT1 and precession/nutation clocks. This derivative channel does not replace
 /// the site's nominal velocity consumed by the central aberration formula.
-fn local_jpl_topo_velocity_tt(
+pub(crate) fn local_jpl_topo_velocity_tt(
     whole: f64,
     fraction: f64,
     site: (f64, f64, f64),

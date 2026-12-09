@@ -71,6 +71,9 @@ pub trait AssistMinorEphemeris {
 struct Main<'a> {
     session: &'a Session,
     limb_branch: std::cell::Cell<Option<bool>>,
+    // Each lookup contributes (body, available) to a small signature.
+    // A rate stencil must stay on the central deflector-coverage branch.
+    deflector_support: std::cell::Cell<u64>,
 }
 
 impl<'a> Main<'a> {
@@ -78,6 +81,7 @@ impl<'a> Main<'a> {
         Self {
             session,
             limb_branch: std::cell::Cell::new(None),
+            deflector_support: std::cell::Cell::new(0),
         }
     }
 }
@@ -106,6 +110,25 @@ impl Main<'_> {
         Ok(Some(CartesianState { position, velocity }))
     }
 
+    /// TT derivative of the site position used by the light-time model.
+    /// The nominal rotation velocity from `site` is still used for aberration.
+    fn site_rate(&self, tt: f64) -> Result<[f64; 3]> {
+        let site = self
+            .session
+            .ctx
+            .observer()
+            .ok_or(Error::ConfigurationMissing {
+                missing_config: "observer_location",
+                suggestion: "configure a site for topocentric minor-body positions",
+            })?;
+        let epoch = scalar_time(tt);
+        crate::positions::local_jpl_topo_velocity_tt(
+            epoch.hi,
+            epoch.lo,
+            (site.lon_deg(), site.lat_deg(), site.height_m()),
+        )
+    }
+
     fn bend(
         &self,
         ray: [f64; 3],
@@ -115,6 +138,7 @@ impl Main<'_> {
         body: i32,
         tt: f64,
     ) -> Result<[f64; 3]> {
+        self.deflector_support.set(0);
         let delay = magnitude(ray) / C_LIGHT_AU_DAY;
         if !crate::positions::wants_deflection(flags, body, delay) {
             return Ok(ray);
@@ -126,7 +150,15 @@ impl Main<'_> {
             observer,
             tt,
             delay,
-            |id, epoch| main.nodaps_deflector_position(id, epoch),
+            |id, epoch| {
+                let position = main.nodaps_deflector_position(id, epoch)?;
+                // Three fixed deflectors, at most two reads each; encode the
+                // ordered read identities and presence without heap storage.
+                let word = ((id as u64 + 1) << 1) | u64::from(position.is_some());
+                self.deflector_support
+                    .set((self.deflector_support.get() << 8) | word);
+                Ok(position)
+            },
         )?;
         match site {
             Some(site) => {
@@ -335,13 +367,11 @@ impl Session {
                     epoch,
                 )
             };
-            let h = POSITION_RATE_STEP_DAYS;
-            rates = fourth_order_position_rates(
-                sample(-h)?,
-                sample(h)?,
-                sample(-2.0 * h)?,
-                sample(2.0 * h)?,
-            );
+            let support = main.deflector_support.get();
+            rates = support_aware_rates([lon, lat, distance], |offset| {
+                let value = sample(offset)?;
+                Ok((main.deflector_support.get() == support).then_some(value))
+            })?;
             if flags & FLG_HELCTR != 0 {
                 rates[2] = heliocentric_radial_velocity_with_acceleration(
                     &central,
@@ -412,9 +442,14 @@ impl Session {
                         if let Some(v) = &mut earth_velocity {
                             *v = std::array::from_fn(|i| v[i] + site.velocity[i]);
                         }
+                        let site_rate = if want_rate {
+                            main.site_rate(epoch)?
+                        } else {
+                            [0.0; 3]
+                        };
                         CartesianState {
                             position: std::array::from_fn(|i| position[i] + site.position[i]),
-                            velocity: std::array::from_fn(|i| velocity[i] + site.velocity[i]),
+                            velocity: std::array::from_fn(|i| velocity[i] + site_rate[i]),
                         }
                     } else {
                         CartesianState { position, velocity }
@@ -477,13 +512,11 @@ impl Session {
             let (position, radial) = project(0.0, flags & FLG_SPEED != 0)?;
             let mut rates = [0.0; 3];
             if flags & FLG_SPEED != 0 {
-                let h = POSITION_RATE_STEP_DAYS;
-                let angular = fourth_order_position_rates(
-                    project(-h, false)?.0,
-                    project(h, false)?.0,
-                    project(-2.0 * h, false)?.0,
-                    project(2.0 * h, false)?.0,
-                );
+                let support = main.deflector_support.get();
+                let angular = support_aware_rates(position, |offset| {
+                    let value = project(offset, false)?.0;
+                    Ok((main.deflector_support.get() == support).then_some(value))
+                })?;
                 rates[..2].copy_from_slice(&angular[..2]);
                 rates[2] = radial;
             }
@@ -526,6 +559,50 @@ fn shifted_kinematic_state(
 /// TT-day spacing shared by the fourth-order local position derivatives.
 /// The dyadic offset is exact throughout the supported Julian-day interval.
 const POSITION_RATE_STEP_DAYS: f64 = 1.0 / 64.0;
+
+/// Use the original symmetric stencil when possible. At a coverage change,
+/// use only samples on the central branch, narrowing the one-sided interval
+/// rather than differentiating across the jump. No derivative is asserted
+/// if neither side has adequate support.
+fn support_aware_rates(
+    center: [f64; 3],
+    mut sample: impl FnMut(f64) -> Result<Option<[f64; 3]>>,
+) -> Result<[f64; 3]> {
+    let h = POSITION_RATE_STEP_DAYS;
+    let samples = (sample(-h)?, sample(h)?, sample(-2.0 * h)?, sample(2.0 * h)?);
+    if let (Some(a), Some(b), Some(c), Some(d)) = samples {
+        return Ok(fourth_order_position_rates(a, b, c, d));
+    }
+    // One-sided fourth order, over a span no wider than the original
+    // stencil. Use central-relative angle differences for wrap safety.
+    for level in 1..=8 {
+        let step = h / (1u32 << level) as f64;
+        for sign in [-1.0, 1.0] {
+            let d = step * sign;
+            if let (Some(a), Some(b), Some(c), Some(e)) = (
+                sample(d)?,
+                sample(2.0 * d)?,
+                sample(3.0 * d)?,
+                sample(4.0 * d)?,
+            ) {
+                let delta = |p: [f64; 3], i: usize| {
+                    let value = p[i] - center[i];
+                    if i == 0 {
+                        (value + 180.0).rem_euclid(360.0) - 180.0
+                    } else {
+                        value
+                    }
+                };
+                return Ok(std::array::from_fn(|i| {
+                    (48.0 * delta(a, i) - 36.0 * delta(b, i) + 16.0 * delta(c, i)
+                        - 3.0 * delta(e, i))
+                        / (12.0 * d)
+                }));
+            }
+        }
+    }
+    Err(Error::MathDomain { value: h })
+}
 
 /// Differentiate the same local position model without amplifying one-second
 /// rounding or full-JD sample-spacing error. Units are deg/day, deg/day, AU/day.
@@ -1926,6 +2003,27 @@ mod tests {
         // so d|q|/dt=q·q'/|q|=0.0001 AU/day. Keep the PLAN 1e-6
         // relative speed budget, not a norm-only substitute for this component.
         assert!((radial - 1e-4).abs() <= 1e-10, "{radial:.17e}");
+    }
+
+    #[test]
+    fn rate_stencil_does_not_cross_optional_deflector_coverage_jump() {
+        for limit in [-1.0, 1.0] {
+            // Central branch smooth cubic. On the other branch the missing
+            // deflector produces a discontinuity, not a physical angular rate.
+            let sample = |t: f64| {
+                let present = t * limit <= POSITION_RATE_STEP_DAYS / 2.0;
+                Ok(present.then_some([
+                    (359.999 + 0.3 * t + 0.2 * t.powi(3)).rem_euclid(360.0),
+                    0.4 * t,
+                    1.0 + 0.01 * t,
+                ]))
+            };
+            let rates = support_aware_rates([359.999, 0.0, 1.0], sample).unwrap();
+            for (actual, expected) in rates.into_iter().zip([0.3, 0.4, 0.01]) {
+                assert!((actual - expected).abs() < 1e-9, "{rates:?}");
+            }
+        }
+        assert!(support_aware_rates([0.0, 0.0, 1.0], |_| Ok(None)).is_err());
     }
 
     #[test]
