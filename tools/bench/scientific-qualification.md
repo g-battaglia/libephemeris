@@ -46,6 +46,30 @@ nonfinite value, or a failed criterion must not be silently ignored. This
 modern two-observable test complements rather than replaces complete
 provider, contract, boundary, minor-body, memory and event suites.
 
+## Thirty years of geometric node reversals
+
+```sh
+python tools/bench/node_stations.py --mode leb --data "$D" --ledger stations-leb.jsonl
+python tools/bench/node_stations.py --mode skyfield --data "$D" --ledger stations-direct.jsonl
+```
+
+This opt-in check searches 1990-01-01 through 2020-01-01 TT independently in
+the pinned DE440s reference and in the installed wheel. It reports the counts
+on four nested grids. The two finest (90 and 45 minutes) must agree on count,
+direction and bracketing interval. Reference and wheel roots must pair uniquely.
+Bisection retains both edges of an interior zero plateau rather than assigning
+an exact time to a rounded zero. A zero on the initial grid stops the check.
+The optional new ledger records each pair, direction, time difference and both
+numerical bracket widths. Its SHA-256 is included in the summary.
+
+For the ordinary short-step node candidate, the 6-hour grid found 1,585
+reversals; the 3-hour, 90-minute and 45-minute grids each found 1,609. On the
+latter census the maximum time differences were 1.546 seconds (stored) and
+0.0292 seconds (direct). The maximum numerical bracket widths were 0.0516 and
+0.000161 seconds respectively; bracket width is not orbital uncertainty.
+This counts *bracketed* sign changes, not all mathematical extrema, and does
+not replace the independent test of the instantaneous rate.
+
 ## Apparent rotation in downstream calls
 
 For the 32 affected geometric probes of the base smoke corpus, run the two
