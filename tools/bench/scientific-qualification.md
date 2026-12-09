@@ -45,3 +45,34 @@ Define tolerances before evaluating the candidate. A changed input hash, a
 nonfinite value, or a failed criterion must not be silently ignored. This
 modern two-observable test complements rather than replaces complete
 provider, contract, boundary, minor-body, memory and event suites.
+
+## Apparent rotation in downstream calls
+
+For the 32 affected geometric probes of the base smoke corpus, run the two
+commands below on the **same host and Python build**, with separate environments
+for the published and candidate wheels. The control file must not already exist.
+Generate it locally; a receipt from an unverified source is not evidence.
+
+```sh
+"$PUBLISHED_PYTHON" tools/bench/check_apparent_rotation.py --data "$D" \
+  --wheel "$PUBLISHED_WHEEL" --write-control rotation.json
+"$CANDIDATE_PYTHON" tools/bench/check_apparent_rotation.py --data "$D" \
+  --wheel "$CANDIDATE_WHEEL" --check-control rotation.json
+```
+
+The published archive digest must match the pinned PyPI 4.0.0 artifact and the
+installed extension must match the supplied wheel. The control uses PyERFA
+2.0.1.5 `eect00` at TT. House rates sample the moving meridian at each coarse
+and fine UT1 stencil epoch. For a shadow-center location the correction moves
+the observer before re-evaluating the disk geometry; at a fixed observer only
+the horizontal direction is rotated. Rise/set uses the correction at the event
+rather than the search start. The unchanged orbital solution, event solvers and
+refraction remain those of the published runtime: this explains frame-induced
+differences, **not absolute eclipse accuracy**.
+
+Unpredicted field changes, warnings, changed types and a nonfinite result
+fail the replay. Other than roundoff in angular projection and finite-difference
+rates, predicted changes must reproduce the result (including the represented
+event JD). A successful replay is **additional evidence**, not permission to
+ignore a difference elsewhere in the bitwise corpus, turn off the strict gate,
+or extrapolate to other frame or visibility conditions.
