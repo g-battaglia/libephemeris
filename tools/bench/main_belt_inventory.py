@@ -27,6 +27,13 @@ def require_reviewed(files, staged):
             raise ValueError('active inventory is unreviewed or not from the staged directory')
 
 
+def require_uncovered_record(rec, domain, tt):
+    """A known channel outside its range is not a missing channel."""
+    if (rec is None or (rec.jd_start, rec.jd_end) != domain
+            or rec.contains(tt) or rec.data_file is not None):
+        raise ValueError(f'wrong uncovered stored channel at TT {tt}')
+
+
 def words(values):
     return struct.pack('>'+'d'*len(values), *values).hex()
 
@@ -64,8 +71,7 @@ def capture(lib, staged, hashes, candidate, wheel):
                             or (rec.jd_start, rec.jd_end) != domain or not rec.contains(tt)):
                         raise ValueError(f'wrong stored coverage for {body} at TT {tt}')
                 else:
-                    if rec is not None and (rec.contains(tt) or rec.data_file is not None):
-                        raise ValueError(f'false stored coverage for {body} at TT {tt}')
+                    require_uncovered_record(rec, domain, tt)
                     records[body].append(None)
                     continue
             token = lib.start_tracing()
@@ -102,6 +108,9 @@ def compare(before, during, restored):
     """Cold rollback restores both old wheel and old inventory, not only the data."""
     if before != restored or before['candidate'] is not False or during['candidate'] is not True:
         raise ValueError('rollback did not restore the complete released receipt')
+    for key in ('wheel', 'extension'):
+        if not before.get(key) or not during.get(key) or before[key] == during[key]:
+            raise ValueError(f'rollback requires distinct binary identities: {key}')
     for key in ('schema', 'epochs', 'flags', 'controls', 'main_belt'):
         if before[key] != during[key]:
             raise ValueError(f'not a matched capture: {key}')

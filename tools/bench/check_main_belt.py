@@ -4,12 +4,8 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-
-import erfa
-import jplephem
-import numpy as np
-from jplephem.spk import SPK
-import libephemeris as lib
+import shutil
+import tempfile
 
 DE441 = '9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5'
 N16 = '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90'
@@ -23,6 +19,7 @@ def digest(path):
 
 def state(kernel, center, target, jd, fraction):
     """Use the highest-priority applicable descriptor, including at a seam."""
+    import numpy as np
     result = np.full((2, 3, len(jd)), np.nan)
     for seg in kernel.segments:
         if (seg.center, seg.target) != (center, target):
@@ -46,6 +43,30 @@ def main():
     parser.add_argument('--released-chiron', type=Path,
                         help='check an assembled five-body image against the data-v4 companion')
     args = parser.parse_args()
+    # All reported hashes and numerical measurements refer to private copies,
+    # rather than mutable paths that may name different files after evaluation.
+    with tempfile.TemporaryDirectory(prefix='belt-check-') as name:
+        evaluate(snapshot_inputs(args, Path(name)))
+
+
+def snapshot_inputs(args, directory):
+    staged = argparse.Namespace(**vars(args))
+    for field in ('kernel', 'asteroids', 'image', 'released_chiron'):
+        source = getattr(args, field)
+        if source is not None:
+            target = directory / field / source.name
+            target.parent.mkdir()
+            shutil.copyfile(source, target)
+            setattr(staged, field, target)
+    return staged
+
+
+def evaluate(args):
+    import erfa
+    import jplephem
+    import numpy as np
+    from jplephem.spk import SPK
+    import libephemeris as lib
     if digest(args.kernel) != DE441 or digest(args.asteroids) != N16:
         raise ValueError('source image identity mismatch')
     lib.set_network_policy('sealed')
@@ -53,6 +74,9 @@ def main():
     lib.set_calc_mode('leb')
     lib.set_leb_file(str(args.image.resolve(strict=True)))
     reader = lib.get_leb_reader()
+    if reader is None or Path(reader.path).resolve() != args.image.resolve():
+        raise ValueError('explicit candidate reader not acquired')
+    image_sha = digest(args.image)
     seed = 89171
     # Include the target interval boundaries and the interior SB441 and DE441
     # segment joins. Add one day either side to exercise both descriptors.
@@ -95,8 +119,10 @@ def main():
     if sorted(reader.body_ids()) != inventory:
         raise ValueError('unexpected channel inventory')
     reader.close()
+    if digest(args.image) != image_sha:
+        raise ValueError('staged image changed during evaluation')
     print(json.dumps(dict(samples_per_body=len(epochs), seed=seed, max_relative_errors=results,
-                          image_sha256=digest(args.image), versions=[lib.__version__, erfa.__version__,
+                          image_sha256=image_sha, versions=[lib.__version__, erfa.__version__,
                           jplephem.__version__, np.__version__]), indent=2))
 
 
