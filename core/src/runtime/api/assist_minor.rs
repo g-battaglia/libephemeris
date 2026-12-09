@@ -70,6 +70,78 @@ pub trait AssistMinorEphemeris {
 
 struct Main<'a> {
     session: &'a Session,
+    limb_branch: std::cell::Cell<Option<bool>>,
+}
+
+impl<'a> Main<'a> {
+    fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            limb_branch: std::cell::Cell::new(None),
+        }
+    }
+}
+
+impl Main<'_> {
+    /// Reception-site displacement in the same inertial axes as the main SPK.
+    fn site(&self, tt: f64, flags: i32) -> Result<Option<CartesianState>> {
+        use crate::constants::{FLG_BARYCTR, FLG_TOPOCTR};
+        if flags & FLG_TOPOCTR == 0 || flags & (FLG_HELCTR | FLG_BARYCTR) != 0 {
+            return Ok(None);
+        }
+        let site = self
+            .session
+            .ctx
+            .observer()
+            .ok_or(Error::ConfigurationMissing {
+                missing_config: "observer_location",
+                suggestion: "configure a site for topocentric minor-body positions",
+            })?;
+        let epoch = scalar_time(tt);
+        let (position, velocity) = crate::positions::local_jpl_topo(
+            epoch.hi,
+            epoch.lo,
+            (site.lon_deg(), site.lat_deg(), site.height_m()),
+        )?;
+        Ok(Some(CartesianState { position, velocity }))
+    }
+
+    fn bend(
+        &self,
+        ray: [f64; 3],
+        observer: [f64; 3],
+        site: Option<CartesianState>,
+        flags: i32,
+        body: i32,
+        tt: f64,
+    ) -> Result<[f64; 3]> {
+        let delay = magnitude(ray) / C_LIGHT_AU_DAY;
+        if !crate::positions::wants_deflection(flags, body, delay) {
+            return Ok(ray);
+        }
+        let ctx = &self.session.ctx;
+        let main = LocalSpkStateProvider::new(ctx.spk_registry(), ctx.mode())?;
+        let bent = crate::positions::apply_gravitational_deflection_with_lookup(
+            ray,
+            observer,
+            tt,
+            delay,
+            |id, epoch| main.nodaps_deflector_position(id, epoch),
+        )?;
+        match site {
+            Some(site) => {
+                let mut branch = self.limb_branch.get();
+                let result = crate::positions::apply_earth_deflection_on_branch(
+                    bent,
+                    site.position,
+                    &mut branch,
+                )?;
+                self.limb_branch.set(branch);
+                Ok(result)
+            }
+            None => Ok(bent),
+        }
+    }
 }
 
 fn scalar_time(tt: f64) -> TwoPartEpoch {
@@ -149,7 +221,7 @@ impl Session {
         tt: f64,
         flags: i32,
     ) -> Result<[f64; 3]> {
-        let main = Main { session: self };
+        let main = Main::new(self);
         assist_minor_sample(state, tt, flags, &main)
     }
 
@@ -239,8 +311,9 @@ impl Session {
                 }
             }
         }
+        let main = Main::new(self);
         let project = |state: &PropagationResult, epoch: f64| -> Result<[f64; 3]> {
-            let position = self.assist_minor_position_from_state(state, epoch, flags)?;
+            let position = held_sample(state, epoch, flags, &main, Some((&main, body)))?;
             if !apply_output_frame {
                 return Ok(position);
             }
@@ -300,7 +373,7 @@ impl Session {
         supplier.with_native_trajectory(body, tt, |central, target, sun| {
             // Original state validation precedes every observer acquisition.
             crate::positions::cartesian_to_spherical_deg([central.x, central.y, central.z])?;
-            let main = Main { session: self };
+            let main = Main::new(self);
             let mut project = |offset: f64, want_rate: bool| -> Result<([f64; 3], f64)> {
                 let epoch = tt + offset;
                 #[cfg(test)]
@@ -315,6 +388,7 @@ impl Session {
                 }
                 let central = target(offset)?;
                 let mut earth_velocity = None;
+                let site = main.site(epoch, flags)?;
                 let observer = if flags & FLG_HELCTR != 0 {
                     // Same force-file Sun and TT-as-TDB clock as the orbit.
                     sun(offset)?
@@ -334,7 +408,17 @@ impl Session {
                     } else {
                         [0.0; 3]
                     };
-                    CartesianState { position, velocity }
+                    if let Some(site) = site {
+                        if let Some(v) = &mut earth_velocity {
+                            *v = std::array::from_fn(|i| v[i] + site.velocity[i]);
+                        }
+                        CartesianState {
+                            position: std::array::from_fn(|i| position[i] + site.position[i]),
+                            velocity: std::array::from_fn(|i| velocity[i] + site.velocity[i]),
+                        }
+                    } else {
+                        CartesianState { position, velocity }
+                    }
                 };
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
@@ -356,10 +440,11 @@ impl Session {
                 } else {
                     0.0
                 };
+                let bent = main.bend(ray.position, observer.position, site, flags, body, epoch)?;
                 let apparent = if let Some(velocity) = earth_velocity {
-                    bradley_aberration(ray.position, velocity)
+                    bradley_aberration(bent, velocity)
                 } else {
-                    ray.position
+                    bent
                 };
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
@@ -478,6 +563,18 @@ pub fn assist_minor_sample(
     flags: i32,
     ephemeris: &dyn AssistMinorEphemeris,
 ) -> Result<[f64; 3]> {
+    held_sample(state, tt, flags, ephemeris, None)
+}
+
+// The standalone low-level projection has no site or deflector directory.
+// A session's complete position path supplies both at each derivative sample.
+fn held_sample(
+    state: &PropagationResult,
+    tt: f64,
+    flags: i32,
+    ephemeris: &dyn AssistMinorEphemeris,
+    support: Option<(&Main<'_>, i32)>,
+) -> Result<[f64; 3]> {
     let initial = [state.x, state.y, state.z];
     // Preserve state validation before any observer acquisition. All geometry
     // below stays in the orbital frame until the complete ray is available.
@@ -497,6 +594,15 @@ pub fn assist_minor_sample(
         let velocity = [state.vx, state.vy, state.vz];
         let earth = ephemeris.earth_position(tt)?;
         let sun = ephemeris.sun_position(tt)?;
+        let site = match support {
+            Some((main, _)) => main.site(tt, flags)?,
+            None => None,
+        };
+        let earth = if let Some(site) = site {
+            std::array::from_fn(|i| earth[i] + site.position[i])
+        } else {
+            earth
+        };
         let observer =
             crate::spk::icrs_to_ecliptic_j2000(std::array::from_fn(|i| earth[i] - sun[i]));
         ray = std::array::from_fn(|i| initial[i] - observer[i]);
@@ -507,8 +613,22 @@ pub fn assist_minor_sample(
                     std::array::from_fn(|i| (initial[i] - velocity[i] * light_time) - observer[i]);
             }
         }
+        if let Some((main, body)) = support {
+            if crate::positions::wants_deflection(flags, body, magnitude(ray) / C_LIGHT_AU_DAY) {
+                let inertial = crate::nbody::ecliptic_to_equatorial(ray);
+                ray = crate::spk::icrs_to_ecliptic_j2000(
+                    main.bend(inertial, earth, site, flags, body, tt)?,
+                );
+            }
+        }
         if flags & (FLG_TRUEPOS | FLG_NOABERR) == 0 {
-            let earth_velocity = crate::spk::icrs_to_ecliptic_j2000(ephemeris.earth_velocity(tt)?);
+            let velocity = ephemeris.earth_velocity(tt)?;
+            let velocity = if let Some(site) = site {
+                std::array::from_fn(|i| velocity[i] + site.velocity[i])
+            } else {
+                velocity
+            };
+            let earth_velocity = crate::spk::icrs_to_ecliptic_j2000(velocity);
             ray = bradley_aberration(ray, earth_velocity);
         }
     }

@@ -23,6 +23,7 @@ use crate::positions::{JplLeg, PositionResult};
 pub(super) struct MinorBodyFallback<'a, 'registry> {
     pub(super) leg: &'a JplLeg<'registry>,
     pub(super) context: &'a EphemerisContext,
+    pub(super) observer: Option<crate::context::Observer>,
     pub(super) minor_assist: Option<&'a dyn MinorAssistAcquisition>,
     pub(super) owned_minor: Option<&'a NativeMinorAssist<'a>>,
     pub(super) original_ut: Option<f64>,
@@ -102,7 +103,11 @@ impl MinorBodyFallback<'_, '_> {
         if !supplier.contains(body).map_err(Initial)? || !supplier.available().map_err(Initial)? {
             return Ok(None);
         }
-        let session = Session::from_context(self.context.clone());
+        let mut context = self.context.clone();
+        if let Some(observer) = self.observer {
+            context.set_observer(observer);
+        }
+        let session = Session::from_context(context);
         let equatorial = flags & FLG_EQUATORIAL != 0;
         // Held-PV suppliers include the inertial frame in their analytic
         // derivative. The concrete owned orbit keeps its existing curved-ray

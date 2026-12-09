@@ -1776,6 +1776,7 @@ pub use frames::apply_aberration;
 pub use frames::apply_aberration_with_c;
 pub use frames::apply_deflection_and_aberration;
 pub use frames::apply_earth_deflection;
+pub(crate) use frames::apply_earth_deflection_on_branch;
 pub use frames::apply_gravitational_deflection;
 pub use frames::apply_gravitational_deflection_with_epoch_lookup;
 pub use frames::apply_gravitational_deflection_with_lookup;
