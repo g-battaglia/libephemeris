@@ -469,8 +469,10 @@ pub const GM_EARTH_MOON_AU3_DAY2: f64 = (398_600.435436 * (1.0 + 1.0 / 81.300569
 /// node distance falls back to the conventional mean distance.
 pub const CIRCULAR_ECCENTRICITY_FLOOR: f64 = 1e-15;
 
-/// Ordinary `TRUE_NODE` speed half-step in days.
-pub const TRUE_NODE_HALF_STEP_DAYS: f64 = 0.05;
+/// Ordinary ascending-node speed half-step in TT days. A dyadic interval
+/// keeps the requested displacement representable at planetary-ephemeris JDs.
+/// A much wider interval smooths through the node's short-period stations.
+pub const TRUE_NODE_HALF_STEP_DAYS: f64 = 1.0 / 4096.0;
 /// Ordinary `OSCU_APOG` speed half-step in days.
 pub const OSCULATING_APSE_HALF_STEP_DAYS: f64 = 0.002;
 /// Fine speed half-step in days for `SPEED3`/topocentric requests
@@ -1749,8 +1751,8 @@ pub fn shape_true_point_state(
 /// Full true-point dispatch over a true-ecliptic-of-date Moon-state
 /// provider.
 ///
-/// The ordinary speed half step is per-point (`0.05` day for the
-/// smooth node curve, `0.002` day for the fast-structured apogee);
+/// The ordinary speed half step is per-point ([`TRUE_NODE_HALF_STEP_DAYS`]
+/// for the node, [`OSCULATING_APSE_HALF_STEP_DAYS`] for the apogee);
 /// `FLG_SPEED3`/`FLG_TOPOCTR` requests use the finer `0.0001`-day
 /// public sampling convention ([`select_true_point_half_step`]).
 /// Side samples re-derive raw positions through the same true-point
@@ -2507,7 +2509,7 @@ mod tests {
     fn half_step_selector_mirrors_the_flag_branch() {
         assert_eq!(
             select_true_point_half_step(false, TRUE_NODE_HALF_STEP_DAYS).expect("finite"),
-            0.05
+            1.0 / 4096.0
         );
         assert_eq!(
             select_true_point_half_step(false, OSCULATING_APSE_HALF_STEP_DAYS).expect("finite"),
@@ -2522,6 +2524,21 @@ mod tests {
             0.0001
         );
         assert!(select_true_point_half_step(false, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn ordinary_node_rate_resolves_a_wrapped_local_reversal() {
+        // A cubic term biases a centred first derivative by h². At the
+        // origin the true rate is negative but the old wide stencil gives
+        // the opposite sign. The samples also straddle the longitude wrap.
+        let position = |tt: f64| {
+            let t = tt - J2000;
+            Ok(((-0.001 * t + t.powi(3)).rem_euclid(360.0), 0.0, 1.0))
+        };
+        let (rate, lat, radius) =
+            stencil_true_point_speed(&position, J2000, TRUE_NODE_HALF_STEP_DAYS).unwrap();
+        assert!((rate + 0.001).abs() < 1e-7);
+        assert_eq!((lat, radius), (0.0, 0.0));
     }
 
     #[test]
@@ -3053,7 +3070,7 @@ mod tests {
     #[test]
     fn true_dispatch_strips_nutation_with_per_point_steps() {
         use crate::constants::{FLG_NONUT, FLG_SPEED, FLG_SPEED3, FLG_TOPOCTR};
-        // Default SPEED: 0.05-day stencil for the node.
+        // Default SPEED uses the node-specific stencil.
         let out = true_lunar_point_state(
             TRUE_NODE,
             J2000,

@@ -1057,11 +1057,11 @@ fn stored_true_point(
     let mut value = [central[0], central[1], central[2], 0.0, 0.0, 0.0];
     if flags & FLG_SPEED != 0 {
         let half = if flags & (FLG_SPEED3 | FLG_TOPOCTR) != 0 {
-            0.0001
+            crate::lunar::FINE_POINT_HALF_STEP_DAYS
         } else if body == OSCU_APOG {
-            0.002
+            crate::lunar::OSCULATING_APSE_HALF_STEP_DAYS
         } else {
-            0.05
+            crate::lunar::TRUE_NODE_HALF_STEP_DAYS
         };
         match (sample(tt - half), sample(tt + half)) {
             (Ok(before), Ok(after)) => {
