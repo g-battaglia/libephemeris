@@ -7,9 +7,10 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::Arc;
 
-#[test]
-#[ignore = "explicit authenticated DE440/N16 files required"]
-fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
+fn authenticated_supplier() -> (
+    crate::context::EphemerisContext,
+    super::super::NativeMinorAssist<'static>,
+) {
     let root = std::path::PathBuf::from(std::env::var("LIBEPHEMERIS_TEST_DATA_DIR").unwrap());
     for (name, expected) in [
         (
@@ -52,7 +53,6 @@ fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
     let main = super::super::MainImageLifecycle::new()
         .acquire(&context)
         .unwrap();
-    let session = Session::from_context(main.native_provider_context().unwrap());
     let supplier = super::super::NativeMinorAssist::with_session(Arc::new(
         crate::nbody::AssistSession::new(crate::nbody::AssistEphemConfig {
             planets_file: Some(root.join("assist/linux_p1550p2650.440")),
@@ -60,6 +60,62 @@ fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
             data_dir: None,
         }),
     ));
+    (main.native_provider_context().unwrap(), supplier)
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
+fn held_supplier_respects_explicit_observer_and_primitive_contract() {
+    let (context, supplier) = authenticated_supplier();
+    // Explicit call-site binding must take precedence over the context's default,
+    // including for an opaque (held-state) supplier. The primitive itself has no
+    // observer contract and is deliberately unchanged.
+    use crate::constants::{FLG_TOPOCTR, FLG_XYZ};
+    use crate::context::Observer;
+    use crate::positions::{ServingRequest, TierPolicy, calc_native_jpl_entry_with_minor_assist};
+    let site_a = Observer::new(15.0, 50.0, 100.0).unwrap();
+    let site_b = Observer::new(-80.0, -27.0, 0.0).unwrap();
+    let ctx_a = context.clone().with_observer(site_a);
+    let ctx_b = context.with_observer(site_b);
+    let call = |ctx, observer| {
+        calc_native_jpl_entry_with_minor_assist(
+            None,
+            None,
+            Some(&supplier),
+            ServingRequest {
+                ctx,
+                observer,
+                delta_t_model: crate::time::DeltaTModel::EspenakMeeus,
+                iers_enabled: false,
+                tier_policy: TierPolicy::AttachOrder,
+                skip_closed: false,
+            },
+            J2000,
+            15,
+            FLG_TRUEPOS | FLG_TOPOCTR | FLG_J2000 | FLG_EQUATORIAL | FLG_XYZ | FLG_SPEED,
+            false,
+        )
+        .unwrap()
+        .0
+    };
+    assert_eq!(call(&ctx_a, Some(site_b)), call(&ctx_b, None));
+    assert_ne!(call(&ctx_a, None), call(&ctx_b, None));
+    let central = supplier.state_at(15, J2000).unwrap();
+    assert_eq!(
+        Session::from_context(ctx_a)
+            .assist_minor_position_from_state(&central, J2000, FLG_TRUEPOS | FLG_TOPOCTR)
+            .unwrap(),
+        Session::from_context(ctx_b)
+            .assist_minor_position_from_state(&central, J2000, FLG_TRUEPOS)
+            .unwrap()
+    );
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
+fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
+    let (context, supplier) = authenticated_supplier();
+    let session = Session::from_context(context);
     // Every curated body, including the observed small-rate body17066, uses
     // the same supplier and stencil. No body-specific runtime route is added.
     let bodies = [
