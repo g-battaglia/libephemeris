@@ -76,3 +76,39 @@ rates, predicted changes must reproduce the result (including the represented
 event JD). A successful replay is **additional evidence**, not permission to
 ignore a difference elsewhere in the bitwise corpus, turn off the strict gate,
 or extrapolate to other frame or visibility conditions.
+
+## Planetary states: separate the orbit target from the file format
+
+`planetary_states.py` measures six-component geometric geocentric ICRS states
+for Sun, Moon, Mercury through Pluto. It uses DE440s and the base-tier optional
+planet-center image (existing pins and source URLs in `common.py` and
+`wheel_check.py`); see the [NAIF SPK format](https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/req/spk.html).
+No SPK is redistributed by this check. Use the same independent Python packages
+as above. Start a fresh interpreter for each of the four combinations:
+
+```sh
+for mode in skyfield leb; do
+  python tools/bench/planetary_states.py --mode "$mode" --data "$D" > "$mode-present.json"
+  python tools/bench/planetary_states.py --mode "$mode" --data "$D" --without-center-file > "$mode-absent.json"
+  python tools/bench/center_availability.py "$mode-present.json" "$mode-absent.json"
+done
+```
+
+The reference always retains the optional center image, even when it is hidden
+from the runtime. On the same 10,000 TT epochs per body, the Type 2 reference
+differentiates the fitted positions; Type 3 evaluates the separate velocity
+coefficients and converts km/s to km/day. The Cartesian velocities include
+`dTDB/dTT`. Reference coordinates are relative to target 399 (Earth's center),
+not target 3. Mars is target 4, not 499, in this inventory. For Jupiter to
+Pluto, the report explicitly compares *both* the system barycenter and the
+planet center where the latter has coverage; it does not select whichever
+residual is smaller. Outside that coverage there is no center reference.
+
+`center_availability.py` checks the effect of image availability: exact public
+state digests must match for the forced-LEB configuration and for every direct
+group outside offset coverage. Within coverage, the direct outer-planet group
+digest must change. This proves an effect on those groups, not that every
+individual offset is correct. The numerical report retains tail errors,
+worst epochs and signed component means separately. These comparisons do not
+set a new accuracy threshold, test apparent positions, or establish absolute
+observational accuracy.
