@@ -60,6 +60,26 @@ verifier enforces the existing raw-format criteria (1e-8 and 1e-6). It
 prints the image digest and measured results. Apparent-coordinate and
 standard companion admission are separate release gates.
 
+### Exhaustive stored-grid seam check
+
+`tools/bench/main_belt_seams.py` checks the *stored* TT grid rather than just
+kernel descriptor seams or random off-grid samples. Run in the reader
+environment on the assembled companion:
+
+```sh
+python tools/bench/main_belt_seams.py --kernel "$D/de441.bsp" \
+  --asteroids "$D/assist/sb441-n16.bsp" --image scratch/extended_asteroids.leb2 \
+  --image-sha256 895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce
+```
+
+Each channel has 136,966 internal joins. Check each join and its immediate
+binary64 TT neighbors, both endpoints and their inside neighbors. The raw
+reader must reject the first representable date outside each endpoint with a
+range error. In 410,902 in-range evaluations per body (1,643,608 total), the
+largest relative position and rate errors were below 2.36e-12 and 1.07e-9
+respectively. The original source-relative gates remain 1e-8 and 1e-6. This
+does not certify a light-time or event stencil that extends past an endpoint.
+
 ## Orbit-solution spread, distinct from interpolation error
 
 The four perturber trajectories were also compared to individually selected
