@@ -12,6 +12,54 @@ fn angle_difference(a: f64, b: f64) -> f64 {
     (a - b + 180.0).rem_euclid(360.0) - 180.0
 }
 
+/// Explicit mean obliquity and nutation in degrees from PyERFA 2.0.1.5
+/// obl06/nut06a at TT=UT1+64s. Expected angles are gst06a(UT1, TT),
+/// not another evaluation of mean + principal + complementary terms.
+#[test]
+fn explicit_angles_track_modern_gast_on_aligned_clocks() {
+    let dt = SiderealDeltaT::try_new(64.0 / 86400.0, 0.0, 0.0).unwrap();
+    let rows = [
+        (
+            2415020.5,
+            23.45228887220682,
+            0.004842727945968419,
+            100.1882976169074,
+        ),
+        (
+            2437665.0,
+            23.44422346556526,
+            -0.0030528697585018006,
+            279.67246291881156,
+        ),
+        (
+            2451545.0,
+            23.439279444180595,
+            -0.003869999283419042,
+            280.45707236045797,
+        ),
+        (
+            2451668.5,
+            23.439235453450916,
+            -0.004650189303713974,
+            222.1838060706144,
+        ),
+        (
+            2469806.5,
+            23.432774750402096,
+            0.004225958751806151,
+            99.86393701732993,
+        ),
+    ];
+    for (ut, eps, psi, expected) in rows {
+        let actual = greenwich_apparent_sidereal_time_hours(ut, eps, psi, &dt).unwrap() * 15.0;
+        // Includes the model difference in mean angle, not just series roundoff.
+        assert!(
+            angle_difference(actual, expected).abs() * 3600.0 < 0.00030,
+            "UT1 {ut}"
+        );
+    }
+}
+
 #[test]
 fn independent_iers_series_and_apparent_time_paths() {
     let offset = 0.0007392804723490653;
