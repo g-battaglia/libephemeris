@@ -101,6 +101,37 @@ event JD). A successful replay is **additional evidence**, not permission to
 ignore a difference elsewhere in the bitwise corpus, turn off the strict gate,
 or extrapolate to other frame or visibility conditions.
 
+For an existing `full` pair of local captures, the optional full-corpus replay
+uses the published interpreter and pinned staged inputs:
+
+```sh
+"$PUBLISHED_PYTHON" tools/bench/check_rotation_capture.py --data "$D" \
+  --wheel "$PUBLISHED_WHEEL" --baseline baseline.jsonl.gz \
+  --candidate candidate.jsonl.gz
+```
+
+This checks all aligned request indices, metadata and trailers; it predicts
+all successful rotation-sensitive corpus calls, even when the captured words
+are equal. Native Sun upper/lower transit probes retain exact identity: their
+split-clock GAST already includes the complementary terms. Failures are
+reported and return a nonzero status. This replay accepts `full`, `auto-edge` and `leb-extended-indexed` without
+IERS and requires matching acquisition policies. It is not a replacement for
+bitdiff or a general acceptance rule for arbitrary event inputs.
+
+### Historical geometric measurement
+
+```sh
+python tools/bench/historical_states.py --data "$D"
+```
+
+This authenticates DE441 and the extended core, uses the applicable ICRF
+SPK descriptor, checks the serving reader and returned state flags, and
+measures ten body vectors at 1,000 TT epochs per era (seed 901864). Output
+has `kind: measurement`, not PASS: model-relative vector residuals do not
+establish historical orbit accuracy and no historical accuracy budget is
+asserted. Optional outer-planet center and apparent/event paths are outside
+this measurement.
+
 ## Planetary states: separate the orbit target from the file format
 
 `planetary_states.py` measures six-component geometric geocentric ICRS states
