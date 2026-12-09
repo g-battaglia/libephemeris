@@ -3620,6 +3620,8 @@ fn local_jpl_minor_body_servable(leg: &JplLeg<'_>, body: i32, tt: f64, flags: i3
 // output needs the Sun, and a non-SSB center needs its planetary chain even for
 // barycentric output. Geocentric projection also needs Earth and Sun.
 fn minor_requires_main_image(leg: &JplLeg<'_>, body: i32, tt: f64, flags: i32) -> Result<bool> {
+    // Acquisition must resolve the same center priority as computation.
+    let flags = crate::positions::resolve_center_flags(flags);
     let registered = local_jpl_minor_body_servable(leg, body, tt, flags);
     if flags & FLG_HELCTR != 0 {
         return Ok(registered);
