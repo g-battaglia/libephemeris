@@ -2,6 +2,7 @@
 
 ## 4.1.0 (Python) · 1.1.0 (Rust core) — Unreleased
 
+- Include the IERS complementary equation-of-the-equinoxes series in apparent sidereal time and house-frame calculations, using the model's TT observation and retaining the continuous mean sidereal model. Evaluate the existing series without heap allocations.
 - Reduce memory used by SPK records and improve LEB2 coefficient decoding on existing files. Resource usage depends on the reader, cache budget and workload.
 - Preserve automatic SPK planet-center registrations when a kernel image is replaced. This corrects process-dependent results in `auto` for bodies with automatic center offsets.
 - Interpolate stored Delta-T directly from an owned image, read fixed-star records in bounded groups, and search the built-in catalog using its stable name order.

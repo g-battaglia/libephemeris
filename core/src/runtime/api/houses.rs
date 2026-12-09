@@ -529,8 +529,10 @@ impl Session {
         let (dpsi, deps) = crate::erfa::nut06a(obliquity_tt)?;
         let eps_true =
             crate::positions::vondrak_mean_obliquity_deg(obliquity_tt)? + deps.to_degrees();
-        let gmst = crate::time::public_sidereal::mean_deg(jd_ut, delta)?;
-        let armc = (gmst + dpsi.to_degrees() * eps_true.to_radians().cos()).rem_euclid(360.);
+        let (gmst, sidereal_tt) = crate::time::public_sidereal::mean_deg_and_tt(jd_ut, delta)?;
+        let eoe = crate::time::equation_of_equinoxes_deg(dpsi.to_degrees(), eps_true)?
+            + crate::time::equinox_complementary_degrees(sidereal_tt)?;
+        let armc = (gmst + eoe).rem_euclid(360.);
         Ok((armc, eps_true))
     }
 
