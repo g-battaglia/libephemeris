@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0
+"""Verify a four-channel research image against independent SB441 evaluation."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+
+import erfa
+import jplephem
+import numpy as np
+from jplephem.spk import SPK
+import libephemeris as lib
+
+DE441 = '9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5'
+N16 = '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90'
+START, END = 1721424.5, 2817154.5  # TT; guard both civil endpoints.
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def state(kernel, center, target, jd, fraction):
+    """Use the highest-priority applicable descriptor, including at a seam."""
+    result = np.full((2, 3, len(jd)), np.nan)
+    for seg in kernel.segments:
+        if (seg.center, seg.target) != (center, target):
+            continue
+        mask = ((jd - seg.start_jd + fraction >= 0) &
+                (jd - seg.end_jd + fraction <= 0))
+        if mask.any():
+            if seg.frame != 1 or seg.data_type != 2:
+                raise ValueError('unexpected frame or representation')
+            result[:, :, mask] = seg.compute_and_differentiate(jd[mask], fraction[mask])
+    if not np.isfinite(result).all():
+        raise ValueError('incomplete target coverage')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--kernel', type=Path, required=True)
+    parser.add_argument('--asteroids', type=Path, required=True)
+    parser.add_argument('--image', type=Path, required=True)
+    args = parser.parse_args()
+    if digest(args.kernel) != DE441 or digest(args.asteroids) != N16:
+        raise ValueError('source image identity mismatch')
+    lib.set_network_policy('sealed')
+    lib.set_auto_spk_download(False)
+    lib.set_calc_mode('leb')
+    lib.set_leb_file(str(args.image.resolve(strict=True)))
+    reader = lib.get_leb_reader()
+    seed = 89171
+    # Include the target interval boundaries and the interior SB441 and DE441
+    # segment joins. Add one day either side to exercise both descriptors.
+    epochs = np.r_[np.random.default_rng(seed).uniform(START, END, 10000),
+                   START, END, 1721425.5, 2817152.5,
+                   [t+d for t in (1999474.5, 2440432.5) for d in (-1, 0, 1)]]
+    jd = np.floor(epochs)
+    f = epochs-jd
+    def offset(day):
+        return erfa.dtdb(jd, f+day, 0., 0., 0., 0.)
+    td = f+offset(0)/86400
+    rate = 1+(offset(.01)-offset(-.01))/(.02*86400)
+    results = {}
+    with SPK.open(args.asteroids) as ast, SPK.open(args.kernel) as de:
+        sun = state(de, 0, 10, jd, td)
+        for body in range(17, 21):
+            expected = (sun+state(ast, 10, 2000001+body-17, jd, td))/149597870.7
+            expected[1] *= rate
+            actual = np.asarray([reader.eval_body(body, t) for t in epochs]).transpose(1, 2, 0)
+            if not np.isfinite(actual).all():
+                raise ValueError('nonfinite served state')
+            errors = np.linalg.norm(actual-expected, axis=1)/np.linalg.norm(expected, axis=1)
+            maxima = errors.max(axis=1)
+            results[body] = maxima.tolist()
+            if not (maxima <= (1e-8, 1e-6)).all():
+                raise ValueError(f'body {body}: relative position/rate error {maxima}')
+    if sorted(reader.body_ids()) != [17, 18, 19, 20]:
+        raise ValueError('unexpected channel inventory')
+    reader.close()
+    print(json.dumps(dict(samples_per_body=len(epochs), seed=seed, max_relative_errors=results,
+                          image_sha256=digest(args.image), versions=[lib.__version__, erfa.__version__,
+                          jplephem.__version__, np.__version__]), indent=2))
+
+
+if __name__ == '__main__':
+    main()

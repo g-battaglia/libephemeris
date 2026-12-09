@@ -1,0 +1,61 @@
+# Four main-belt trajectories, years 1 through 3000
+
+This opt-in experiment builds a standalone LEB2 image for Ceres, Pallas,
+Juno and Vesta. It is not a five-body `extended_asteroids.leb2` replacement.
+Do not rename it to a standard companion filename. It does not publish an
+artifact, replace a release, extend Chiron, or alter automatic data selection.
+
+## Inputs and provenance
+
+Use the JPL [SB441 perturber solution](https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/)
+with the corresponding [DE441 planetary solution](https://ssd.jpl.nasa.gov/doc/Park.2021.AJ.DE440.pdf).
+The heliocentric trajectories are read from the N16 subset, not reintegrated
+as a closed sixteen-body system. The Sun's barycentric state comes from DE441.
+The two SHA-256 identities are recorded in the existing data-v4 manifest and
+checked by the independent reader below. These are models; an accurately
+fit polynomial does not establish historical astrometric accuracy. No orbit
+coefficients or third-party files are included here. See the [SSD data-use
+notes](https://ssd.jpl.nasa.gov/faq.html) before distributing derived data.
+
+## Reproduction (offline after provisioning)
+
+Use the standalone producer environment documented in `README.md`
+(native library 4.0.0b1, Python 3.12, NumPy 2.5.5, zstandard 0.25.0).
+`D` points to the local input directory. Use a new output directory.
+
+```sh
+libephemeris-generate-leb2 generate --tier extended --kernel "$D/de441.bsp" \
+  --data-dir "$D" --start-jd 1721424.5 --end-jd 2817154.5 \
+  --bodies CERES PALLAS JUNO VESTA \
+  --spk 17 "$D/assist/sb441-n16.bsp" 2000001 \
+  --spk 18 "$D/assist/sb441-n16.bsp" 2000002 \
+  --spk 19 "$D/assist/sb441-n16.bsp" 2000003 \
+  --spk 20 "$D/assist/sb441-n16.bsp" 2000004 \
+  --skip-aux --verify-samples 10000 --workers 2 -o main-belt.leb2
+```
+
+In a **separate** reader environment (4.1.0, PyERFA 2.0.1.5, jplephem 2.24,
+NumPy 2.5.5) from the repository root:
+
+```sh
+python tools/bench/check_main_belt.py --kernel "$D/de441.bsp" \
+  --asteroids "$D/assist/sb441-n16.bsp" --image main-belt.leb2
+```
+
+The producer checked 4,930,812 off-grid positions and as many Cartesian
+rates. The independent evaluator checks the final reader's barycentric ICRS
+AU and AU per TT day against separate SPK polynomial evaluation, including
+the TT-to-TDB velocity scale. It samples 10,010 epochs per body (seed 89171,
+boundaries and joins). Maximum relative vector errors in the measured image:
+
+| Body | Position | Rate |
+|---|---:|---:|
+| Ceres | 1.44e-12 | 3.66e-10 |
+| Pallas | 2.25e-12 | 3.69e-10 |
+| Juno | 2.24e-12 | 3.61e-10 |
+| Vesta | 1.77e-12 | 3.57e-10 |
+
+These are rounded upper values on this sample, not global bounds. The
+verifier enforces the existing raw-format criteria (1e-8 and 1e-6). It
+prints the image digest and measured results. Apparent-coordinate and
+standard five-body companion qualification are separate release gates.
