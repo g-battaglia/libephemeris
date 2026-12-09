@@ -126,8 +126,9 @@ fn besselian_total_maximum_words_have_eclipse_shape() {
 fn besselian_mu_uses_default_timescale_nutation_epoch() {
     bind_solglob22!(provider, nutation_at, serving, deltat_at, bound);
     let mu = calc_besselian_mu_sealed(&bound, 2460232.249616082).unwrap();
-    // Pinned v3.2.1 value over the same identified coefficients and clock.
-    let expected = f64::from_bits(0x40575736b35bcc34);
+    // Preserve the historical geometry pin and add the independent ERFA
+    // eect00 correction at model TT 2460232.2504696534 (degrees).
+    let expected = f64::from_bits(0x40575736b35bcc34) + 3.2794102522970646e-7;
     let angular_error = (mu - expected + 180.0).rem_euclid(360.0) - 180.0;
     assert!(
         angular_error.abs() * 3600.0 <= 0.001,
