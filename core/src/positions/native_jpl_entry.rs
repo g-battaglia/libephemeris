@@ -284,13 +284,28 @@ fn calc_native_jpl_entry_with_owned_minor(
         ctx: refreshed_context.as_ref().unwrap_or(req.ctx),
         ..req
     };
+    // A retained apparent barycentric trajectory requires no main Sun or
+    // Earth. Defer only the absent, recognized main kernel: existing local
+    // images and configured filename fallback keep their acquisition policy.
+    let mut deferred_main = false;
     let needs_minor_observer = if minor_assist.is_some() && local_jpl_minor_body_candidate(body) {
         let tt = if ut_entry {
             crate::smh2016::source_timescale_tt_from_ut1(epoch)?
         } else {
             epoch
         };
-        minor_requires_main_image(&JplLeg::new(req.ctx.spk_registry()), body, tt, flags)?
+        let leg = JplLeg::new(req.ctx.spk_registry());
+        let resolved = crate::positions::resolve_center_flags(flags);
+        deferred_main = req.ctx.mode() == ProviderMode::NativeJpl
+            && owned_minor.is_some()
+            && resolved & FLG_BARYCTR != 0
+            && resolved & (crate::constants::FLG_TRUEPOS | crate::constants::FLG_SIDEREAL) == 0
+            && !local_jpl_minor_body_servable(&leg, body, tt, resolved)
+            && local_jpl_target(&leg, SUN).is_err()
+            && !super::main_image::selected_main_file_present(req.ctx)
+            && !super::main_image::configured_jpl_fallback_active(req.ctx)
+            && !main_image.is_some_and(|owner| owner.has_current(req.ctx));
+        !deferred_main && minor_requires_main_image(&leg, body, tt, flags)?
     } else {
         false
     };
@@ -341,6 +356,7 @@ fn calc_native_jpl_entry_with_owned_minor(
             fallback_active,
             public_entry: true,
             owned_minor,
+            deferred_main: deferred_main.then_some(main_image),
         },
         |engine, cartesian| {
             if ut_entry && (CUPIDO..=WALDEMATH).contains(&body) {
@@ -370,6 +386,8 @@ struct LocalJplEntry<'a> {
     fallback_active: bool,
     public_entry: bool,
     owned_minor: Option<&'a crate::engine_api::NativeMinorAssist<'a>>,
+    // Some means the otherwise-required main has not been acquired yet.
+    deferred_main: Option<Option<&'a dyn super::MainImageAcquisition>>,
 }
 
 /// Per-call model-acquisition variant retaining the corresponding static
@@ -390,6 +408,7 @@ fn with_local_jpl_entry_outputs_and_fallback_and_models<R>(
         fallback_active,
         public_entry,
         owned_minor,
+        deferred_main,
     } = entry;
     forbid_jpl_in_sealed_mode(req.ctx.mode())?;
     let leg = JplLeg::new(req.ctx.spk_registry());
@@ -471,6 +490,7 @@ fn with_local_jpl_entry_outputs_and_fallback_and_models<R>(
                 context: req.ctx,
                 minor_assist,
                 owned_minor,
+                deferred_main,
                 original_ut,
                 ayanamsha_at: &|ut| {
                     crate::planetary_moons::moon_spk_ayanamsha(ut, flags, &ayanamsha)
@@ -1078,6 +1098,7 @@ pub(super) fn with_local_jpl_entry_outputs_and_fallback_and_range<R>(
             fallback_active,
             public_entry,
             owned_minor: None,
+            deferred_main: None,
         },
         f,
     )

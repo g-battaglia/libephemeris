@@ -7,9 +7,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::Arc;
 
-#[test]
-#[ignore = "explicit authenticated DE440/N16 files required"]
-fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
+fn authenticated_supplier() -> (Session, super::super::NativeMinorAssist<'static>) {
     let root = std::path::PathBuf::from(std::env::var("LIBEPHEMERIS_TEST_DATA_DIR").unwrap());
     for (name, expected) in [
         (
@@ -60,6 +58,33 @@ fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
             data_dir: None,
         }),
     ));
+    (session, supplier)
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
+fn direct_barycentric_center_priority_matches_all_six_components() {
+    let (session, supplier) = authenticated_supplier();
+    // Direct Rust Session entry must resolve the same center priorities as calc.
+    use crate::constants::FLG_BARYCTR;
+    let bary = session
+        .assist_minor_ecliptic(&supplier, 15, J2000, FLG_TRUEPOS | FLG_SPEED | FLG_BARYCTR)
+        .unwrap();
+    let combined = session
+        .assist_minor_ecliptic(
+            &supplier,
+            15,
+            J2000,
+            FLG_TRUEPOS | FLG_SPEED | FLG_BARYCTR | FLG_HELCTR,
+        )
+        .unwrap();
+    assert_eq!(bary, combined);
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
+fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
+    let (session, supplier) = authenticated_supplier();
     // Every curated body, including the observed small-rate body17066, uses
     // the same supplier and stencil. No body-specific runtime route is added.
     let bodies = [

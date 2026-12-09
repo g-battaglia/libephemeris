@@ -229,6 +229,7 @@ impl Session {
         flags: i32,
         apply_output_frame: bool,
     ) -> Result<[f64; 6]> {
+        let flags = crate::positions::resolve_center_flags(flags);
         let (central, acceleration) = if flags & FLG_SPEED != 0 && flags & FLG_TRUEPOS == 0 {
             supplier.state_with_acceleration_at(body, tt)?
         } else {
@@ -487,6 +488,7 @@ pub fn assist_minor_sample(
     flags: i32,
     ephemeris: &dyn AssistMinorEphemeris,
 ) -> Result<[f64; 3]> {
+    let flags = crate::positions::resolve_center_flags(flags);
     let initial = [state.x, state.y, state.z];
     // Preserve state validation before any observer acquisition. All geometry
     // below stays in the orbital frame until the complete ray is available.

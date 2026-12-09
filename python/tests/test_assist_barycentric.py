@@ -1,5 +1,6 @@
 """ASSIST origin closure against independently evaluated DE440 ICRS vectors."""
 import hashlib
+import shutil
 import math
 import os
 from pathlib import Path
@@ -70,6 +71,33 @@ def probe():
         assert math.dist(p, apparent[:3])*au < .3
 
 
+def probe_without_main(expect_unavailable=False):
+    """A retained SSB trajectory needs no reception observer from DE440."""
+    import libephemeris as ep
+    from libephemeris.tracing import start_tracing
+    ep.set_network_policy('sealed')
+    ep.set_auto_spk_download(False)
+    ep.set_precision_tier('medium')
+    ep.set_calc_mode('skyfield')
+    flags = ep.FLG_BARYCTR | ep.FLG_J2000 | ep.FLG_SPEED
+    if expect_unavailable:
+        assert not ep.check_assist_data_available()
+        ep.set_strict_precision(False)
+        try:
+            ep.calc(2451545., ep.CHIRON, flags)
+        except ep.NetworkSealedError:
+            return
+        raise AssertionError('declined ASSIST must preserve required main-image refusal')
+    token = start_tracing()
+    try:
+        value, returned = ep.calc(2451545., ep.CHIRON, flags)
+        assert ep.get_trace_results().get(ep.CHIRON) == 'ASSIST'
+        assert all(map(math.isfinite, value)) and returned & ep.FLG_BARYCTR
+        print(repr((value, returned)))
+    finally:
+        token.reset()
+
+
 def test_assist_origin_offline(tmp_path):
     from data_paths import DATA_ROOT
     import pytest
@@ -77,16 +105,31 @@ def test_assist_origin_offline(tmp_path):
         source = DATA_ROOT/name
         if not source.is_file():
             pytest.skip(f'missing optional numerical input: {name}')
-        with source.open('rb') as stream:
-            assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
         target = tmp_path/name
         target.parent.mkdir(exist_ok=True, parents=True)
-        target.symlink_to(source)
+        shutil.copyfile(source, target)
+        with target.open('rb') as stream:
+            assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
     env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
+    env.update(ASSIST_DIR=str(tmp_path/'assist'), LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
                LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
     subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())], env=env, check=True)
+    # Separate cold process: no main image, only the authenticated force files.
+    command = [sys.executable, '-I', str(Path(__file__).resolve()), '--no-main']
+    with_main = subprocess.check_output(command, env=env, cwd=tmp_path)
+    (tmp_path/'de440.bsp').unlink()
+    without_main = subprocess.check_output(command, env=env, cwd=tmp_path)
+    assert without_main == with_main
+    # If ASSIST is not available, the original fallback still requires main
+    # data and must not silently return a different origin or fabricated state.
+    empty = tmp_path/'empty'
+    empty.mkdir()
+    env.update(ASSIST_DIR=str(empty), HOME=str(empty), USERPROFILE=str(empty))
+    subprocess.run([*command, '--no-assist'], env=env, cwd=empty, check=True)
 
 
 if __name__ == '__main__':
-    probe()
+    if '--no-main' in sys.argv:
+        probe_without_main('--no-assist' in sys.argv)
+    else:
+        probe()
