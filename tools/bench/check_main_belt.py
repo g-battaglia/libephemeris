@@ -43,6 +43,8 @@ def main():
     parser.add_argument('--kernel', type=Path, required=True)
     parser.add_argument('--asteroids', type=Path, required=True)
     parser.add_argument('--image', type=Path, required=True)
+    parser.add_argument('--released-chiron', type=Path,
+                        help='check an assembled five-body image against the data-v4 companion')
     args = parser.parse_args()
     if digest(args.kernel) != DE441 or digest(args.asteroids) != N16:
         raise ValueError('source image identity mismatch')
@@ -77,7 +79,20 @@ def main():
             results[body] = maxima.tolist()
             if not (maxima <= (1e-8, 1e-6)).all():
                 raise ValueError(f'body {body}: relative position/rate error {maxima}')
-    if sorted(reader.body_ids()) != [17, 18, 19, 20]:
+    inventory = [17, 18, 19, 20]
+    if args.released_chiron:
+        inventory.insert(0, 15)
+        if digest(args.released_chiron) != '2c9c9f999e22857bc24c0bbfd55e95192739f4984da56a8d19156d8c03e6907c':
+            raise ValueError('unexpected released companion')
+        lib.set_leb_file(str(args.released_chiron.resolve(strict=True)))
+        original = lib.get_leb_reader()
+        for tt in np.r_[2305447.5, 2634166.5, np.random.default_rng(seed).uniform(2305447.5, 2634166.5, 10000)]:
+            old = np.array(original.eval_body(15, tt))
+            new = np.array(reader.eval_body(15, tt))
+            if old.tobytes() != new.tobytes():
+                raise ValueError(f'Chiron position or rate changed at TT {tt}')
+        original.close()
+    if sorted(reader.body_ids()) != inventory:
         raise ValueError('unexpected channel inventory')
     reader.close()
     print(json.dumps(dict(samples_per_body=len(epochs), seed=seed, max_relative_errors=results,

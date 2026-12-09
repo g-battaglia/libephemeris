@@ -58,4 +58,32 @@ boundaries and joins). Maximum relative vector errors in the measured image:
 These are rounded upper values on this sample, not global bounds. The
 verifier enforces the existing raw-format criteria (1e-8 and 1e-6). It
 prints the image digest and measured results. Apparent-coordinate and
-standard five-body companion qualification are separate release gates.
+standard companion admission are separate release gates.
+
+## Staging the complete five-body image
+
+After the independent four-body check passes, use its reported SHA explicitly.
+Run from the checkout in the producer environment. The recipe decodes the
+**released** Chiron coefficients, preserves their grid, and uses the existing
+lossless writer. It refuses to overwrite an existing destination.
+
+```sh
+python -m tools.leb_generation.main_belt_companion \
+  --released "$D/leb/extended_asteroids.leb2" --qualified-four main-belt.leb2 \
+  --qualified-sha256 "$QUALIFIED_SHA" --output scratch/extended_asteroids.leb2
+```
+
+Repeat the independent reader check above with `--image scratch/extended_asteroids.leb2`
+and `--released-chiron "$D/leb/extended_asteroids.leb2"`. This checks the same
+40,040 main-belt states and all six raw components of 10,002 Chiron states,
+including both domain endpoints, **bit for bit** against data-v4. The assembly
+retains the released global header domain, not a claim that every body covers
+it. Component coverage remains per body.
+
+**Do not install this image next to a reviewed data-v4 core.** In an isolated
+serving test, copying the unregistered image next to that core did not
+reproduce the released in-range Chiron result through `calc`, even though the
+raw Chiron channel was identical. A successful status/finite vector is not
+proof that the intended channel served a request. Distribution needs a distinct
+reviewed inventory, explicit routing evidence, and regression testing of the
+complete bundle. Do not bypass identity checks or overwrite the old manifest.
