@@ -103,6 +103,11 @@ pub(crate) fn hours_with_longitude(
     if eps_rad.is_infinite() {
         return Err(trigonometric_error(eps_rad));
     }
+    // Preserve the existing IEEE result when the mean model has already
+    // produced NaN; the complementary series cannot recover a valid angle.
+    if gmst.is_nan() {
+        return Ok(gmst);
+    }
     let eoe = (nut * eps_rad.cos() + super::equinox_complementary_degrees(tt)?) / 15.0;
     let gast = gmst + eoe;
     let last = gast + longitude / 15.0;
@@ -138,6 +143,21 @@ pub(crate) fn house_frame_at(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_supplied_angles_match_erfa_and_preserve_extreme_clock_nan() {
+        let ut = 2451545.0;
+        let actual = super::hours(ut, 23.439279444180595, -0.003869999283419042, &|_| {
+            Ok(64.0 / 86400.0)
+        })
+        .unwrap()
+            * 15.0;
+        assert!((actual - 280.45707236045797).abs() * 3600.0 < 0.00030);
+        assert!(
+            super::hours(ut, 23.4, 0.0, &|_| Ok(1e100))
+                .unwrap()
+                .is_nan()
+        );
+    }
     use super::super::{SIDEREAL_MODERN_END_JD, SIDEREAL_MODERN_START_JD};
     use super::*;
     use std::cell::RefCell;
