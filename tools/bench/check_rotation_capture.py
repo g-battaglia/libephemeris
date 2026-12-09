@@ -15,7 +15,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-from bitdiff import outcome, PROFILES
+from bitdiff import outcome, PROFILES, SEED, requests, encode, dump
 from check_apparent_rotation import PUBLISHED, check
 from common import configure, identity, prepare, digest
 from horizon_rotation import APIS, expected
@@ -45,7 +45,16 @@ def shape(value):
     return type(value)
 
 
-def replay(lib, left, right):
+def canonical_requests(spec):
+    count = PROFILES[spec['profile']][2]
+    for mode, tier in spec['matrix']:
+        cases = requests(mode, tier, spec['data'], count, SEED,
+                         with_context=spec['profile'] != 'leb-extended-indexed')
+        for index, (api, args) in enumerate(itertools.islice(cases, count)):
+            yield [mode, tier, index, api, encode(args)]
+
+
+def replay(lib, left, right, canonical=None):
     coverage, changed, successes = Counter(), Counter(), Counter()
     request_counts = Counter()
     configuration = None
@@ -55,14 +64,18 @@ def replay(lib, left, right):
         if a is None or b is None:
             raise ValueError('different capture lengths')
         if isinstance(a, dict) or isinstance(b, dict):
-            if a != b or a != {'count': total, 'coverage': dict(coverage)}:
+            if dump(a) != dump(b) or dump(a) != dump({'count': total, 'coverage': dict(coverage)}):
                 raise ValueError('bad capture trailer')
+            if canonical is not None and next(canonical, None) is not None:
+                raise ValueError('incomplete canonical corpus')
             if next(left, None) is not None or next(right, None) is not None:
                 raise ValueError('data after trailer')
             return dict(count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
                         configurations=dict(request_counts))
-        if a[:5] != b[:5]:
+        if dump(a[:5]) != dump(b[:5]):
             raise ValueError('request identity differs')
+        if canonical is not None and dump(a[:5]) != dump(next(canonical, None)):
+            raise ValueError('request differs from canonical corpus')
         mode, tier, index, api, params, old = a
         group = f'{mode}/{tier}'
         if index != request_counts[group]:
@@ -72,7 +85,8 @@ def replay(lib, left, right):
         key = f'{mode}/{tier}/{api}'
         coverage[key] += 1
         total += 1
-        if old != new:
+        different = dump(old) != dump(new)
+        if different:
             changed[key] += 1
         # The native transit tail already used the complete equation of the
         # equinoxes before the correction (runtime/api/rise.rs: gast_at_parts).
@@ -82,16 +96,16 @@ def replay(lib, left, right):
         native_transit = (mode == 'skyfield' and api in ('rise_trans', 'rise_trans_true_hor')
                           and decode(params)[2] in (4, 8))
         if api not in APIS or 'value' not in old or native_transit:
-            if old != new:
+            if different:
                 failures.append(dict(case=key, index=index, message='unexpected result change'))
             continue
-        if set(old) != set(new) or old['warnings'] != new['warnings']:
+        if set(old) != set(new) or dump(old['warnings']) != dump(new['warnings']):
             raise ValueError(f'changed outcome metadata: {key} #{index}')
         if configuration != (mode, tier):
             configure(lib, mode, tier)
             configuration = mode, tier
         args = decode(params)
-        if outcome(getattr(lib, api), args) != old:
+        if dump(outcome(getattr(lib, api), args)) != dump(old):
             raise ValueError(f'published wheel cannot reproduce captured call: {key} #{index}')
         before = decode(old['value'])
         prediction = expected(lib, api, args, before)
@@ -112,7 +126,7 @@ def replay(lib, left, right):
 
 def profile_configuration(left, right):
     """Return only the declared supported profile and acquisition policy."""
-    if left['spec'] != right['spec'] or left['schema'] != right['schema'] or left['schema'] != 1:
+    if dump(left['spec']) != dump(right['spec']) or dump(left['schema']) != '1' or dump(right['schema']) != '1':
         raise ValueError('incompatible capture specs')
     spec = left['spec']
     profile = spec['profile']
@@ -122,6 +136,8 @@ def profile_configuration(left, right):
     matrix = spec['matrix']
     if matrix != [list(pair) for pair in itertools.product(modes, tiers)] or spec['expected_count'] != count * len(matrix):
         raise ValueError('unexpected profile matrix')
+    if type(spec.get('seed')) is not int or spec['seed'] != SEED:
+        raise ValueError('unexpected corpus seed')
     reader = left['build']['leb_reader']
     if reader != right['build']['leb_reader'] or reader not in (None, 'owned', 'indexed'):
         raise ValueError('reader policy differs')
@@ -149,7 +165,7 @@ def main():
         data = Path(tmp)
         inv = prepare(args.data, data, modes, tiers, companions=True)
         normalize = lambda rows: {k: {x:v for x,v in row.items() if x != 'path'} for k,row in rows.items()}
-        if normalize(inv) != normalize(spec['data']):
+        if dump(normalize(inv)) != dump(normalize(spec['data'])):
             raise ValueError('staged inventory differs from capture')
         for key in list(os.environ):
             if key.startswith('LIBEPHEMERIS_'):
@@ -169,7 +185,7 @@ def main():
         for key in ('platform', 'machine', 'python', 'release', 'cpu', 'libc'):
             if left['build'][key] != right['build'][key]:
                 raise ValueError(f'candidate platform mismatch: {key}')
-        result = replay(lib, map(json.loads, a), map(json.loads, b))
+        result = replay(lib, map(json.loads, a), map(json.loads, b), canonical_requests(dict(spec, data=inv)))
         expected_configs = {f'{mode}/{tier}': spec['expected_count']//len(matrix) for mode, tier in matrix}
         if result['count'] != spec['expected_count'] or result['configurations'] != expected_configs:
             raise ValueError('incomplete corpus')

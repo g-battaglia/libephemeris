@@ -123,6 +123,31 @@ def main():
         evaluate(args, data, expected)
 
 
+def sidereal_probes(lib):
+    """Disentangle the supplied angular arguments and configured TT clock."""
+    import erfa
+    import math
+    ut = 2451545.125
+    results = []
+    try:
+        for seconds, eps, psi in [(64., 23.4, .001), (86400., 23.4, .001),
+                                  (64., 23.4, -.002), (64., 30., .001)]:
+            lib.set_delta_t_userdef(seconds / 86400.)
+            tt = ut + seconds / 86400.
+            day = math.floor(tt)
+            ref = math.degrees(erfa.gmst06(2451545., ut-2451545., day, tt-day)
+                               + erfa.eect00(day, tt-day)) + psi * math.cos(math.radians(eps))
+            actual = lib.sidtime0(ut, eps, psi) * 15.
+            error = math.remainder(actual - ref, 360.) * 3600.
+            if not math.isfinite(error):
+                raise ValueError('nonfinite sidereal probe')
+            results.append(dict(delta_t_seconds=seconds, obliquity_deg=eps,
+                                nutation_deg=psi, error_arcsec=error))
+    finally:
+        lib.set_delta_t_userdef(64./86400.)
+    return results
+
+
 def evaluate(args, data, expected):
     import erfa
     import jplephem
@@ -168,12 +193,14 @@ def evaluate(args, data, expected):
                        zip(ut, np.degrees(eps), np.degrees(psi), strict=True)]) * 15
     ref = np.degrees(erfa.gst06a(np.floor(ut), ut-np.floor(ut), z, tt-z))
     gast = summary(((actual-ref+180) % 360-180)*3600, ut)
+    probes = sidereal_probes(lib)
     print(json.dumps(dict(seed=args.seed, count=args.count, mode=args.mode, flags=flags,
                          returned_flags=sorted({v for _, v in results}), orbit_sha256=DE440S,
                          core_sha256=expected, versions=[lib.__version__, erfa.__version__,
                          jplephem.__version__, np.__version__], position_arcsec=position,
-                         rate_arcsec_per_tt_day=velocity, gast_arcsec=gast), allow_nan=False, indent=2))
-    if args.require_complement and gast['max'] > .00030:
+                         rate_arcsec_per_tt_day=velocity, gast_arcsec=gast, sidereal_probes=probes), allow_nan=False, indent=2))
+    if args.require_complement and (gast['max'] > .00030 or
+                                    any(abs(row['error_arcsec']) > .00030 for row in probes)):
         raise SystemExit('explicit-obliquity GAST outside the modern qualification envelope')
     if args.require_improved_node:
         p95, maximum = (.000020, .000060) if args.mode == 'leb' else (.000004, .000005)

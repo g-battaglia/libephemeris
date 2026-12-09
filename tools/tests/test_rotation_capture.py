@@ -30,7 +30,7 @@ def test_invariants_and_complete_trailer(replay):
 def test_profile_and_reader_mismatch_are_rejected(replay):
     import copy
     left = {'schema': 1, 'spec': {'profile': 'leb-extended-indexed', 'iers': None,
-                                'matrix': [['leb', 'extended']], 'expected_count': 350000},
+                                'matrix': [['leb', 'extended']], 'expected_count': 350000, 'seed': replay.SEED},
             'build': {'leb_reader': 'indexed', 'shared_leb_medium': False, 'apfs_leb_medium': False}}
     assert replay.profile_configuration(left, copy.deepcopy(left))[2] == 'indexed'
     right = copy.deepcopy(left)
@@ -47,6 +47,17 @@ def test_profile_and_reader_mismatch_are_rejected(replay):
         replay.profile_configuration(wrong, wrong)
 
 
+def test_duplicate_request_in_both_captures_rejected(replay):
+    from bitdiff import encode
+    first = ['leb', 'base', 0, 'calc', encode((2451545., 0, 2))]
+    second = ['leb', 'base', 1, 'calc', encode((2451546., 0, 2))]
+    value = {'value': encode((1., 2)), 'warnings': []}
+    duplicated = [*first[:2], 1, *first[3:], value]
+    rows = [first+[value], duplicated, {'count': 2, 'coverage': {'leb/base/calc': 2}}]
+    with pytest.raises(ValueError, match='canonical'):
+        replay.replay(None, iter(rows), iter(rows), iter([first, second]))
+
+
 def test_native_transit_is_an_exact_invariant(replay):
     from bitdiff import encode
     row = ['skyfield', 'base', 0, 'rise_trans', encode((2451545., 0, 4, [0., 0., 0.])),
@@ -55,6 +66,8 @@ def test_native_transit_is_an_exact_invariant(replay):
     assert not replay.replay(None, iter([row, end]), iter([row, end]))['failures']
     changed = row[:-1] + [{'value': encode((0, (2451545.500000001,))), 'warnings': []}]
     assert replay.replay(None, iter([row, end]), iter([changed, end]))['failures']
+    wrong_type = row[:-1] + [{'value': encode((False, (2451545.5,))), 'warnings': []}]
+    assert replay.replay(None, iter([row, end]), iter([wrong_type, end]))['failures']
 
 
 def test_shape_distinguishes_scalar_types_and_container_kinds(replay):

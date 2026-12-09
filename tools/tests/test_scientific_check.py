@@ -43,6 +43,34 @@ def test_speed_qualification_refuses_changed_position_flags_and_unused_nan():
         reference.check_node_states([(s, 8)], [(p, 0)], 8, 0)
 
 
+def test_sidereal_probes_detect_ignored_clock_and_angles():
+    import erfa
+    import math
+
+    class SuppliedAngles:
+        def __init__(self, fixed_clock=False, fixed_angles=False):
+            self.fixed_clock, self.fixed_angles = fixed_clock, fixed_angles
+
+        def set_delta_t_userdef(self, days):
+            self.days = days
+
+        def sidtime0(self, ut, eps, psi):
+            tt = ut + (64./86400. if self.fixed_clock else self.days)
+            if self.fixed_angles:
+                eps, psi = 23.4, .001
+            day = math.floor(tt)
+            degrees = math.degrees(erfa.gmst06(2451545., ut-2451545., day, tt-day)
+                                   + erfa.eect00(day, tt-day)) + psi*math.cos(math.radians(eps))
+            return degrees/15.
+
+    def maximum(lib):
+        return max(abs(row['error_arcsec']) for row in reference.sidereal_probes(lib))
+
+    assert maximum(SuppliedAngles()) <= .00030
+    assert maximum(SuppliedAngles(fixed_clock=True)) > .00030
+    assert maximum(SuppliedAngles(fixed_angles=True)) > .00030
+
+
 def test_report_retains_the_worst_epoch_and_rejects_nonfinite():
     stats = reference.summary(np.array([-6., 1., 2.]), np.array([10., 11., 12.]))
     assert (stats['max'], stats['worst_jd'], stats['signed_mean']) == (6., 10., -1.)

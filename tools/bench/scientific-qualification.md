@@ -115,7 +115,10 @@ all successful rotation-sensitive corpus calls, even when the captured words
 are equal. Native Sun upper/lower transit probes retain exact identity: their
 split-clock GAST already includes the complementary terms. Failures are
 reported and return a nonzero status. This replay accepts `full`, `auto-edge` and `leb-extended-indexed` without
-IERS and requires matching acquisition policies. It is not a replacement for
+IERS and requires matching acquisition policies. It regenerates every request
+from the authenticated inventory and canonical seed, rather than relying on
+matching captures or counts alone. Exact comparisons preserve encoded types
+(including booleans versus integers). It is not a replacement for
 bitdiff or a general acceptance rule for arbitrary event inputs.
 
 ### Historical geometric measurement
