@@ -3068,6 +3068,32 @@ mod tests {
     }
 
     #[test]
+    fn native_dispatch_retains_short_stencil_at_node_reversal() {
+        use crate::constants::FLG_SPEED;
+        let state = |tt: f64| {
+            let t = tt - J2000;
+            let angle = (-0.001 * t + t.powi(3)).to_radians();
+            let (s, c) = angle.sin_cos();
+            // Inclined orbit with ascending node along the rotated x axis.
+            Ok((
+                (0.0026 * c, 0.0026 * s, 0.0),
+                (-0.0005 * s, 0.0005 * c, 0.00005),
+            ))
+        };
+        let rate = true_lunar_point_state(
+            TRUE_NODE,
+            J2000,
+            FLG_SPEED,
+            &state,
+            &stub_dpsi_rad,
+            &stub_nut_rate,
+        )
+        .unwrap()
+        .3;
+        assert!((rate + 0.001).abs() < 1e-7, "{rate}");
+    }
+
+    #[test]
     fn true_dispatch_strips_nutation_with_per_point_steps() {
         use crate::constants::{FLG_NONUT, FLG_SPEED, FLG_SPEED3, FLG_TOPOCTR};
         // Default SPEED uses the node-specific stencil.
