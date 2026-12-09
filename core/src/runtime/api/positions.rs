@@ -1061,7 +1061,10 @@ fn stored_true_point(
         } else if body == OSCU_APOG {
             crate::lunar::OSCULATING_APSE_HALF_STEP_DAYS
         } else {
-            crate::lunar::TRUE_NODE_HALF_STEP_DAYS
+            // Stored angular polynomials retain the established sampling
+            // interval. The shorter geometric-orbit stencil is qualified
+            // only for the native Moon/Earth state path, not stored longitude.
+            0.05
         };
         match (sample(tt - half), sample(tt + half)) {
             (Ok(before), Ok(after)) => {
