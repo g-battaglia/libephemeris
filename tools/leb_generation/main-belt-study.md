@@ -60,6 +60,46 @@ verifier enforces the existing raw-format criteria (1e-8 and 1e-6). It
 prints the image digest and measured results. Apparent-coordinate and
 standard companion admission are separate release gates.
 
+## Orbit-solution spread, distinct from interpolation error
+
+The four perturber trajectories were also compared to individually selected
+small-body solutions from [NASA/JPL Horizons](https://ssd-api.jpl.nasa.gov/doc/horizons.html),
+retrieved 2026-12-09. Both sides use heliocentric geometric ICRF vectors at the
+same 18 specified TDB epochs (approximately 1612–2461). No Earth rotation,
+light time, topocentric observer, or LEB interpolation enters this comparison.
+The Horizons headers identify DE441 and SB441-N16 perturbers: these are
+*different target fits*, not wholly independent dynamical models or observations.
+
+| Body | Horizons solution | Position difference at J2000 (km) | Largest sampled position difference (km) | Largest sampled speed-vector difference (m/s) |
+|---|---|---:|---:|---:|
+| Ceres | JPL#48 | 8.03 | 4,186 | 0.1910 |
+| Pallas | JPL#74 | 30.20 | 771 | 0.0438 |
+| Juno | JPL#144 | 59.22 | 1,557 | 0.0644 |
+| Vesta | JPL#36 | 7.42 | 1,976 | 0.1120 |
+
+These are Euclidean distances between solutions, **not** uncertainties,
+confidence intervals, upper bounds between samples, or instructions to pick
+the trajectory with the smaller residual. The numerical fit of the four LEB
+channels cannot be interpreted as physical accuracy in years 1–3000.
+
+Print the four exact request URLs with `python tools/bench/main_belt_orbit_spread.py --urls`.
+If provisioning the source manually, cache the JSON responses as `1.json`
+through `4.json`; follow the [SSD fair-use policy](https://ssd-api.jpl.nasa.gov/doc/index.php).
+In the reader environment above, run offline:
+
+```sh
+python tools/bench/main_belt_orbit_spread.py --responses responses \
+  --asteroids "$D/assist/sb441-n16.bsp"
+```
+
+The checker pins the actual API response version, orbit numbers, frame, units,
+epochs, kernel and vector-table hashes. A new Horizons solution will stop it,
+not rewrite the baseline. A response timestamp alone can change the raw JSON
+hash without changing the table. The output reports both hashes and every
+sample difference. The [SSD FAQ](https://ssd.jpl.nasa.gov/faq.html) describes
+the site's data as public domain and requests attribution without implying
+endorsement. This is a derived comparison, not a release of the source data.
+
 ## Staging the complete five-body image
 
 After the independent four-body check passes, use its reported SHA explicitly.
