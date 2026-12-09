@@ -1,0 +1,172 @@
+# Independent, offline qualification
+
+`scientific_check.py` compares an installed Python wheel with a reference
+computed outside its runtime. It does not import the application, regenerate
+release fixtures, download files or configure an observer on a network.
+
+Use a new CPython 3.12 environment per wheel with NumPy 2.5.5, jplephem 2.24
+and PyERFA 2.0.1.5. Provision the named DE440s and data-v4 base core in the
+standard local data directory. The CLI stages just these two inputs in a
+temporary directory, verifies the staged hashes, and discards inherited engine
+configuration before importing the candidate. It explicitly selects the
+kernel or checks the active reader and the node channel. Run in a new process:
+
+```sh
+python tools/bench/scientific_check.py --data "$D" --mode leb > leb.json
+python tools/bench/scientific_check.py --data "$D" --mode skyfield > native.json
+```
+
+The default is **measurement**, not a pass/fail for the accuracy of a release.
+For a change to the ordinary lunar-node speed use `--require-improved-node`;
+for the complementary apparent-time correction use `--require-complement`.
+Either gate requires at least 10,000 epochs and exits nonzero when its bounds
+fail. Every sampled node is queried with and without speed: the central
+components must match bit for bit, all six components must be finite, and
+the flags must agree with the requested geometric frame. A result from the default
+mode must not be reported as a successful gate. Use the same seed across
+builds, and reserve additional seeds and entire record intervals for holdout.
+
+The node reference differentiates the Type 2 polynomial Moon/Earth states
+from [JPL DE440](https://ssd.jpl.nasa.gov/doc/Park.2021.AJ.DE440.pdf). It
+rotates the geocentric angular momentum with ERFA `ecm06` and differentiates
+the node orientation, including the frame derivative and d(TDB)/d(TT).
+Derivatives of frame and TDB offset use a symmetric 0.01-day displacement.
+The reference is geometric on the moving mean ecliptic; it does not certify
+apparent or topocentric flags. The speed limits (arcsec/TT day) apply to the
+modern base configuration only. Inspect the worst epoch, not just the median.
+
+The sidereal test supplies ERFA `nut06a` nutation and `obl06` mean obliquity
+to the supplied-angle API and compares with `gst06a` over 1900–2049 with a
+synthetic 64-second TT−UT1. The angle is wrapped before computing residuals.
+This tests the equation of the equinoxes and a continuous mean-angle model,
+not historic Earth-rotation accuracy. See [IERS Conventions, Chapter 5](https://iers-conventions.obspm.fr/chapter5.php).
+
+Define tolerances before evaluating the candidate. A changed input hash, a
+nonfinite value, or a failed criterion must not be silently ignored. This
+modern two-observable test complements rather than replaces complete
+provider, contract, boundary, minor-body, memory and event suites.
+
+## Thirty years of geometric node reversals
+
+```sh
+python tools/bench/node_stations.py --mode leb --data "$D" --ledger stations-leb.jsonl
+python tools/bench/node_stations.py --mode skyfield --data "$D" --ledger stations-direct.jsonl
+```
+
+This opt-in check searches 1990-01-01 through 2020-01-01 TT independently in
+the pinned DE440s reference and in the installed wheel. It reports the counts
+on four nested grids. The two finest (90 and 45 minutes) must agree on count,
+direction and bracketing interval. Reference and wheel roots must pair uniquely.
+Bisection retains both edges of an interior zero plateau rather than assigning
+an exact time to a rounded zero. A zero on the initial grid stops the check.
+The optional new ledger records each pair, direction, time difference and both
+numerical bracket widths. Its SHA-256 is included in the summary.
+
+For the ordinary short-step node candidate, the 6-hour grid found 1,585
+reversals; the 3-hour, 90-minute and 45-minute grids each found 1,609. On the
+latter census the maximum time differences were 1.546 seconds (stored) and
+0.0292 seconds (direct). The maximum numerical bracket widths were 0.0516 and
+0.000161 seconds respectively; bracket width is not orbital uncertainty.
+This counts *bracketed* sign changes, not all mathematical extrema, and does
+not replace the independent test of the instantaneous rate.
+
+## Apparent rotation in downstream calls
+
+For the 32 affected geometric probes of the base smoke corpus, run the two
+commands below on the **same host and Python build**, with separate environments
+for the published and candidate wheels. The control file must not already exist.
+Generate it locally; a receipt from an unverified source is not evidence.
+
+```sh
+"$PUBLISHED_PYTHON" tools/bench/check_apparent_rotation.py --data "$D" \
+  --wheel "$PUBLISHED_WHEEL" --write-control rotation.json
+"$CANDIDATE_PYTHON" tools/bench/check_apparent_rotation.py --data "$D" \
+  --wheel "$CANDIDATE_WHEEL" --check-control rotation.json
+```
+
+The published archive digest must match the pinned PyPI 4.0.0 artifact and the
+installed extension must match the supplied wheel. The control uses PyERFA
+2.0.1.5 `eect00` at TT. House rates sample the moving meridian at each coarse
+and fine UT1 stencil epoch. For a shadow-center location the correction moves
+the observer before re-evaluating the disk geometry; at a fixed observer only
+the horizontal direction is rotated. Rise/set uses the correction at the event
+rather than the search start. The unchanged orbital solution, event solvers and
+refraction remain those of the published runtime: this explains frame-induced
+differences, **not absolute eclipse accuracy**.
+
+Unpredicted field changes, warnings, changed types and a nonfinite result
+fail the replay. Other than roundoff in angular projection and finite-difference
+rates, predicted changes must reproduce the result (including the represented
+event JD). A successful replay is **additional evidence**, not permission to
+ignore a difference elsewhere in the bitwise corpus, turn off the strict gate,
+or extrapolate to other frame or visibility conditions.
+
+For an existing `full` pair of local captures, the optional full-corpus replay
+uses the published interpreter and pinned staged inputs:
+
+```sh
+"$PUBLISHED_PYTHON" tools/bench/check_rotation_capture.py --data "$D" \
+  --wheel "$PUBLISHED_WHEEL" --baseline baseline.jsonl.gz \
+  --candidate candidate.jsonl.gz
+```
+
+This checks all aligned request indices, metadata and trailers; it predicts
+all successful rotation-sensitive corpus calls, even when the captured words
+are equal. Native Sun upper/lower transit probes retain exact identity: their
+split-clock GAST already includes the complementary terms. Failures are
+reported and return a nonzero status. This replay accepts `full`, `auto-edge` and `leb-extended-indexed` without
+IERS and requires matching acquisition policies. It regenerates every request
+from the authenticated inventory and canonical seed, rather than relying on
+matching captures or counts alone. Exact comparisons preserve encoded types
+(including booleans versus integers). It is not a replacement for
+bitdiff or a general acceptance rule for arbitrary event inputs.
+
+### Historical geometric measurement
+
+```sh
+python tools/bench/historical_states.py --data "$D"
+```
+
+This authenticates DE441 and the extended core, uses the applicable ICRF
+SPK descriptor, checks the serving reader and returned state flags, and
+measures ten body vectors at 1,000 TT epochs per era (seed 901864). Output
+has `kind: measurement`, not PASS: model-relative vector residuals do not
+establish historical orbit accuracy and no historical accuracy budget is
+asserted. Optional outer-planet center and apparent/event paths are outside
+this measurement.
+
+## Planetary states: separate the orbit target from the file format
+
+`planetary_states.py` measures six-component geometric geocentric ICRS states
+for Sun, Moon, Mercury through Pluto. It uses DE440s and the base-tier optional
+planet-center image (existing pins and source URLs in `common.py` and
+`wheel_check.py`); see the [NAIF SPK format](https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/req/spk.html).
+No SPK is redistributed by this check. Use the same independent Python packages
+as above. Start a fresh interpreter for each of the four combinations:
+
+```sh
+for mode in skyfield leb; do
+  python tools/bench/planetary_states.py --mode "$mode" --data "$D" > "$mode-present.json"
+  python tools/bench/planetary_states.py --mode "$mode" --data "$D" --without-center-file > "$mode-absent.json"
+  python tools/bench/center_availability.py "$mode-present.json" "$mode-absent.json"
+done
+```
+
+The reference always retains the optional center image, even when it is hidden
+from the runtime. On the same 10,000 TT epochs per body, the Type 2 reference
+differentiates the fitted positions; Type 3 evaluates the separate velocity
+coefficients and converts km/s to km/day. The Cartesian velocities include
+`dTDB/dTT`. Reference coordinates are relative to target 399 (Earth's center),
+not target 3. Mars is target 4, not 499, in this inventory. For Jupiter to
+Pluto, the report explicitly compares *both* the system barycenter and the
+planet center where the latter has coverage; it does not select whichever
+residual is smaller. Outside that coverage there is no center reference.
+
+`center_availability.py` checks the effect of image availability: exact public
+state digests must match for the forced-LEB configuration and for every direct
+group outside offset coverage. Within coverage, the direct outer-planet group
+digest must change. This proves an effect on those groups, not that every
+individual offset is correct. The numerical report retains tail errors,
+worst epochs and signed component means separately. These comparisons do not
+set a new accuracy threshold, test apparent positions, or establish absolute
+observational accuracy.
