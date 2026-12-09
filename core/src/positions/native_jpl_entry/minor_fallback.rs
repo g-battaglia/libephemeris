@@ -26,6 +26,7 @@ pub(super) struct MinorBodyFallback<'a, 'registry> {
     pub(super) observer: Option<crate::context::Observer>,
     pub(super) minor_assist: Option<&'a dyn MinorAssistAcquisition>,
     pub(super) owned_minor: Option<&'a NativeMinorAssist<'a>>,
+    pub(super) deferred_main: Option<Option<&'a dyn crate::positions::MainImageAcquisition>>,
     pub(super) original_ut: Option<f64>,
     pub(super) ayanamsha_at: &'a dyn Fn(f64) -> Result<f64>,
     pub(super) sbdb_elements: SbdbElementsProvider<'a>,
@@ -43,10 +44,26 @@ impl MinorBodyFallback<'_, '_> {
                 return native_source_result(Ok((output, flags)), "ASSIST");
             }
         }
+        // Only a declined ASSIST attempt needs the main for the legacy
+        // fallback. Preserve its ordinary acquisition policy and errors.
+        let acquired = match self.deferred_main {
+            Some(Some(acquire)) => Some(
+                acquire
+                    .acquire(self.context)?
+                    .with_current_context(self.context.clone())?
+                    .native_provider_context()?,
+            ),
+            Some(None) => Some(
+                crate::positions::main_image::acquire_missing_main_image(self.context)?.context,
+            ),
+            None => None,
+        };
+        let fallback_leg = acquired.as_ref().map(|ctx| JplLeg::new(ctx.spk_registry()));
+        let leg = fallback_leg.as_ref().unwrap_or(self.leg);
         let mut output = if crate::minor_bodies::minor_body_elements(body).is_some() {
-            local_jpl_keplerian_fallback(self.leg, tt, body, flags)?
+            local_jpl_keplerian_fallback(leg, tt, body, flags)?
         } else {
-            local_jpl_numbered_asteroid_fallback(self.leg, tt, body, flags, self.sbdb_elements)?
+            local_jpl_numbered_asteroid_fallback(leg, tt, body, flags, self.sbdb_elements)?
         };
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)?;
         local_jpl_lunar_frame(&mut output, tt, flags)?;

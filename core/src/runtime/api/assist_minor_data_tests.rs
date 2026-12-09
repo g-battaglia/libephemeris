@@ -113,6 +113,27 @@ fn held_supplier_respects_explicit_observer_and_primitive_contract() {
 
 #[test]
 #[ignore = "explicit authenticated DE440/N16 files required"]
+fn direct_barycentric_center_priority_matches_all_six_components() {
+    let (context, supplier) = authenticated_supplier();
+    let session = Session::from_context(context);
+    // Direct Rust Session entry must resolve the same center priorities as calc.
+    use crate::constants::FLG_BARYCTR;
+    let bary = session
+        .assist_minor_ecliptic(&supplier, 15, J2000, FLG_TRUEPOS | FLG_SPEED | FLG_BARYCTR)
+        .unwrap();
+    let combined = session
+        .assist_minor_ecliptic(
+            &supplier,
+            15,
+            J2000,
+            FLG_TRUEPOS | FLG_SPEED | FLG_BARYCTR | FLG_HELCTR,
+        )
+        .unwrap();
+    assert_eq!(bary, combined);
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
 fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
     let (context, supplier) = authenticated_supplier();
     let session = Session::from_context(context);

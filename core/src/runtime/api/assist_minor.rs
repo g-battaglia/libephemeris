@@ -10,8 +10,8 @@
 
 use super::Session;
 use crate::constants::{
-    EARTH, FLG_EQUATORIAL, FLG_HELCTR, FLG_J2000, FLG_NOABERR, FLG_NONUT, FLG_SIDEREAL, FLG_SPEED,
-    FLG_TRUEPOS, J2000, SUN,
+    EARTH, FLG_BARYCTR, FLG_EQUATORIAL, FLG_HELCTR, FLG_J2000, FLG_NOABERR, FLG_NONUT,
+    FLG_SIDEREAL, FLG_SPEED, FLG_TRUEPOS, J2000, SUN,
 };
 use crate::errors::{Error, Result};
 use crate::nbody::{CartesianState, PropagationResult};
@@ -240,8 +240,10 @@ impl Session {
     /// already acquired main image. Returns true/mean ecliptic-of-date longitude
     /// and latitude in degrees and distance AU. Two constant-velocity light-time
     /// iterations precede Bradley aberration, Vondrák precession and conditional
-    /// longitude nutation. HELCTR consumes no main provider; TRUEPOS suppresses
-    /// light time and aberration. SIDEREAL+EQUATORIAL suppresses this nutation.
+    /// longitude nutation. HELCTR consumes no main provider. BARYCTR lifts the
+    /// held heliocentric state with the main Sun at each sampled epoch and
+    /// uses no Earth observer or aberration. TRUEPOS suppresses light time and
+    /// aberration. SIDEREAL+EQUATORIAL suppresses this nutation.
     ///
     /// This method does not apply the final public output-frame/sidereal tail or
     /// topocentric parallax. The
@@ -331,6 +333,7 @@ impl Session {
         flags: i32,
         apply_output_frame: bool,
     ) -> Result<[f64; 6]> {
+        let flags = crate::positions::resolve_center_flags(flags);
         let (central, acceleration) = if flags & FLG_SPEED != 0 && flags & FLG_TRUEPOS == 0 {
             supplier.state_with_acceleration_at(body, tt)?
         } else {
@@ -419,7 +422,14 @@ impl Session {
                 let central = target(offset)?;
                 let mut earth_velocity = None;
                 let site = main.site(epoch, flags)?;
-                let observer = if flags & FLG_HELCTR != 0 {
+                let observer = if flags & FLG_BARYCTR != 0 {
+                    // The SSB is the fixed origin of the retained trajectory.
+                    // No Earth reception state or aberration belongs here.
+                    CartesianState {
+                        position: [0.0; 3],
+                        velocity: [0.0; 3],
+                    }
+                } else if flags & FLG_HELCTR != 0 {
                     // Same force-file Sun and TT-as-TDB clock as the orbit.
                     sun(offset)?
                 } else {
@@ -652,12 +662,29 @@ fn held_sample(
     ephemeris: &dyn AssistMinorEphemeris,
     support: Option<(&Main<'_>, i32)>,
 ) -> Result<[f64; 3]> {
+    let flags = crate::positions::resolve_center_flags(flags);
     let initial = [state.x, state.y, state.z];
     // Preserve state validation before any observer acquisition. All geometry
     // below stays in the orbital frame until the complete ray is available.
     crate::positions::cartesian_to_spherical_deg(initial)?;
     let mut ray = initial;
-    if flags & FLG_HELCTR != 0 {
+    if flags & FLG_BARYCTR != 0 {
+        // The held state is heliocentric. For each emission sample lift it
+        // to the SSB with the main Sun at that sample, in the same axes.
+        let emission = |delay: f64| -> Result<[f64; 3]> {
+            let sun = crate::spk::icrs_to_ecliptic_j2000(ephemeris.sun_position(tt - delay)?);
+            let velocity = [state.vx, state.vy, state.vz];
+            Ok(std::array::from_fn(|i| {
+                (initial[i] - velocity[i] * delay) + sun[i]
+            }))
+        };
+        ray = emission(0.0)?;
+        if flags & FLG_TRUEPOS == 0 {
+            for _ in 0..2 {
+                ray = emission(magnitude(ray) / C_LIGHT_AU_DAY)?;
+            }
+        }
+    } else if flags & FLG_HELCTR != 0 {
         if flags & FLG_TRUEPOS == 0 {
             let velocity = [state.vx, state.vy, state.vz];
             let mut light_time = 0.0;
@@ -1562,6 +1589,48 @@ mod tests {
         );
         assert!((value[2] - 1.0).abs() < 1e-14, "{value:?}");
     }
+    #[test]
+    fn barycentric_held_state_uses_only_sun_at_emission() {
+        struct SunOnly {
+            reads: RefCell<Vec<f64>>,
+        }
+        impl AssistMinorEphemeris for SunOnly {
+            fn earth_position(&self, _: f64) -> Result<[f64; 3]> {
+                panic!("SSB has no Earth observer")
+            }
+            fn earth_velocity(&self, _: f64) -> Result<[f64; 3]> {
+                panic!("SSB has no annual aberration")
+            }
+            fn sun_position(&self, tt: f64) -> Result<[f64; 3]> {
+                self.reads.borrow_mut().push(tt);
+                Ok([0.5 + 0.003 * (tt - J2000), 0.0, 0.0])
+            }
+        }
+        let observer = SunOnly {
+            reads: RefCell::new(Vec::new()),
+        };
+        let state = PropagationResult::from_state(
+            CartesianState {
+                position: [2.0, 0.0, 0.0],
+                velocity: [0.01, 0.0, 0.0],
+            },
+            J2000,
+        )
+        .unwrap();
+        let flags = FLG_BARYCTR | FLG_NONUT;
+        let geometric = assist_minor_sample(&state, J2000, flags | FLG_TRUEPOS, &observer).unwrap();
+        assert!((geometric[2] - 2.5).abs() < 1e-14);
+        assert_eq!(*observer.reads.borrow(), vec![J2000]);
+        observer.reads.borrow_mut().clear();
+        let apparent = assist_minor_sample(&state, J2000, flags, &observer).unwrap();
+        let beta = 0.013 / C_LIGHT_AU_DAY;
+        assert!((apparent[2] - 2.5 * (1.0 - beta + beta * beta)).abs() < 3e-12);
+        let reads = observer.reads.borrow();
+        assert_eq!(reads.len(), 3);
+        assert_eq!(reads[0], J2000);
+        assert!(reads[1] < reads[2] && reads[2] < J2000);
+    }
+
     #[test]
     fn heliocentric_true_position_keeps_the_initial_geometric_radius() {
         let value = assist_minor_sample(
