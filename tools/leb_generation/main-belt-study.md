@@ -147,3 +147,39 @@ raw Chiron channel was identical. A successful status/finite vector is not
 proof that the intended channel served a request. Distribution needs a distinct
 reviewed inventory, explicit routing evidence, and regression testing of the
 complete bundle. Do not bypass identity checks or overwrite the old manifest.
+
+### Rehearsing a cold rollback (not a release)
+
+`tools/bench/main_belt_inventory.py` stages fresh copies of the four extended
+files in an isolated root for each process, authenticates the bytes and requires
+each active inventory entry to be reviewed and point at that exact staged path.
+For covered minor bodies it checks the actual serving file and bounds, traces
+the geometric barycentric ICRS calculation and compares its position words
+with an explicitly opened raw companion. It does not declare equal raw and
+public speed algorithms. Dates outside a stored interval must not name a
+serving file, even when some other calculation model can return a result.
+
+Use two separate installations: the unchanged wheel and an **unpublished test
+build** that admits exactly the candidate companion digest. The experiment
+changed the companion digest and size in the temporary runtime admission table;
+this is not a new distribution manifest or a change to this branch's runtime.
+Do not treat a stock wheel paired with the candidate image as valid. Given those
+installations and their corresponding wheel archives:
+
+```sh
+probe=tools/bench/main_belt_inventory.py
+"$OLD_PYTHON" "$probe" --wheel "$OLD_WHEEL" --data "$D" > before.json
+"$STAGED_PYTHON" "$probe" --wheel "$STAGED_WHEEL" --data "$D" \
+  --candidate-companion scratch/extended_asteroids.leb2 > during.json
+"$OLD_PYTHON" "$probe" --wheel "$OLD_WHEEL" --data "$D" > restored.json
+python "$probe" --compare before.json during.json restored.json
+```
+
+On macOS arm64, 284 distinct TT epochs included the endpoints of both domains.
+All 1,310 old and 1,398 candidate covered minor-body positions matched their
+raw channel **bit for bit**. Each new main-belt channel covered 22 more sample
+epochs; Sun, Moon, true-node and in-range Chiron six-component controls were
+unchanged. Both mixed wheel/image combinations failed inventory preflight. The
+old-wheel/old-image receipt after restart matched the original byte for byte.
+This verifies a cold rollback of both components on this platform; it does not
+certify hot reload, other platforms, automatic distribution, or a data release.
