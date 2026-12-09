@@ -29,6 +29,20 @@ def test_split_polynomial_state_and_record_selection():
         reference.orbit(Segment(), z-5, np.zeros(2))
 
 
+def test_speed_qualification_refuses_changed_position_flags_and_unused_nan():
+    s = np.array([3., 0., 1., -0.02, 0., .001])
+    p = np.array([3., 0., 1., 0., 0., 0.])
+    reference.check_node_states([(s, 8)], [(p, 0)], 8, 0)
+    with pytest.raises(ValueError, match='flags'):
+        reference.check_node_states([(s, 9)], [(p, 0)], 8, 0)
+    p[1] = -0.  # numerically equal, but the position bits must not change
+    with pytest.raises(ValueError, match='central'):
+        reference.check_node_states([(s, 8)], [(p, 0)], 8, 0)
+    s[5] = np.nan
+    with pytest.raises(ValueError, match='six-component'):
+        reference.check_node_states([(s, 8)], [(p, 0)], 8, 0)
+
+
 def test_report_retains_the_worst_epoch_and_rejects_nonfinite():
     stats = reference.summary(np.array([-6., 1., 2.]), np.array([10., 11., 12.]))
     assert (stats['max'], stats['worst_jd'], stats['signed_mean']) == (6., 10., -1.)

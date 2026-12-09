@@ -69,12 +69,25 @@ def summary(delta, epochs):
                     strict=True), worst_jd=float(epochs[worst]), signed_mean=float(np.mean(delta)))
 
 
+def check_node_states(speed_results, plain_results, flags, plain_flags):
+    """The derivative request must not change the orbit, its representation or flags."""
+    import numpy as np
+    speed = np.asarray([s for s, _ in speed_results], dtype=np.float64)
+    plain = np.asarray([s for s, _ in plain_results], dtype=np.float64)
+    if (speed.shape != (len(speed_results), 6) or plain.shape != speed.shape
+            or not np.isfinite(speed).all() or not np.isfinite(plain).all()):
+        raise ValueError('invalid six-component node state')
+    if any(v != flags for _, v in speed_results) or any(v != plain_flags for _, v in plain_results):
+        raise ValueError('unexpected returned node flags')
+    if speed[:, :3].tobytes() != plain[:, :3].tobytes() or (plain[:, 3:] != 0.).any():
+        raise ValueError('speed request changed central position or no-speed contract')
+    return speed
+
+
 def main():
     import os
-    import numpy as np
-    import erfa
-    import jplephem
-    from jplephem.spk import SPK
+    import shutil
+    import tempfile
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--mode', choices=('leb', 'skyfield'), required=True)
@@ -85,17 +98,51 @@ def main():
     args = p.parse_args()
     if args.count < 1:
         p.error('count must be positive')
+    if (args.require_improved_node or args.require_complement) and args.count < 10000:
+        p.error('qualification gates require at least 10000 epochs; omit gates for exploration')
     root = args.data.resolve()
     kernel = root / 'de440s.bsp'
     expected = json.loads(MANIFEST.read_text())['files']['base_core.leb2']['sha256']
-    if digest(kernel) != DE440S or digest(root/'leb/base_core.leb2') != expected:
-        raise ValueError('unexpected orbit or core image')
-    os.environ['LIBEPHEMERIS_DATA_DIR'] = str(root)
+    # The orbit used by the reference must also be the only orbit available
+    # to the candidate. A hash of an unused cache file is not route evidence.
+    with tempfile.TemporaryDirectory(prefix='scientific-inputs-') as name:
+        data = Path(name)
+        (data / 'leb').mkdir()
+        # Validate the staged bytes, not a mutable source symlink. Copying these
+        # two base assets also works without symlink privileges on Windows.
+        shutil.copyfile(kernel, data / 'de440s.bsp')
+        shutil.copyfile(root / 'leb/base_core.leb2', data / 'leb/base_core.leb2')
+        if digest(data / 'de440s.bsp') != DE440S or digest(data / 'leb/base_core.leb2') != expected:
+            raise ValueError('unexpected orbit or core image')
+        for key in list(os.environ):
+            if key.startswith('LIBEPHEMERIS_'):
+                del os.environ[key]
+        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data),
+                          LIBEPHEMERIS_CONFIG=str(data / 'absent.toml'),
+                          LIBEPHEMERIS_ENV_FILE=str(data / 'absent.env'))
+        evaluate(args, data, expected)
+
+
+def evaluate(args, data, expected):
+    import erfa
+    import jplephem
+    import numpy as np
+    from jplephem.spk import SPK
     import libephemeris as lib
+    kernel = data / 'de440s.bsp'
     lib.set_network_policy('sealed')
     lib.set_auto_spk_download(False)
     lib.set_precision_tier('base')
     lib.set_calc_mode(args.mode)
+    if args.mode == 'leb':
+        core = data / 'leb/base_core.leb2'
+        lib.set_leb_file(str(core))
+        reader = lib.get_leb_reader()
+        if reader is None or Path(reader.path).resolve() != core.resolve() or not reader.has_body(lib.TRUE_NODE):
+            raise ValueError('candidate did not acquire the pinned node image')
+        reader.close()
+    else:
+        lib.set_ephemeris_file(str(kernel))
     lib.set_iers_delta_t_enabled(False)
     lib.set_delta_t_userdef(64./86400.)
     flags = lib.FLG_TRUEPOS | lib.FLG_NONUT | lib.FLG_SPEED
@@ -104,7 +151,10 @@ def main():
     with SPK.open(kernel) as source:
         lon, rate = node_reference(source, epochs)
     results = [lib.calc(t, lib.TRUE_NODE, flags) for t in epochs]
-    states = np.array([s for s, _ in results])
+    plain_flags = flags & ~lib.FLG_SPEED
+    plain = [lib.calc(t, lib.TRUE_NODE, plain_flags) for t in epochs]
+    geometric = lib.FLG_NOABERR | lib.FLG_NOGDEFL
+    states = check_node_states(results, plain, flags | geometric, plain_flags | geometric)
     position = summary(((states[:, 0]-lon+180) % 360-180)*3600, epochs)
     velocity = summary((states[:, 3]-rate)*3600, epochs)
     # Distinct UT1 corpus: invoke the supplied-obliquity path, not the
