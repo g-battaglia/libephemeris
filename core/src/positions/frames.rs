@@ -913,6 +913,16 @@ fn gravitational_deflection_correction_at_epoch<E>(
     })
 }
 
+/// A multi-sample derivative retains its central limb decision. Position-only
+/// calls start afresh; the direction and magnitude are still evaluated at each sample.
+pub(crate) fn apply_earth_deflection_on_branch(
+    ray: [f64; 3],
+    site: [f64; 3],
+    branch: &mut Option<bool>,
+) -> Result<[f64; 3]> {
+    earth_deflection_on_branch(ray, site, branch).map(|p| p.position)
+}
+
 /// Apply Earth's finite-source PPN deflection for a surface observer.
 ///
 /// `target_au` is an observer-relative ICRS ray in AU and `observer_gcrs_au`
@@ -928,6 +938,16 @@ pub fn apply_earth_deflection(target_au: [f64; 3], observer_gcrs_au: [f64; 3]) -
 fn apply_earth_deflection_with_correction(
     target_au: [f64; 3],
     observer_gcrs_au: [f64; 3],
+) -> Result<PlaceCorrection> {
+    earth_deflection_on_branch(target_au, observer_gcrs_au, &mut None)
+}
+
+/// Differentiate the local smooth branch, not a jump in the Earth-limb mask.
+/// A fresh selector evaluates exactly the ordinary Earth deflection policy.
+fn earth_deflection_on_branch(
+    target_au: [f64; 3],
+    observer_gcrs_au: [f64; 3],
+    limb_branch: &mut Option<bool>,
 ) -> Result<PlaceCorrection> {
     check_finite_vec3(target_au)?;
     check_finite_vec3(observer_gcrs_au)?;
@@ -974,7 +994,7 @@ fn apply_earth_deflection_with_correction(
         (target_au[0] * pe[0] + target_au[1] * pe[1] + target_au[2] * pe[2]) / (pmag * emag);
     let zdobj = coszd.clamp(-1.0, 1.0).acos();
     let nadir_angle = (std::f64::consts::PI - zdobj) / aprad;
-    if nadir_angle < EARTH_DEFLECTION_LIMB_GATE {
+    if !*limb_branch.get_or_insert(nadir_angle >= EARTH_DEFLECTION_LIMB_GATE) {
         return Ok(PlaceCorrection {
             position: target_au,
             increment: [0.0; 3],

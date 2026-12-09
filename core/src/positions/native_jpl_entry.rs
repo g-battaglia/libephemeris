@@ -469,6 +469,7 @@ fn with_local_jpl_entry_outputs_and_fallback_and_models<R>(
             return minor_fallback::MinorBodyFallback {
                 leg: &leg,
                 context: req.ctx,
+                observer: req.observer,
                 minor_assist,
                 owned_minor,
                 original_ut,

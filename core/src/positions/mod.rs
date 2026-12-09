@@ -1747,7 +1747,6 @@ pub use routing::is_leb_stored_state_body;
 pub use routing::is_recognized_de_kernel;
 pub use routing::leb_miss_fallthrough;
 pub use routing::leb_miss_outcome;
-pub(crate) use routing::local_jpl_topo;
 pub use routing::plan_route;
 pub use routing::registered_spk_heliocentric;
 pub use routing::registered_spk_heliocentric_probe;
@@ -1769,6 +1768,7 @@ pub use routing::{
     calc_native_jpl_entry_with_main_image, calc_native_jpl_entry_with_minor_assist,
     calc_native_jpl_entry_with_models,
 };
+pub(crate) use routing::{local_jpl_topo, local_jpl_topo_velocity_tt};
 pub use routing::{serving_model_position, serving_model_position_with_models};
 pub(crate) use site_clock::configured_site_ut1_partner_with_table;
 mod frames;
@@ -1776,6 +1776,7 @@ pub use frames::apply_aberration;
 pub use frames::apply_aberration_with_c;
 pub use frames::apply_deflection_and_aberration;
 pub use frames::apply_earth_deflection;
+pub(crate) use frames::apply_earth_deflection_on_branch;
 pub use frames::apply_gravitational_deflection;
 pub use frames::apply_gravitational_deflection_with_epoch_lookup;
 pub use frames::apply_gravitational_deflection_with_lookup;

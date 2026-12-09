@@ -70,6 +70,110 @@ pub trait AssistMinorEphemeris {
 
 struct Main<'a> {
     session: &'a Session,
+    limb_branch: std::cell::Cell<Option<bool>>,
+    // Each lookup contributes (body, available) to a small signature.
+    // A rate stencil must stay on the central deflector-coverage branch.
+    deflector_support: std::cell::Cell<u64>,
+}
+
+impl<'a> Main<'a> {
+    fn new(session: &'a Session) -> Self {
+        Self {
+            session,
+            limb_branch: std::cell::Cell::new(None),
+            deflector_support: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Main<'_> {
+    /// Reception-site displacement in the same inertial axes as the main SPK.
+    fn site(&self, tt: f64, flags: i32) -> Result<Option<CartesianState>> {
+        use crate::constants::{FLG_BARYCTR, FLG_TOPOCTR};
+        if flags & FLG_TOPOCTR == 0 || flags & (FLG_HELCTR | FLG_BARYCTR) != 0 {
+            return Ok(None);
+        }
+        let site = self
+            .session
+            .ctx
+            .observer()
+            .ok_or(Error::ConfigurationMissing {
+                missing_config: "observer_location",
+                suggestion: "configure a site for topocentric minor-body positions",
+            })?;
+        let epoch = scalar_time(tt);
+        let (position, velocity) = crate::positions::local_jpl_topo(
+            epoch.hi,
+            epoch.lo,
+            (site.lon_deg(), site.lat_deg(), site.height_m()),
+        )?;
+        Ok(Some(CartesianState { position, velocity }))
+    }
+
+    /// TT derivative of the site position used by the light-time model.
+    /// The nominal rotation velocity from `site` is still used for aberration.
+    fn site_rate(&self, tt: f64) -> Result<[f64; 3]> {
+        let site = self
+            .session
+            .ctx
+            .observer()
+            .ok_or(Error::ConfigurationMissing {
+                missing_config: "observer_location",
+                suggestion: "configure a site for topocentric minor-body positions",
+            })?;
+        let epoch = scalar_time(tt);
+        crate::positions::local_jpl_topo_velocity_tt(
+            epoch.hi,
+            epoch.lo,
+            (site.lon_deg(), site.lat_deg(), site.height_m()),
+        )
+    }
+
+    fn bend(
+        &self,
+        ray: [f64; 3],
+        observer: [f64; 3],
+        site: Option<CartesianState>,
+        flags: i32,
+        body: i32,
+        tt: f64,
+    ) -> Result<[f64; 3]> {
+        self.deflector_support.set(0);
+        let delay = magnitude(ray) / C_LIGHT_AU_DAY;
+        if !crate::positions::wants_deflection(flags, body, delay) {
+            return Ok(ray);
+        }
+        let ctx = &self.session.ctx;
+        let main = LocalSpkStateProvider::new(ctx.spk_registry(), ctx.mode())?;
+        let bent = crate::positions::apply_gravitational_deflection_with_lookup(
+            ray,
+            observer,
+            tt,
+            delay,
+            |id, epoch| {
+                let position = main.nodaps_deflector_position(id, epoch)?;
+                // Three fixed deflectors, at most two reads each; encode the
+                // ordered read identities and presence without heap storage.
+                let word = ((id as u64 + 1) << 1) | u64::from(position.is_some());
+                self.deflector_support
+                    .set((self.deflector_support.get() << 8) | word);
+                Ok(position)
+            },
+        )?;
+        match site {
+            Some(site) => {
+                let mut branch = self.limb_branch.get();
+                let result = crate::positions::apply_earth_deflection_on_branch(
+                    bent,
+                    site.position,
+                    &mut branch,
+                )?;
+                self.limb_branch.set(branch);
+                Ok(result)
+            }
+            None => Ok(bent),
+        }
+    }
 }
 
 fn scalar_time(tt: f64) -> TwoPartEpoch {
@@ -149,7 +253,7 @@ impl Session {
         tt: f64,
         flags: i32,
     ) -> Result<[f64; 3]> {
-        let main = Main { session: self };
+        let main = Main::new(self);
         assist_minor_sample(state, tt, flags, &main)
     }
 
@@ -239,8 +343,9 @@ impl Session {
                 }
             }
         }
+        let main = Main::new(self);
         let project = |state: &PropagationResult, epoch: f64| -> Result<[f64; 3]> {
-            let position = self.assist_minor_position_from_state(state, epoch, flags)?;
+            let position = held_sample(state, epoch, flags, &main, Some((&main, body)))?;
             if !apply_output_frame {
                 return Ok(position);
             }
@@ -262,13 +367,11 @@ impl Session {
                     epoch,
                 )
             };
-            let h = POSITION_RATE_STEP_DAYS;
-            rates = fourth_order_position_rates(
-                sample(-h)?,
-                sample(h)?,
-                sample(-2.0 * h)?,
-                sample(2.0 * h)?,
-            );
+            let support = main.deflector_support.get();
+            rates = support_aware_rates([lon, lat, distance], |offset| {
+                let value = sample(offset)?;
+                Ok((main.deflector_support.get() == support).then_some(value))
+            })?;
             if flags & FLG_HELCTR != 0 {
                 rates[2] = heliocentric_radial_velocity_with_acceleration(
                     &central,
@@ -300,7 +403,7 @@ impl Session {
         supplier.with_native_trajectory(body, tt, |central, target, sun| {
             // Original state validation precedes every observer acquisition.
             crate::positions::cartesian_to_spherical_deg([central.x, central.y, central.z])?;
-            let main = Main { session: self };
+            let main = Main::new(self);
             let mut project = |offset: f64, want_rate: bool| -> Result<([f64; 3], f64)> {
                 let epoch = tt + offset;
                 #[cfg(test)]
@@ -315,6 +418,7 @@ impl Session {
                 }
                 let central = target(offset)?;
                 let mut earth_velocity = None;
+                let site = main.site(epoch, flags)?;
                 let observer = if flags & FLG_HELCTR != 0 {
                     // Same force-file Sun and TT-as-TDB clock as the orbit.
                     sun(offset)?
@@ -334,7 +438,22 @@ impl Session {
                     } else {
                         [0.0; 3]
                     };
-                    CartesianState { position, velocity }
+                    if let Some(site) = site {
+                        if let Some(v) = &mut earth_velocity {
+                            *v = std::array::from_fn(|i| v[i] + site.velocity[i]);
+                        }
+                        let site_rate = if want_rate {
+                            main.site_rate(epoch)?
+                        } else {
+                            [0.0; 3]
+                        };
+                        CartesianState {
+                            position: std::array::from_fn(|i| position[i] + site.position[i]),
+                            velocity: std::array::from_fn(|i| velocity[i] + site_rate[i]),
+                        }
+                    } else {
+                        CartesianState { position, velocity }
+                    }
                 };
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
@@ -356,10 +475,11 @@ impl Session {
                 } else {
                     0.0
                 };
+                let bent = main.bend(ray.position, observer.position, site, flags, body, epoch)?;
                 let apparent = if let Some(velocity) = earth_velocity {
-                    bradley_aberration(ray.position, velocity)
+                    bradley_aberration(bent, velocity)
                 } else {
-                    ray.position
+                    bent
                 };
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
@@ -392,13 +512,11 @@ impl Session {
             let (position, radial) = project(0.0, flags & FLG_SPEED != 0)?;
             let mut rates = [0.0; 3];
             if flags & FLG_SPEED != 0 {
-                let h = POSITION_RATE_STEP_DAYS;
-                let angular = fourth_order_position_rates(
-                    project(-h, false)?.0,
-                    project(h, false)?.0,
-                    project(-2.0 * h, false)?.0,
-                    project(2.0 * h, false)?.0,
-                );
+                let support = main.deflector_support.get();
+                let angular = support_aware_rates(position, |offset| {
+                    let value = project(offset, false)?.0;
+                    Ok((main.deflector_support.get() == support).then_some(value))
+                })?;
                 rates[..2].copy_from_slice(&angular[..2]);
                 rates[2] = radial;
             }
@@ -442,6 +560,50 @@ fn shifted_kinematic_state(
 /// The dyadic offset is exact throughout the supported Julian-day interval.
 const POSITION_RATE_STEP_DAYS: f64 = 1.0 / 64.0;
 
+/// Use the original symmetric stencil when possible. At a coverage change,
+/// use only samples on the central branch, narrowing the one-sided interval
+/// rather than differentiating across the jump. No derivative is asserted
+/// if neither side has adequate support.
+fn support_aware_rates(
+    center: [f64; 3],
+    mut sample: impl FnMut(f64) -> Result<Option<[f64; 3]>>,
+) -> Result<[f64; 3]> {
+    let h = POSITION_RATE_STEP_DAYS;
+    let samples = (sample(-h)?, sample(h)?, sample(-2.0 * h)?, sample(2.0 * h)?);
+    if let (Some(a), Some(b), Some(c), Some(d)) = samples {
+        return Ok(fourth_order_position_rates(a, b, c, d));
+    }
+    // One-sided fourth order, over a span no wider than the original
+    // stencil. Use central-relative angle differences for wrap safety.
+    for level in 1..=8 {
+        let step = h / (1u32 << level) as f64;
+        for sign in [-1.0, 1.0] {
+            let d = step * sign;
+            if let (Some(a), Some(b), Some(c), Some(e)) = (
+                sample(d)?,
+                sample(2.0 * d)?,
+                sample(3.0 * d)?,
+                sample(4.0 * d)?,
+            ) {
+                let delta = |p: [f64; 3], i: usize| {
+                    let value = p[i] - center[i];
+                    if i == 0 {
+                        (value + 180.0).rem_euclid(360.0) - 180.0
+                    } else {
+                        value
+                    }
+                };
+                return Ok(std::array::from_fn(|i| {
+                    (48.0 * delta(a, i) - 36.0 * delta(b, i) + 16.0 * delta(c, i)
+                        - 3.0 * delta(e, i))
+                        / (12.0 * d)
+                }));
+            }
+        }
+    }
+    Err(Error::MathDomain { value: h })
+}
+
 /// Differentiate the same local position model without amplifying one-second
 /// rounding or full-JD sample-spacing error. Units are deg/day, deg/day, AU/day.
 fn fourth_order_position_rates(
@@ -478,6 +640,18 @@ pub fn assist_minor_sample(
     flags: i32,
     ephemeris: &dyn AssistMinorEphemeris,
 ) -> Result<[f64; 3]> {
+    held_sample(state, tt, flags, ephemeris, None)
+}
+
+// The standalone low-level projection has no site or deflector directory.
+// A session's complete position path supplies both at each derivative sample.
+fn held_sample(
+    state: &PropagationResult,
+    tt: f64,
+    flags: i32,
+    ephemeris: &dyn AssistMinorEphemeris,
+    support: Option<(&Main<'_>, i32)>,
+) -> Result<[f64; 3]> {
     let initial = [state.x, state.y, state.z];
     // Preserve state validation before any observer acquisition. All geometry
     // below stays in the orbital frame until the complete ray is available.
@@ -497,6 +671,15 @@ pub fn assist_minor_sample(
         let velocity = [state.vx, state.vy, state.vz];
         let earth = ephemeris.earth_position(tt)?;
         let sun = ephemeris.sun_position(tt)?;
+        let site = match support {
+            Some((main, _)) => main.site(tt, flags)?,
+            None => None,
+        };
+        let earth = if let Some(site) = site {
+            std::array::from_fn(|i| earth[i] + site.position[i])
+        } else {
+            earth
+        };
         let observer =
             crate::spk::icrs_to_ecliptic_j2000(std::array::from_fn(|i| earth[i] - sun[i]));
         ray = std::array::from_fn(|i| initial[i] - observer[i]);
@@ -507,8 +690,22 @@ pub fn assist_minor_sample(
                     std::array::from_fn(|i| (initial[i] - velocity[i] * light_time) - observer[i]);
             }
         }
+        if let Some((main, body)) = support {
+            if crate::positions::wants_deflection(flags, body, magnitude(ray) / C_LIGHT_AU_DAY) {
+                let inertial = crate::nbody::ecliptic_to_equatorial(ray);
+                ray = crate::spk::icrs_to_ecliptic_j2000(
+                    main.bend(inertial, earth, site, flags, body, tt)?,
+                );
+            }
+        }
         if flags & (FLG_TRUEPOS | FLG_NOABERR) == 0 {
-            let earth_velocity = crate::spk::icrs_to_ecliptic_j2000(ephemeris.earth_velocity(tt)?);
+            let velocity = ephemeris.earth_velocity(tt)?;
+            let velocity = if let Some(site) = site {
+                std::array::from_fn(|i| velocity[i] + site.velocity[i])
+            } else {
+                velocity
+            };
+            let earth_velocity = crate::spk::icrs_to_ecliptic_j2000(velocity);
             ray = bradley_aberration(ray, earth_velocity);
         }
     }
@@ -1806,6 +2003,27 @@ mod tests {
         // so d|q|/dt=q·q'/|q|=0.0001 AU/day. Keep the PLAN 1e-6
         // relative speed budget, not a norm-only substitute for this component.
         assert!((radial - 1e-4).abs() <= 1e-10, "{radial:.17e}");
+    }
+
+    #[test]
+    fn rate_stencil_does_not_cross_optional_deflector_coverage_jump() {
+        for limit in [-1.0, 1.0] {
+            // Central branch smooth cubic. On the other branch the missing
+            // deflector produces a discontinuity, not a physical angular rate.
+            let sample = |t: f64| {
+                let present = t * limit <= POSITION_RATE_STEP_DAYS / 2.0;
+                Ok(present.then_some([
+                    (359.999 + 0.3 * t + 0.2 * t.powi(3)).rem_euclid(360.0),
+                    0.4 * t,
+                    1.0 + 0.01 * t,
+                ]))
+            };
+            let rates = support_aware_rates([359.999, 0.0, 1.0], sample).unwrap();
+            for (actual, expected) in rates.into_iter().zip([0.3, 0.4, 0.01]) {
+                assert!((actual - expected).abs() < 1e-9, "{rates:?}");
+            }
+        }
+        assert!(support_aware_rates([0.0, 0.0, 1.0], |_| Ok(None)).is_err());
     }
 
     #[test]

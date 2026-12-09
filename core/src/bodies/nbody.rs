@@ -467,8 +467,7 @@ pub fn propagate_orbit_rebound_with_warnings(
     }
 }
 
-#[cfg(any(feature = "nbody", test))]
-fn ecliptic_to_equatorial(vector: [f64; 3]) -> [f64; 3] {
+pub(crate) fn ecliptic_to_equatorial(vector: [f64; 3]) -> [f64; 3] {
     let (sine, cosine) = ECLIPTIC_J2000_OBLIQUITY_DEG.to_radians().sin_cos();
     [
         vector[0],
