@@ -1064,7 +1064,7 @@ fn stored_true_point(
             // Stored angular polynomials retain the established sampling
             // interval. The shorter geometric-orbit stencil is qualified
             // only for the native Moon/Earth state path, not stored longitude.
-            0.05
+            crate::lunar::STORED_TRUE_NODE_HALF_STEP_DAYS
         };
         match (sample(tt - half), sample(tt + half)) {
             (Ok(before), Ok(after)) => {

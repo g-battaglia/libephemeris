@@ -135,6 +135,9 @@ pub(crate) fn house_frame_at(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Res
     if eps_rad.is_infinite() {
         return Err(trigonometric_error(eps_rad));
     }
+    if mean.is_nan() {
+        return Ok((mean, eps));
+    }
     let eoe =
         dpsi.to_degrees() * eps_rad.cos() + super::equinox_complementary_degrees(sidereal_tt)?;
     let armc = positive_mod(mean + eoe + 0.0, 360.0);
@@ -154,6 +157,23 @@ mod tests {
         assert!((actual - 280.45707236045797).abs() * 3600.0 < 0.00030);
         assert!(
             super::hours(ut, 23.4, 0.0, &|_| Ok(1e100))
+                .unwrap()
+                .is_nan()
+        );
+    }
+    #[test]
+    fn apparent_paths_preserve_extreme_clock_nan() {
+        let ut = 2451545.0;
+        let dt = super::super::SiderealDeltaT::try_new(1e100, 0.0, 0.0).unwrap();
+        let (armc, _) = house_frame_at(ut, &|_| Ok(1e100)).unwrap();
+        assert!(armc.is_nan());
+        assert!(
+            super::super::apparent_sidereal_time_deg(ut, 0.0, &dt, 0.0, 23.4)
+                .unwrap()
+                .is_nan()
+        );
+        assert!(
+            super::super::greenwich_apparent_sidereal_time_hours(ut, 23.4, 0.0, &dt)
                 .unwrap()
                 .is_nan()
         );

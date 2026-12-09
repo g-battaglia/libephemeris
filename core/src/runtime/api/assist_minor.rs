@@ -99,7 +99,7 @@ impl Main<'_> {
             .observer()
             .ok_or(Error::ConfigurationMissing {
                 missing_config: "observer_location",
-                suggestion: "configure a site for topocentric minor-body positions",
+                suggestion: "FLG_TOPOCTR requires a configured observer site",
             })?;
         let epoch = scalar_time(tt);
         let (position, velocity) = crate::positions::local_jpl_topo(
@@ -119,7 +119,7 @@ impl Main<'_> {
             .observer()
             .ok_or(Error::ConfigurationMissing {
                 missing_config: "observer_location",
-                suggestion: "configure a site for topocentric minor-body positions",
+                suggestion: "FLG_TOPOCTR requires a configured observer site",
             })?;
         let epoch = scalar_time(tt);
         crate::positions::local_jpl_topo_velocity_tt(
@@ -395,6 +395,7 @@ impl Session {
         tt: f64,
         flags: i32,
     ) -> std::result::Result<[f64; 6], crate::nbody::OwnedTrajectoryError> {
+        let flags = crate::positions::resolve_center_flags(flags);
         if flags & FLG_TRUEPOS != 0 {
             let result = if flags & FLG_EQUATORIAL != 0 {
                 self.assist_minor_equatorial(supplier, body, tt, flags)

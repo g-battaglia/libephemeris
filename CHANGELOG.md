@@ -1,8 +1,14 @@
 # Changelog
 
-## 4.1.0 (Python) · 1.1.0 (Rust core) — Unreleased
+## 4.2.0 (Python) · 1.2.0 (Rust core) — Unreleased
 
 - Include the IERS complementary equation-of-the-equinoxes series in apparent sidereal time and house-frame calculations, using the model's TT observation and retaining the continuous mean sidereal model. Evaluate the existing series without heap allocations.
+- Improve native geometric true-node rates with a shorter TT stencil. The stored LEB node retains its historical 0.05-day half-step; near reversals the routes can disagree on the direction of motion. An independent stored-rate qualification remains open (#101).
+- Correct ASSIST minor-body topocentric parallax and apparent gravitational bending, including observer motion, derivative support and center-flag precedence. A topocentric request requires a configured observer.
+- Honor the barycentric origin for ASSIST minor-body places. Retained apparent barycentric trajectories can serve without an unnecessary main observer kernel; preserve acquisition for paths that require it.
+- Add offline independent scientific qualification and a reproducible four-body main-belt trajectory study. Existing data-v4 and the bundled data crate 1.0.0 remain unchanged; expanded data delivery is not part of this release (#102).
+
+## 4.1.0 (Python) · 1.1.0 (Rust core) — Released
 - Reduce memory used by SPK records and improve LEB2 coefficient decoding on existing files. Resource usage depends on the reader, cache budget and workload.
 - Preserve automatic SPK planet-center registrations when a kernel image is replaced. This corrects process-dependent results in `auto` for bodies with automatic center offsets.
 - Interpolate stored Delta-T directly from an owned image, read fixed-star records in bounded groups, and search the built-in catalog using its stable name order.

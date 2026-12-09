@@ -62,13 +62,20 @@ an exact time to a rounded zero. A zero on the initial grid stops the check.
 The optional new ledger records each pair, direction, time difference and both
 numerical bracket widths. Its SHA-256 is included in the summary.
 
-For the ordinary short-step node candidate, the 6-hour grid found 1,585
-reversals; the 3-hour, 90-minute and 45-minute grids each found 1,609. On the
-latter census the maximum time differences were 1.546 seconds (stored) and
-0.0292 seconds (direct). The maximum numerical bracket widths were 0.0516 and
-0.000161 seconds respectively; bracket width is not orbital uncertainty.
-This counts *bracketed* sign changes, not all mathematical extrema, and does
-not replace the independent test of the instantaneous rate.
+The original experiment shortened the stencil on both routes, with maximum
+station residuals of 1.546 seconds (stored) and 0.0292 seconds (direct).
+Those stored results belong to a rejected experimental implementation, not
+this release candidate. The native-only correction retains the established stored sampling interval.
+The integrated 4.2.0 candidate measured 1,609 reversals on each of the two
+finest meshes in both routes. At the three-hour mesh the stored route found
+1,607 and the direct route found 1,609; the six-hour mesh found 1,585 in both.
+Maximum station residuals were 696.365 seconds (stored) and 0.029129 seconds
+(direct), with p95 values of 144.539 and 0.006277 seconds respectively
+(rounded upwards). The direct improvement does not qualify stored rates;
+see #101. Report counts from the actual installed wheel rather than assuming
+the same count for every sampling grid or route. This counts
+*bracketed* sign changes, not all mathematical extrema, and does not replace
+the independent test of the instantaneous rate.
 
 ## Apparent rotation in downstream calls
 

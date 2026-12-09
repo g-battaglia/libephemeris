@@ -473,6 +473,10 @@ pub const CIRCULAR_ECCENTRICITY_FLOOR: f64 = 1e-15;
 /// keeps the requested displacement representable at planetary-ephemeris JDs.
 /// A much wider interval smooths through the node's short-period stations.
 pub const TRUE_NODE_HALF_STEP_DAYS: f64 = 1.0 / 4096.0;
+/// Established ordinary stored-angular-node sampling interval in TT days.
+/// Unlike the native geometric path, this channel is not qualified for a
+/// shorter stencil (the stored polynomial's derivative error is distinct).
+pub const STORED_TRUE_NODE_HALF_STEP_DAYS: f64 = 0.05;
 /// Ordinary `OSCU_APOG` speed half-step in days.
 pub const OSCULATING_APSE_HALF_STEP_DAYS: f64 = 0.002;
 /// Fine speed half-step in days for `SPEED3`/topocentric requests

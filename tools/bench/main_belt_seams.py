@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+import tempfile
 
 import numpy as np
 
@@ -69,10 +70,17 @@ def main():
         p.add_argument('--'+key, type=Path, required=True)
     p.add_argument('--image-sha256', required=True)
     args = p.parse_args()
+    from check_main_belt import snapshot_inputs
+    with tempfile.TemporaryDirectory(prefix='belt-seams-') as name:
+        evaluate_image(snapshot_inputs(args, Path(name)))
+
+
+def evaluate_image(args):
     import libephemeris as lib
     from jplephem.spk import SPK
     from check_main_belt import DE441, N16, digest
-    if digest(args.asteroids) != N16 or digest(args.kernel) != DE441 or digest(args.image) != args.image_sha256:
+    image_sha = digest(args.image)
+    if digest(args.asteroids) != N16 or digest(args.kernel) != DE441 or image_sha != args.image_sha256:
         raise ValueError('unexpected input digest')
     lib.set_network_policy('sealed')
     lib.set_auto_spk_download(False)
@@ -87,7 +95,9 @@ def main():
             result = {b: evaluate(reader, rows[b], de, ast) for b in range(17, 21)}
     finally:
         reader.close()
-    print(json.dumps(dict(image_sha256=args.image_sha256, sb441_sha256=N16, de441_sha256=DE441,
+    if digest(args.image) != image_sha:
+        raise ValueError('staged image changed during evaluation')
+    print(json.dumps(dict(image_sha256=image_sha, sb441_sha256=N16, de441_sha256=DE441,
                           bodies=result), allow_nan=False))
 
 

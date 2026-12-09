@@ -97,6 +97,11 @@ The Horizons headers identify DE441 and SB441-N16 perturbers: these are
 | Juno | JPL#144 | 59.22 | 1,557 | 0.0644 |
 | Vesta | JPL#36 | 7.42 | 1,976 | 0.1120 |
 
+Velocity differences in the table are expressed in m/s (the JSON report's
+`velocity_km_s` values multiplied by 1,000). The original public Horizons
+responses, request URLs and SHA-256 checksums are archived in
+`tools/bench/fixtures/horizons-main-belt/` (retrieved 2026-12-09).
+
 These are Euclidean distances between solutions, **not** uncertainties,
 confidence intervals, upper bounds between samples, or instructions to pick
 the trajectory with the smaller residual. The numerical fit of the four LEB
@@ -108,7 +113,7 @@ through `4.json`; follow the [SSD fair-use policy](https://ssd-api.jpl.nasa.gov/
 In the reader environment above, run offline:
 
 ```sh
-python tools/bench/main_belt_orbit_spread.py --responses responses \
+python tools/bench/main_belt_orbit_spread.py --responses tools/bench/fixtures/horizons-main-belt \
   --asteroids "$D/assist/sb441-n16.bsp"
 ```
 

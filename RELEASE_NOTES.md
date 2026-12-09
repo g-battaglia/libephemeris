@@ -1,5 +1,18 @@
 # LibEphemeris release notes
 
+## Python 4.2.0 release preparation
+
+Python 4.2.0 targets Rust core 1.2.0 and unchanged bundled data 1.0.0.
+This candidate completes apparent sidereal rotation with IERS complementary
+terms, improves native geometric true-node rates, and corrects ASSIST
+minor-body apparent, topocentric and barycentric places. Native and stored
+node rates remain distinct near reversals; stored-rate research is tracked
+in #101. The extended main-belt study does not change published data or
+Chiron coverage (#102). Independent offline qualification tools accompany
+the changes. See CHANGELOG.md for the behavioral changes.
+
+Publication and multiplatform qualification are separate steps.
+
 ## Python 4.1.0 release preparation
 
 Python 4.1.0 uses Rust core 1.1.0 and bundled data 1.0.0. It uses the

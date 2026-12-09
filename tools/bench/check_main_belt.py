@@ -52,7 +52,7 @@ def main():
 def snapshot_inputs(args, directory):
     staged = argparse.Namespace(**vars(args))
     for field in ('kernel', 'asteroids', 'image', 'released_chiron'):
-        source = getattr(args, field)
+        source = getattr(args, field, None)
         if source is not None:
             target = directory / field / source.name
             target.parent.mkdir()

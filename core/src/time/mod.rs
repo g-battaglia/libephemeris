@@ -2590,6 +2590,9 @@ pub fn apparent_sidereal_time_deg(
     }
     let gmst = mean_sidereal_time_deg(jd_ut1, dt)?;
     let eoe = equation_of_equinoxes_deg(dpsi_deg, eps_true_deg)?;
+    if gmst.is_nan() {
+        return Ok(gmst);
+    }
     let complementary = equinox_complementary_degrees(jd_ut1 + dt.delta_t_days())?;
     Ok((gmst + (eoe + complementary) + longitude_deg).rem_euclid(360.0))
 }
@@ -2605,7 +2608,7 @@ pub fn apparent_sidereal_time_deg(
 /// [`Error::NonFiniteArgument`].
 ///
 /// Worked value (longitude `0`): at JD `2451545.0` this function
-/// returns approximately `18.697374867706326` h (approximately `18.6974` h) under the
+/// returns `18.697374867706326` h (approximately `18.6974` h) under the
 /// canonical VCW convention. The legacy boundary offsets are not applied.
 ///
 /// ```rust
@@ -2712,6 +2715,9 @@ pub(crate) fn greenwich_apparent_sidereal_time_hours_from_angles(
         return Err(Error::NonFiniteArgument { value: jd_ut });
     }
     let gmst_hours = mean_sidereal_time_deg(jd_ut, dt)?.to_radians().to_degrees() / 15.0;
+    if gmst_hours.is_nan() {
+        return Ok(gmst_hours);
+    }
     let complementary = equinox_complementary_degrees(jd_ut + dt.delta_t_days())?;
     let equation_of_equinoxes =
         (nutation_deg * obliquity_deg.to_radians().cos() + complementary) / 15.0;

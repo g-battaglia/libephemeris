@@ -1000,11 +1000,15 @@ fn earth_deflection_on_branch(
             increment: [0.0; 3],
         });
     }
-    let flag = if edotp.abs() <= DEFLECTION_EDOTP_LIMIT {
-        1.0
-    } else {
-        0.0
-    };
+    // The central limb decision may be retained across rate samples, but
+    // the collinear singularity must still be excluded at each sample.
+    if edotp.abs() > DEFLECTION_EDOTP_LIMIT || 1.0 + qdote <= 0.0 {
+        return Ok(PlaceCorrection {
+            position: target_au,
+            increment: [0.0; 3],
+        });
+    }
+    let flag = 1.0;
     let fac1 = 2.0 * GRAV_GS
         / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_IN_M * EARTH_DEFLECTION_RMASS);
     let fac2 = 1.0 + qdote;
@@ -1220,6 +1224,15 @@ mod correction_increment_tests;
 
 #[cfg(test)]
 mod deflection_frame_tests {
+    #[test]
+    fn retained_earth_limb_branch_rejects_exact_antizenith_singularity() {
+        let site = [4.3e-5, 0.0, 0.0];
+        let ray = [-1.0, 0.0, 0.0];
+        let correction = super::earth_deflection_on_branch(ray, site, &mut Some(true)).unwrap();
+        assert_eq!(correction.position, ray);
+        assert_eq!(correction.increment, [0.0; 3]);
+    }
+
     use super::*;
     use std::cell::{Cell, RefCell};
 

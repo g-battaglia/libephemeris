@@ -63,6 +63,10 @@ def probe():
     # Stay on the central branch at two independent, exactly represented steps.
     flags = ep.FLG_TOPOCTR
     center = state(ut, ep.CHIRON, flags)
+    # The integrated acquisition and projection must agree on center priority.
+    combined, returned = ep.calc_ut(ut, ep.CHIRON, frame | flags | ep.FLG_HELCTR | ep.FLG_BARYCTR)
+    assert combined == center
+    assert returned & ep.FLG_TOPOCTR and not returned & (ep.FLG_HELCTR | ep.FLG_BARYCTR)
     for h in (1/65536., 1/131072.):
         left2, left, right, right2 = [state(ut+n*h, ep.CHIRON, flags) for n in (-2,-1,1,2)]
         velocity = [(8*(right[i]-left[i])-(right2[i]-left2[i]))/(12*h) for i in range(3)]
