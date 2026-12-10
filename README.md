@@ -8,7 +8,7 @@
   <a href="https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
 </p>
 
-**A high-precision ephemeris engine for astrology: native Rust speed, a Python API, NASA/JPL DE440/DE441 data and IAU standards.**
+**An independent Rust ephemeris engine for astrology, with Python bindings, NASA/JPL DE440/DE441 data and IAU standards.**
 
 **Version:** Python `4.1.0` · Rust core `1.1.0` · Python 3.12+ · [AGPL-3.0](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/COPYING)
 
@@ -26,11 +26,15 @@ comes from NASA/JPL ephemerides and published astronomical standards, evaluated
 by a native Rust engine in microseconds and, with the bundled data, fully
 offline.
 
+NASA-grade astronomical data directly based on NASA/JPL ephemerides through independent LibEphemeris. No Swiss Ephemeris runtime dependency. [Scientific sources](https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/docs/sources.md).
+
 ## Hosted API
 
 If you are building a commercial application, a SaaS, or prefer to keep the codebase closed-source, consider the hosted **[Astrologer API](https://www.kerykeion.net/astrologer-api/subscribe)** on RapidAPI.
 
 Your app consumes LibEphemeris calculations as an external service rather than importing the AGPL library directly — no server setup, no copyleft concerns. Subscribing directly supports the ongoing development of this open-source project.
+
+No Swiss Ephemeris license needed for hosted API use. [Licensing details](https://kerykeion.net/astrologer-api/licensing).
 
 **[Full API Documentation](https://www.kerykeion.net/astrologer-api)**
 
