@@ -1,0 +1,89 @@
+"""Strictly compare aligned same-wheel local group profiles.
+
+Only the independently declared node and asteroid channels may differ.
+This gate identifies scope and retains every changed row; it is not a
+numerical oracle for the changed channels or a generic bitwise waiver.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import gzip
+import json
+from pathlib import Path
+
+from check_rotation_capture import decode
+
+
+def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
+    affected = ({11} if node else set()) | ({17, 18, 19, 20} if belt else set())
+    changed = []
+    failures = []
+    count = 0
+    kinds = Counter()
+    # The public numbered-asteroid spelling 10001 is Ceres. Require exact
+    # equality to the matching named-body request in both captures.
+    ceres = {}
+    with gzip.open(old, 'rt') as left, gzip.open(new, 'rt') as right:
+        first, second = json.loads(next(left)), json.loads(next(right))
+        for key in ('tier', 'mode', 'reader', 'input_spec'):
+            assert first[key] == second[key]
+        assert first['build']['wheel'] == second['build']['wheel']
+        for a, b in zip(left, right, strict=True):
+            x, y = map(json.loads, (a, b))
+            if isinstance(x, dict):
+                assert x == y == {'count': count}
+                continue
+            count += 1
+            assert x[:5] == y[:5]
+            api = x[3]
+            params = decode(x[4])
+            body = params[1] if api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut') else None
+            if belt and body == 17:
+                ceres[(api, params[0], params[2])] = (x[5], y[5])
+            if x == y:
+                continue
+            changed.append((x, y))
+            if belt and body == 10001:
+                if ceres.get((api, params[0], params[2])) != (x[5], y[5]):
+                    failures.append({'index': x[2], 'api': api, 'reason': 'alias differs from named Ceres'})
+                    continue
+                assert y[6].get('10001') == 'LEB'
+                kinds[f'{api}:10001'] += 1
+                body = 17
+                # The trace is keyed by the requested alias, not the owner.
+                if x[5]['warnings'] != y[5]['warnings']:
+                    failures.append({'index': x[2], 'api': api, 'reason': 'alias warning change'})
+                continue
+            kinds[f'{api}:{body}'] += 1
+            if body not in affected or x[5]['warnings'] != y[5]['warnings']:
+                failures.append({'index': x[2], 'api': api, 'reason': 'unexpected body/api/warning change'})
+                continue
+            if 'value' in x[5] and 'value' in y[5]:
+                before, old_flags = decode(x[5]['value'])
+                after, new_flags = decode(y[5]['value'])
+                if len(before) != 6 or len(after) != 6 or old_flags != new_flags:
+                    failures.append({'index': x[2], 'api': api, 'reason': 'unexpected result shape/flags'})
+            if 'value' in y[5] and y[6].get(str(body)) != 'LEB':
+                failures.append({'index': x[2], 'api': api, 'reason': 'changed success not served by LEB'})
+    return {'count': count, 'changes': len(changed), 'kinds': dict(kinds), 'failures': failures, 'rows': changed}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('old', type=Path)
+    parser.add_argument('new', type=Path)
+    parser.add_argument('--node', action='store_true')
+    parser.add_argument('--belt', action='store_true')
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    report = compare(args.old, args.new, node=args.node, belt=args.belt)
+    with args.output.open('x', encoding='utf-8') as stream:
+        json.dump(report, stream, indent=2, allow_nan=False)
+    print(json.dumps({k:v for k,v in report.items() if k != 'rows'}, allow_nan=False))
+    if report['failures']:
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

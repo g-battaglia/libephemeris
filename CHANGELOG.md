@@ -3,10 +3,10 @@
 ## 4.2.0 (Python) · 1.2.0 (Rust core) — Unreleased
 
 - Include the IERS complementary equation-of-the-equinoxes series in apparent sidereal time and house-frame calculations, using the model's TT observation and retaining the continuous mean sidereal model. Evaluate the existing series without heap allocations.
-- Improve native geometric true-node rates with a shorter TT stencil. The stored LEB node retains its historical 0.05-day half-step; near reversals the routes can disagree on the direction of motion. An independent stored-rate qualification remains open (#101).
-- Correct ASSIST minor-body topocentric parallax and apparent gravitational bending, including observer motion, derivative support and center-flag precedence. A topocentric request requires a configured observer.
+- Improve native geometric true-node rates with a shorter TT stencil. Add explicitly selected, locally generated C1 mean-node curves for all three tiers; position and instantaneous derivative come from the same curve. The immutable data-v4 node retains its historical 0.05-day stencil (#101).
+- Correct ASSIST minor-body topocentric parallax and apparent gravitational bending, including observer motion, derivative support and center-flag precedence. Differentiate the retained finite-emission ray along its reception tangent and use converging same-branch apparent-rate samples, including rapid arcs and conjunctions (#104). A topocentric request requires a configured observer.
 - Honor the barycentric origin for ASSIST minor-body places. Retained apparent barycentric trajectories can serve without an unnecessary main observer kernel; preserve acquisition for paths that require it.
-- Add offline independent scientific qualification and a reproducible four-body main-belt trajectory study. Existing data-v4 and the bundled data crate 1.0.0 remain unchanged; expanded data delivery is not part of this release (#102).
+- Add offline independent scientific qualification, reproducible four-body main-belt trajectories and explicitly pinned local group construction/selection (#102). Existing data-v4 and the bundled data crate 1.0.0 remain unchanged; no new hosted data assets or automatic download selection are implied.
 
 ## 4.1.0 (Python) · 1.1.0 (Rust core) — 2026-12-03
 

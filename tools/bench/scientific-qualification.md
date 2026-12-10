@@ -71,8 +71,10 @@ finest meshes in both routes. At the three-hour mesh the stored route found
 1,607 and the direct route found 1,609; the six-hour mesh found 1,585 in both.
 Maximum station residuals were 696.365 seconds (stored) and 0.029129 seconds
 (direct), with p95 values of 144.539 and 0.006277 seconds respectively
-(rounded upwards). The direct improvement does not qualify stored rates;
-see #101. Report counts from the actual installed wheel rather than assuming
+(rounded upwards). The direct improvement does not qualify the original stored rates.
+The separate, explicitly selected mean-node C¹ overlay (#101) uses a
+single differentiable curve; see [local LEB groups](../../docs/local-leb-groups.md).
+Report counts from the actual installed wheel rather than assuming
 the same count for every sampling grid or route. This counts
 *bracketed* sign changes, not all mathematical extrema, and does not replace
 the independent test of the instantaneous rate.
@@ -131,6 +133,74 @@ from the authenticated inventory and canonical seed, rather than relying on
 matching captures or counts alone. Exact comparisons preserve encoded types
 (including booleans versus integers). It is not a replacement for
 bitdiff or a general acceptance rule for arbitrary event inputs.
+
+### Combined full data-v4 differential replay
+
+The following is an additional investigation of the particular combined
+4.2.0 full capture, not a general release waiver. Preserve both compressed
+captures, the strict comparison and the rotation report (which deliberately
+fails on the non-rotation changes). Use the same authenticated inventory,
+canonical seed, host and interpreter build for the published 4.0.0 and
+candidate captures and the previous integrated control wheel. Place the
+captures and rotation report in `$R/final-full`, with receipts in `$R`.
+
+```sh
+B=tools/bench
+python "$B/extract_full_changed_rows.py" "$R/final-full"
+# In each role's separate, installed wheel environment:
+"$PUBLISHED_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" --wheel "$PUBLISHED_WHEEL" --role baseline > "$R/routes-baseline.json"
+"$PREVIOUS_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" --wheel "$PREVIOUS_WHEEL" --role previous > "$R/routes-previous.json"
+"$CANDIDATE_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --role candidate > "$R/routes-candidate.json"
+"$PUBLISHED_PYTHON" "$B/replay_native_node_frame_delta.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" > "$R/node-frame-delta.json"
+"$PREVIOUS_PYTHON" "$B/replay_rate_oracle.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" --kind assist > "$R/rates-assist-full.json"
+"$CANDIDATE_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" > "$R/assist-position-full.json"
+python "$B/qualify_full_receipts.py" "$R" --output "$R/full-attribution-qualified.json"
+```
+
+This exact-corpus gate matches the encoded requests, returned words,
+flags, warnings and traced providers. The native node check predicts the
+stencil change through the historical frame map; it does not certify
+that frame's absolute instantaneous derivative. The ASSIST position oracle
+shares the unbent finite-light-time ray and independently evaluates the
+corrections; it does not measure absolute orbit uncertainty. The additional
+rate oracle uses multiple fourth-order no-speed grids. Inputs and output
+receipts remain local; the strict bitwise report is not replaced. Run without
+Python's `-O`; the diagnostic scripts use assertions for numerical checks.
+
+### Explicit local-group profiles
+
+The local group replay is separate from the published-wheel differential.
+Use the same installed wheel and old canonical request capture for both
+data selections; do not regenerate the requests from the new inventory.
+For each tier and reader, select the complete authenticated primary:
+
+```sh
+python tools/bench/capture_local_group_profile.py --requests "$CAPTURE" \
+  --primary "$OLD_PRIMARY" --tier "$TIER" --wheel "$CANDIDATE_WHEEL" \
+  --reader indexed --output old.jsonl.gz
+python tools/bench/capture_local_group_profile.py --requests "$CAPTURE" \
+  --primary "$NEW_PRIMARY" --tier "$TIER" --wheel "$CANDIDATE_WHEEL" \
+  --reader indexed --output new.jsonl.gz
+python tools/bench/compare_local_group_profiles.py old.jsonl.gz new.jsonl.gz \
+  --node --output node-qualification.json
+python tools/bench/check_local_node_changed_epochs.py --receipt node-qualification.json \
+  --primary "$NEW_PRIMARY" --data "$D" --tier "$TIER" --wheel "$CANDIDATE_WHEEL"
+python tools/bench/check_local_group_rates.py --receipt node-qualification.json \
+  --primary "$NEW_PRIMARY" --tier "$TIER"
+```
+
+For the belt-only group use `--belt` instead of `--node`; for the combined
+group use both switches. The comparator records every changed result and
+checks that unrelated requests, flags, warnings, and serving traces are
+preserved. The numbered Ceres alias must match its named-body request in
+both captures. The node reference and rate-consistency tools have distinct
+scientific contracts; neither is an absolute apparent-place reference.
 
 ### Historical geometric measurement
 
