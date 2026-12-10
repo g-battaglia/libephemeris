@@ -903,12 +903,12 @@ fn lunar_point_route_with_anchors_prepared(
             },
             jpl_fallback_active: false,
         };
-        let source = if fast {
+        let source = if fast || !is_model {
+            // The geometric fallback in this stack consumes retained LEB
+            // Moon/Earth vectors; the native JPL route is a separate entry.
             "LEB"
-        } else if is_model {
-            "Analytical"
         } else {
-            "Skyfield"
+            "Analytical"
         };
         positions::with_serving_trace_source(body, source, fast, || {
             prepared_engine_entry(&engine, jd, body, flags, is_ut, prepared)
@@ -1044,13 +1044,7 @@ fn stored_true_point(
             (0.0, 0.0)
         };
         let nutation_rate = if uses_nutation && flags & FLG_SPEED != 0 {
-            provider
-                .nutation_rate_tt(tt)?
-                .ok_or_else(|| Error::LebCorrupt {
-                    what: "mean osculating-node channel requires its selected nutation derivative"
-                        .into(),
-                    offset: 0,
-                })?
+            stack.nutation_rates_rad_day(tt)?
         } else {
             (0.0, 0.0)
         };
@@ -1235,8 +1229,16 @@ fn fallback_true_point(
     let dpsi = |jd| nutation(jd).map(|(psi, _)| psi);
     let rate =
         |jd: f64, half: f64| Ok((dpsi(jd + half)? - dpsi(jd - half)?).to_degrees() / (2.0 * half));
-    let value =
-        crate::lunar::true_lunar_state_with_providers(body, tt, flags, &state_at, &dpsi, &rate)?;
+    let value = crate::lunar::true_lunar_point_state_with_node_step(
+        body,
+        tt,
+        flags,
+        &state_at,
+        &dpsi,
+        &rate,
+        crate::lunar::STORED_TRUE_NODE_HALF_STEP_DAYS,
+    )
+    .map(|(a, b, c, d, e, f)| [a, b, c, d, e, f])?;
     lunar_point_frame(value, tt, flags, false, &nutation)
 }
 
@@ -1563,7 +1565,18 @@ fn curated_entry_core_prepared(
             }
         }
     });
-    if !retry_inside {
+    if !retry_inside
+        || (ctx.mode() == ProviderMode::SealedLeb
+            && ctx.effective_strict_precision()
+            && ctx
+                .leb_file()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some())
+    {
+        // Strict explicit reviewed groups must not silently leave their
+        // qualified trajectory when apparent support is unavailable.
         return attempted;
     }
     match attempted {

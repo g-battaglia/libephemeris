@@ -190,9 +190,27 @@ impl Runtime {
         context: &mut EphemerisContext,
         resources: SessionResources,
     ) -> Result<()> {
-        if !matches!(context.mode(), ProviderMode::Auto | ProviderMode::SealedLeb)
-            || !context.leb_files().is_empty()
-        {
+        if !matches!(context.mode(), ProviderMode::Auto | ProviderMode::SealedLeb) {
+            return Ok(());
+        }
+        // Revalidate the tier even when an independent context inherited
+        // attached images and does not need to reopen them.
+        if let Some((primary, group)) = context.leb_file().and_then(|p| {
+            Some((
+                p,
+                crate::download::local_leb_group(p.file_name()?.to_str()?)?,
+            ))
+        }) {
+            if primary.file_name().and_then(|n| n.to_str()) != Some(group.primary().as_str())
+                || context.tier().as_name() != group.tier
+            {
+                return Err(Error::ConfigurationMissing {
+                    missing_config: "local_leb_group_primary",
+                    suggestion: "select the matching tier and the local group's core image",
+                });
+            }
+        }
+        if !context.leb_files().is_empty() {
             return Ok(());
         }
         let policy = context.leb_read_policy();
@@ -217,14 +235,6 @@ impl Runtime {
             let name = p.file_name()?.to_str()?;
             Some((p, crate::download::local_leb_group(name)?))
         }) {
-            if primary.file_name().and_then(|n| n.to_str()) != Some(group.primary().as_str())
-                || context.tier().as_name() != group.tier
-            {
-                return Err(Error::ConfigurationMissing {
-                    missing_config: "local_leb_group_primary",
-                    suggestion: "select the matching tier and the local group's core image",
-                });
-            }
             let members = group.members()?;
             let mut acquired = Vec::with_capacity(members.len());
             for (name, expected) in members {
@@ -233,9 +243,19 @@ impl Runtime {
                 {
                     image.clone()
                 } else {
+                    if std::fs::metadata(&path).is_ok_and(|metadata| {
+                        !crate::download::local_leb_size_may_match(&name, metadata.len())
+                    }) {
+                        return Err(Error::LebCorrupt {
+                            what: format!("local LEB group size mismatch: {name}"),
+                            offset: 0,
+                        });
+                    }
                     context.open_leb_file(&path)?
                 };
-                if image.sha256()? != expected {
+                if !crate::download::local_leb_size_may_match(&name, image.len() as u64)
+                    || image.sha256()? != expected
+                {
                     return Err(Error::LebCorrupt {
                         what: format!("local LEB group identity mismatch: {name}"),
                         offset: 0,

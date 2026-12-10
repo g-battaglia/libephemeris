@@ -3,6 +3,7 @@ import gzip
 import json
 from pathlib import Path
 import sys
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from bitdiff import encode
@@ -11,7 +12,7 @@ from compare_local_group_profiles import compare
 
 def captures(directory, *, change_body=17, alias_delta=0, changed_flag=False):
     header = {'tier': 'extended', 'mode': 'leb', 'reader': 'indexed',
-              'input_spec': {}, 'build': {'wheel': {'sha256': 'test'}}}
+              'input_spec': {'expected_count': 2, 'matrix': [['leb', 'extended']]}, 'build': {'wheel': {'sha256': 'test'}}}
     paths = []
     for role in ('old', 'new'):
         path = directory / f'{role}.jsonl.gz'
@@ -47,3 +48,17 @@ def test_unrelated_body_is_rejected(tmp_path):
 def test_flag_change_is_rejected(tmp_path):
     old, new = captures(tmp_path, changed_flag=True)
     assert compare(old, new, node=False, belt=True)['failures']
+
+
+@pytest.mark.parametrize('keep_trailer', [False, True])
+def test_truncated_equal_captures_are_rejected(tmp_path, keep_trailer):
+    old, new = captures(tmp_path)
+    for path in (old, new):
+        with gzip.open(path, 'rt') as stream:
+            header, first, _, trailer = stream.readlines()
+        with gzip.open(path, 'wt') as stream:
+            stream.write(header + first)
+            if keep_trailer:
+                stream.write(json.dumps({'count': 1}) + '\n')
+    with pytest.raises(ValueError):
+        compare(old, new, node=False, belt=True)

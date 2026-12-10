@@ -444,28 +444,18 @@ impl Session {
             SearchDirection::Forward
         };
         let (target, flags) = cross_target(target, flags);
-        // An explicitly admitted extended main-belt image supplies geometric
-        // coverage, not permission to extrapolate an event across its edge.
-        // Keep legacy search semantics for all other inventories.
-        let bounded_belt = self.ctx.mode() != ProviderMode::NativeJpl
-            && matches!(body, 17..=20)
-            && self
-                .ctx
-                .leb_file()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
-                .and_then(crate::download::local_leb_group)
-                .is_some_and(|group| group.belt.is_some());
+        // Use the canonical body for both speed seeds and stored coverage,
+        // but retain the requested spelling for public calculation/tracing.
+        let canonical = crate::positions::remap_ast_offset(body);
         let mut bounds = None;
-        if bounded_belt {
+        // Auto may continue on another provider; Horizons and native JPL
+        // must never be constrained by an unrelated LEB selection.
+        if self.ctx.mode() == ProviderMode::SealedLeb && matches!(canonical, 15..=20) {
             for image in self.ctx.leb_files() {
-                if let Some(domain) = image.body_coverage(body)? {
+                if let Some(domain) = image.body_coverage(canonical)? {
                     bounds = Some(domain);
                     break;
                 }
-            }
-            if bounds.is_none() {
-                return Err(Error::UnknownBody { body_id: body });
             }
         }
         let delta_cfg = self
@@ -490,8 +480,7 @@ impl Session {
             self.crossing_position(jd, body, sample_flags, is_ut)
                 .map(|position| position.values)
         };
-        let time = native::helio(&mut sample, body, target, start, flags, direction)?;
-        if bounded_belt {
+        let verify = |time, sample: &mut dyn FnMut(f64, i32) -> Result<[f64; 6], Error>| {
             let actual = sample(time, flags | FLG_HELCTR | FLG_SPEED)?[0];
             let residual = (actual - target + 180.0).rem_euclid(360.0) - 180.0;
             if !residual.is_finite() || residual.abs() > native::TOLERANCE {
@@ -500,7 +489,59 @@ impl Session {
                     residual,
                 });
             }
-        }
+            Ok(time)
+        };
+        let attempt = native::helio(&mut sample, canonical, target, start, flags, direction)
+            .and_then(|time| verify(time, &mut sample));
+        let time = match (attempt, bounds) {
+            (Ok(time), _) => time,
+            (Err(error), Some((lower, upper)))
+                if native::is_range_error(&error)
+                    || matches!(error.primary_error(), Error::CrossingNotConverged { .. }) =>
+            {
+                // Convert the actual TT edges to the request's time scale.
+                // Iterate the same configured clock as the sampler, then
+                // round inwards to avoid an outside-domain endpoint read.
+                let edge = |tt: f64, is_lower: bool| -> Result<f64, Error> {
+                    if !is_ut {
+                        return Ok(tt);
+                    }
+                    let mut ut = tt;
+                    for _ in 0..12 {
+                        ut = tt - crate::time::deltat_with_config(ut, &delta_cfg)?;
+                    }
+                    for _ in 0..8 {
+                        let mapped = ut + crate::time::deltat_with_config(ut, &delta_cfg)?;
+                        if (is_lower && mapped >= tt) || (!is_lower && mapped <= tt) {
+                            return Ok(ut);
+                        }
+                        ut = if is_lower {
+                            ut.next_up()
+                        } else {
+                            ut.next_down()
+                        };
+                    }
+                    Err(Error::MathDomain { value: ut })
+                };
+                let available = (edge(lower, true)?, edge(upper, false)?);
+                if !(available.0..=available.1).contains(&start) {
+                    return Err(error);
+                }
+                match native::helio_within(
+                    &mut sample,
+                    canonical,
+                    target,
+                    start,
+                    flags,
+                    direction,
+                    available,
+                )? {
+                    Some(time) => verify(time, &mut sample)?,
+                    None => return Err(error),
+                }
+            }
+            (Err(error), _) => return Err(error),
+        };
         Ok(LongitudeCrossing {
             time,
             diagnostic: self.diagnostics.join("; "),

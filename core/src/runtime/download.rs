@@ -384,6 +384,45 @@ pub(crate) fn local_leb_group(name: &str) -> Option<&'static LocalLebGroup> {
     })
 }
 
+/// Cheap size rejection before hashing a local group member. The retained
+/// data-v4 assets use their published size envelopes; new images have exact
+/// byte counts from the independently reproduced manifest.
+pub(crate) fn local_leb_size_may_match(name: &str, bytes: u64) -> bool {
+    let Some(group) = local_leb_group(name) else {
+        return false;
+    };
+    if name.ends_with("_node.leb2") {
+        return bytes
+            == match group.tier {
+                "base" => 2918120,
+                "medium" => 10699397,
+                "extended" => 295570804,
+                _ => return false,
+            };
+    }
+    if name.ends_with("_asteroids.leb2") && group.belt.is_some() {
+        return bytes == 161621804;
+    }
+    let Some(suffix) = name.strip_prefix(group.prefix) else {
+        return false;
+    };
+    let expected = match (group.tier, suffix) {
+        ("base", "_core.leb2") => 10232271,
+        ("base", "_apogee.leb2") => 9860592,
+        ("base", "_asteroids.leb2") => 2147422,
+        ("base", "_exotics.leb2") => 28244456,
+        ("medium", "_core.leb2") => 37267685,
+        ("medium", "_apogee.leb2") => 35890238,
+        ("medium" | "extended", "_asteroids.leb2") => 6476624,
+        ("medium", "_exotics.leb2") => 92325051,
+        ("extended", "_core.leb2") => 1153119874,
+        ("extended", "_apogee.leb2") => 1481194106,
+        ("extended", "_exotics.leb2") => 234008376,
+        _ => return false,
+    };
+    bytes == expected
+}
+
 fn local_leb_pin(name: &str) -> Option<&'static str> {
     local_leb_group(name)?
         .members()
@@ -401,7 +440,7 @@ pub(crate) fn reviewed_leb_image(name: &str, file: &crate::leb::LebFile) -> Resu
         return asset.matches_image(file);
     }
     match local_leb_pin(name) {
-        Some(pin) => Ok(file.sha256()? == pin),
+        Some(pin) => Ok(local_leb_size_may_match(name, file.len() as u64) && file.sha256()? == pin),
         None => Ok(false),
     }
 }
@@ -2186,6 +2225,50 @@ mod tests {
             1
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn local_group_pins_and_sizes_match_construction_manifest() {
+        let manifest: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/leb2/local-groups-v1.json")).unwrap();
+        assert_eq!(
+            manifest["groups"].as_object().unwrap().len(),
+            LOCAL_LEB_GROUPS.len()
+        );
+        let v4: serde_json::Value =
+            serde_json::from_str(include_str!("../../data/leb2/data-v4-manifest.json")).unwrap();
+        for group in LOCAL_LEB_GROUPS {
+            for (name, pin) in group.members().unwrap() {
+                let suffix = name.strip_prefix(group.prefix).unwrap();
+                if suffix == "_node.leb2" || (suffix == "_asteroids.leb2" && group.belt.is_some()) {
+                    continue;
+                }
+                let original = &v4["files"][format!("{}{suffix}", group.tier)];
+                assert_eq!(original["sha256"], pin);
+                let size = original["size"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, size));
+                assert!(!local_leb_size_may_match(&name, size + 1));
+            }
+            let spec = &manifest["groups"][group.prefix];
+            assert_eq!(spec["tier"], group.tier);
+            assert_eq!(spec["node"], group.node.is_some());
+            assert_eq!(spec["belt"], group.belt.is_some());
+            if let Some(pin) = group.node {
+                let entry = &manifest["nodes"][group.tier];
+                assert_eq!(entry["sha256"], pin);
+                let name = format!("{}_node.leb2", group.prefix);
+                let bytes = entry["bytes"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, bytes));
+                assert!(!local_leb_size_may_match(&name, bytes + 1));
+            }
+            if let Some(pin) = group.belt {
+                assert_eq!(manifest["belt"]["sha256"], pin);
+                let name = format!("{}_asteroids.leb2", group.prefix);
+                let bytes = manifest["belt"]["bytes"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, bytes));
+                assert!(!local_leb_size_may_match(&name, bytes + 1));
+            }
+        }
     }
 
     #[test]

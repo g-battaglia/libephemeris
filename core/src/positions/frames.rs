@@ -933,15 +933,16 @@ fn gravitational_deflection_correction_at_epoch<E>(
             continue;
         }
         *branch |= 32; // noncollinear geometry
-        if emag * emag > 1.0 {
-            *branch |= 64;
-        }
         let fac1 =
             2.0 * GRAV_GS / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_IN_M * rmass);
         let dlim = DEFLECTION_DLIM_SCALE / (if emag * emag > 1.0 { emag * emag } else { 1.0 });
         let mut fac2 = 1.0 + qdote;
         if fac2 < dlim {
             *branch |= 128; // denominator floor
+            // The distance regime matters only when the floor is active.
+            if emag * emag > 1.0 {
+                *branch |= 64;
+            }
             fac2 = dlim;
         }
         let coeff = fac1 / fac2 * pmag;

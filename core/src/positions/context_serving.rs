@@ -888,8 +888,6 @@ impl<'s, 'c> ServingStack<'s, 'c> {
                 return Ok(rate.to_degrees());
             }
         }
-        // This path also preserves the actual value error when a stored
-        // provider has no derivative capability at the requested epoch.
         (self.nutation_at)(jd_tt)?;
         let span = if self.stored_nutation_feed {
             self.serving.provider.nutation_smooth_interval_tt(jd_tt)?
@@ -903,6 +901,37 @@ impl<'s, 'c> ServingStack<'s, 'c> {
             (self.nutation_at)(jd_tt + offset).map(|(longitude, _)| [longitude.to_degrees(), 0.0])
         };
         super::derivative::angular_rates(&sample, 1.0 / 64.0, support).map(|rate| rate[0])
+    }
+
+    /// Differentiate the same selected longitude and obliquity feed as the value.
+    pub(crate) fn nutation_rates_rad_day(&self, jd_tt: f64) -> Result<(f64, f64)> {
+        if self.stored_nutation_feed {
+            if let Some((longitude, obliquity)) = self.serving.provider.nutation_rate_tt(jd_tt)? {
+                for rate in [longitude, obliquity] {
+                    if !rate.is_finite() {
+                        return Err(Error::NonFiniteArgument { value: rate });
+                    }
+                }
+                return Ok((longitude, obliquity));
+            }
+        }
+        // This path also preserves the actual value error when a stored
+        // provider has no derivative capability at the requested epoch.
+        (self.nutation_at)(jd_tt)?;
+        let span = if self.stored_nutation_feed {
+            self.serving.provider.nutation_smooth_interval_tt(jd_tt)?
+        } else {
+            None
+        };
+        let support = span.map_or((f64::NEG_INFINITY, f64::INFINITY), |(start, end)| {
+            (start - jd_tt, end - jd_tt)
+        });
+        let sample = |offset| {
+            (self.nutation_at)(jd_tt + offset)
+                .map(|(longitude, obliquity)| [longitude.to_degrees(), obliquity.to_degrees()])
+        };
+        super::derivative::angular_rates(&sample, 1.0 / 64.0, support)
+            .map(|rate| (rate[0].to_radians(), rate[1].to_radians()))
     }
 }
 

@@ -1771,8 +1771,29 @@ pub fn true_lunar_point_state(
     dpsi_rad_at: &dyn Fn(f64) -> Result<f64, Error>,
     nut_rate_at: &dyn Fn(f64, f64) -> Result<f64, Error>,
 ) -> Result<LunarState6, Error> {
+    true_lunar_point_state_with_node_step(
+        body_id,
+        jd_tt,
+        flags,
+        true_state_at,
+        dpsi_rad_at,
+        nut_rate_at,
+        TRUE_NODE_HALF_STEP_DAYS,
+    )
+}
+
+/// Select the ordinary node stencil according to the actual state source.
+pub(crate) fn true_lunar_point_state_with_node_step(
+    body_id: i32,
+    jd_tt: f64,
+    flags: i32,
+    true_state_at: &dyn Fn(f64) -> Result<EclipticMoonState, Error>,
+    dpsi_rad_at: &dyn Fn(f64) -> Result<f64, Error>,
+    nut_rate_at: &dyn Fn(f64, f64) -> Result<f64, Error>,
+    node_half_step_days: f64,
+) -> Result<LunarState6, Error> {
     let ordinary_half_step_days = if body_id == TRUE_NODE {
-        TRUE_NODE_HALF_STEP_DAYS
+        node_half_step_days
     } else if body_id == OSCU_APOG {
         OSCULATING_APSE_HALF_STEP_DAYS
     } else {

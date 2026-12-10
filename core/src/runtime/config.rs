@@ -2376,6 +2376,29 @@ mod tests {
     }
 
     #[test]
+    fn inherited_local_group_images_cannot_survive_a_tier_change() {
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some("base_v4_node_c1_v1_core.leb2".into()));
+        // A retained image models a previously acquired group; no generated
+        // coefficients are required to exercise the invalidation contract.
+        context.attach_leb_file(
+            crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
+        );
+        let runtime = Runtime::from_context(context);
+        runtime.set_precision_tier("medium").unwrap();
+        assert!(runtime.lock().context.leb_files().is_empty());
+        assert!(matches!(
+            runtime.session(),
+            Err(Error::ConfigurationMissing {
+                missing_config: "local_leb_group_primary",
+                ..
+            })
+        ));
+    }
+
+    #[test]
     fn auto_skips_unavailable_explicit_leb_and_retries_the_same_path_after_repair() {
         let directory = discovery_directory("auto-explicit-repair");
         let runtime = discovery_runtime(&directory);

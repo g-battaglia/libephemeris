@@ -62,22 +62,24 @@ def stage(group, data, output, node=None, belt=None):
     members = []
     for suffix in ('core', 'apogee', 'asteroids', 'exotics'):
         old = f'{tier}_{suffix}.leb2'
-        source, pin = data/'leb'/old, v4[old]['sha256']
+        source, pin, size = data/'leb'/old, v4[old]['sha256'], v4[old]['size']
         if suffix == 'asteroids' and belt:
-            source, pin = belt, local['belt']['sha256']
-        members.append((source, f'{group}_{suffix}.leb2', pin))
+            source, pin, size = belt, local['belt']['sha256'], local['belt']['bytes']
+        members.append((source, f'{group}_{suffix}.leb2', pin, size))
     if node:
-        members.append((node, f'{group}_node.leb2', local['nodes'][tier]['sha256']))
+        members.append((node, f'{group}_node.leb2', local['nodes'][tier]['sha256'], local['nodes'][tier]['bytes']))
     output.parent.mkdir(parents=True, exist_ok=True)
     # Copy before checking, then admit the complete private directory in one
     # rename. A partial or changed source never publishes an accepted group.
     with tempfile.TemporaryDirectory(prefix='.local-leb-', dir=output.parent) as tmp:
         directory = Path(tmp)/'group'
         directory.mkdir()
-        for source, name, pin in members:
+        for source, name, pin, size in members:
+            if source.stat().st_size != size:
+                raise ValueError(f'local group member size mismatch: {name}')
             target = directory/name
             shutil.copyfile(source, target)
-            if digest(target) != pin:
+            if target.stat().st_size != size or digest(target) != pin:
                 raise ValueError(f'local group member identity mismatch: {name}')
         directory.rename(output)
     return output/f'{group}_core.leb2'

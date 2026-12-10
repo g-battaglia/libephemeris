@@ -297,6 +297,54 @@ fn generic_cap_stays_sixty_when_later_speed_requests_eighty() {
 }
 
 #[test]
+fn bounded_heliocentric_search_keeps_real_edge_events_and_rejects_false_ones() {
+    let bounds = (1000.0, 1001.0);
+    let mut sample = |jd, _| {
+        assert!((bounds.0..=bounds.1).contains(&jd));
+        Ok(position(330.0 + (jd - 1000.0), 1.0))
+    };
+    for target in [330.5, 331.0] {
+        let found = helio_within(
+            &mut sample,
+            17,
+            target,
+            1000.0,
+            0,
+            SearchDirection::Forward,
+            bounds,
+        )
+        .unwrap()
+        .unwrap();
+        assert!((found - (1000.0 + target - 330.0)).abs() < 1e-6);
+    }
+    assert_eq!(
+        helio_within(
+            &mut sample,
+            17,
+            332.0,
+            1000.0,
+            0,
+            SearchDirection::Forward,
+            bounds
+        )
+        .unwrap(),
+        None
+    );
+    let found = helio_within(
+        &mut sample,
+        17,
+        330.0,
+        1001.0,
+        0,
+        SearchDirection::Backward,
+        bounds,
+    )
+    .unwrap()
+    .unwrap();
+    assert!((found - 1000.0).abs() < 1e-6);
+}
+
+#[test]
 fn heliocentric_cap_has_no_exhaustion_read() {
     let mut calls = 0;
     let mut get = |_, flags| {

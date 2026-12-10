@@ -31,10 +31,10 @@ def test_stage_verifies_private_bytes_and_rejects_missing_or_mixed(tmp_path, mon
         filename = f'base_{group}.leb2'
         path = data/'leb'/filename
         path.write_text(group, encoding='utf-8')
-        members[filename] = {'sha256': hashlib.sha256(group.encode()).hexdigest()}
+        members[filename] = {'sha256': hashlib.sha256(group.encode()).hexdigest(), 'size': len(group.encode())}
     node = tmp_path/'node.leb2'; node.write_bytes(b'node')
     local = {'groups': {'base_local': {'tier':'base','node':True,'belt':False}},
-             'nodes': {'base': {'sha256':hashlib.sha256(b'node').hexdigest()}}}
+             'nodes': {'base': {'sha256':hashlib.sha256(b'node').hexdigest(), 'bytes': 4}}}
     local_pin = tmp_path/'local.json'; local_pin.write_text(json.dumps(local))
     manifest = tmp_path/'v4.json'; manifest.write_text(json.dumps({'files':members}))
     monkeypatch.setattr(local_groups,'LOCAL',local_pin)
@@ -44,6 +44,10 @@ def test_stage_verifies_private_bytes_and_rejects_missing_or_mixed(tmp_path, mon
         local_groups.stage('base_local',data,output)
     assert not output.exists()
     node.write_bytes(b'wrong')
+    with pytest.raises(ValueError,match='size mismatch'):
+        local_groups.stage('base_local',data,output,node)
+    assert not output.exists()
+    node.write_bytes(b'nope')
     with pytest.raises(ValueError,match='identity mismatch'):
         local_groups.stage('base_local',data,output,node)
     assert not output.exists()

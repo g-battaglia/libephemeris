@@ -9,11 +9,19 @@ use serde_json::json;
 #[test]
 #[ignore = "authenticated fast-arc force snapshot for an independent equation check"]
 fn fast_arc_force_snapshot() {
+    let Some(output) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT") else {
+        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT");
+        return;
+    };
+    assert!(
+        !std::path::Path::new(&output).exists(),
+        "capture must not overwrite a receipt"
+    );
+    let input =
+        std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE").expect("provide input IVP receipt");
     let data = verified_force_data();
-    let packet: serde_json::Value = serde_json::from_reader(
-        std::fs::File::open(std::env::var("LIBEPHEMERIS_FAST_ARC_REFERENCE").unwrap()).unwrap(),
-    )
-    .unwrap();
+    let packet: serde_json::Value =
+        serde_json::from_reader(std::fs::File::open(input).unwrap()).unwrap();
     let mut records = Vec::new();
     for row in packet["records"].as_array().unwrap().iter().take(2) {
         let tt = row["tt"].as_f64().unwrap();
@@ -72,7 +80,7 @@ fn fast_arc_force_snapshot() {
     let out = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(std::env::var("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT").unwrap())
+        .open(output)
         .unwrap();
     serde_json::to_writer_pretty(out,&json!({"records":records,"scope":"exact retained force inputs, common states, independently reduce force equations"})).unwrap();
 }

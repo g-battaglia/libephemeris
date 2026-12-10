@@ -8,6 +8,14 @@ use serde_json::json;
 #[test]
 #[ignore = "explicit authenticated force and main image inputs"]
 fn capture_fast_arc_projection_inputs() {
+    let Some(out) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_PROJECTION") else {
+        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_PROJECTION");
+        return;
+    };
+    assert!(
+        !std::path::Path::new(&out).exists(),
+        "capture must not overwrite a receipt"
+    );
     let (context, supplier) = authenticated_supplier();
     let holdout = std::env::var_os("LIBEPHEMERIS_FAST_ARC_HOLDOUT").is_some();
     let site = if holdout {
@@ -49,7 +57,6 @@ fn capture_fast_arc_projection_inputs() {
             json!({"tt":tt,"flags":flags,"original":value,"events":events,"observer_inputs":grid}),
         );
     }
-    let out = std::env::var("LIBEPHEMERIS_FAST_ARC_PROJECTION").unwrap();
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

@@ -29,11 +29,22 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
         for key in ('tier', 'mode', 'reader', 'input_spec'):
             assert first[key] == second[key]
         assert first['build']['wheel'] == second['build']['wheel']
+        spec = first['input_spec']
+        expected, remainder = divmod(spec['expected_count'], len(spec['matrix']))
+        if remainder or [first['mode'], first['tier']] not in spec['matrix']:
+            raise ValueError('invalid canonical input profile')
+        trailer = False
         for a, b in zip(left, right, strict=True):
             x, y = map(json.loads, (a, b))
+            if trailer:
+                raise ValueError('rows after capture trailer')
             if isinstance(x, dict):
-                assert x == y == {'count': count}
+                if x != y or x != {'count': count} or count != expected:
+                    raise ValueError('invalid capture trailer or count')
+                trailer = True
                 continue
+            if x[:3] != [first['mode'], first['tier'], count]:
+                raise ValueError('noncanonical row index or configuration')
             count += 1
             assert x[:5] == y[:5]
             api = x[3]
@@ -66,6 +77,8 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
                     failures.append({'index': x[2], 'api': api, 'reason': 'unexpected result shape/flags'})
             if 'value' in y[5] and y[6].get(str(body)) != 'LEB':
                 failures.append({'index': x[2], 'api': api, 'reason': 'changed success not served by LEB'})
+        if not trailer or count != expected:
+            raise ValueError('incomplete capture: missing trailer or rows')
     return {'count': count, 'changes': len(changed), 'kinds': dict(kinds), 'failures': failures, 'rows': changed}
 
 

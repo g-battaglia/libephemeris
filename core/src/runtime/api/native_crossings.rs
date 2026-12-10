@@ -106,7 +106,7 @@ fn recoverable(error: &Error) -> bool {
 }
 
 /// A genuine provider coverage failure eligible for range recovery.
-fn is_range_error(error: &Error) -> bool {
+pub(super) fn is_range_error(error: &Error) -> bool {
     matches!(
         error.primary_error(),
         Error::EphemerisRange { .. }
@@ -192,7 +192,11 @@ fn bracket(
         let mut previous = start;
         let mut previous_delta = delta(start)?;
         for i in 1..=samples {
-            let current = start + i as f64 * step;
+            let current = if i == samples {
+                end
+            } else {
+                start + i as f64 * step
+            };
             let current_delta = delta(current)?;
             if previous_delta * current_delta <= 0.0
                 && (current_delta - previous_delta).abs() < 180.0
@@ -849,6 +853,60 @@ fn helio_bracketed(
         return brent(get, target, a, b, TOLERANCE, 200);
     }
     Err(last_error.unwrap_or_else(|| failure("No crossing found")))
+}
+
+/// Recover from a coverage failure by searching only the available
+/// directional interval. In particular, sample the actual final endpoint
+/// rather than extrapolating Newton's estimate across it.
+pub(super) fn helio_within(
+    sample: &mut impl FnMut(f64, i32) -> Result<[f64; 6], Error>,
+    body: i32,
+    target: f64,
+    start: f64,
+    flags: i32,
+    direction: SearchDirection,
+    bounds: (f64, f64),
+) -> Result<Option<f64>, Error> {
+    let flags = flags | FLG_HELCTR | FLG_SPEED;
+    let mut get = |jd| rate(sample, jd, flags);
+    let (longitude, speed) = get(start)?;
+    let at_root = signed(longitude - target).abs() <= TOLERANCE;
+    if at_root && direction == SearchDirection::Forward {
+        return Ok(Some(start));
+    }
+    let mean = crate::events::helio_typical_speed_deg_day(body)
+        .max(speed.abs())
+        .max(1e-6);
+    let window = 3.0 * 360.0 / mean;
+    let (lo, hi) = match direction {
+        SearchDirection::Forward => (start, bounds.1.min(start + window)),
+        SearchDirection::Backward => (
+            bounds.0.max(start - window),
+            if at_root {
+                start - backward_exclusion(mean)
+            } else {
+                start
+            },
+        ),
+    };
+    if hi <= lo {
+        return Ok(None);
+    }
+    let samples = sample_count((hi - lo) / 15.0)?.clamp(120, 4000);
+    let pair = match bracket(
+        &mut get,
+        target,
+        lo,
+        hi,
+        samples,
+        direction == SearchDirection::Backward,
+    ) {
+        Ok(pair) => pair,
+        Err(Error::PublicCrossing { cause: None, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let time = brent(&mut get, target, pair.0, pair.1, TOLERANCE, 200)?;
+    Ok(Some(time))
 }
 
 /// Heliocentric longitude crossing in the callback's input time scale.

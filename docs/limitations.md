@@ -23,15 +23,21 @@ epoch may still be too short. Inspect the selected assets with
   universal station-time accuracy. Independent scalar orbit reintegrations can
   exhibit roundoff at the scale of very fine angular rate comparisons. At a
   correction-policy boundary the derivative follows the central smooth branch,
-  not the jump between branches. See the qualification evidence for #104.
+  not the jump between branches. If the bounded same-branch rate refinement
+  cannot establish convergence, a SPEED request fails rather than publishing
+  an unqualified derivative. This can require more projection evaluations than
+  the old fixed stencil; a position-only request does not run that refinement.
+  See the qualification evidence for #104.
 - The unchanged data-v4 angular node uses its previous finite-difference rate.
   The explicitly selected C1 node groups instead serve a coherent geometric
   mean-node curve and its derivative, adding the selected nutation model where
   requested. See [local LEB groups](local-leb-groups.md); do not infer the new
   node accuracy from an installation using the old group.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
-  fallback must be refused. An osculating Kepler orbit is not a long-term
-  perturbed trajectory.
+  fallback must be refused on native JPL and explicit local-group routes.
+  Legacy forced `leb` data-v4 retains its historical curated Keplerian fallback
+  even in strict mode; inspect the serving trace in that configuration.
+  An osculating Kepler orbit is not a long-term perturbed trajectory.
 - Some hypothetical-body names have no source-complete model. Unsupported
   calculations fail rather than inventing an orbit.
 - Placidus and some other house definitions can fail at polar latitudes.

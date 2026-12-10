@@ -139,6 +139,45 @@ aliases, all with identical central position words and maximum sampled rate
 residual 6.17e-5 arcsec/day (measurement). These are derivative consistency
 checks, not an independent absolute apparent-place oracle for every field.
 
+## Independent-review follow-up to `36ad49ab`
+
+The Codex/Claude review reproduced a false crossing for numbered Ceres,
+a missed valid crossing near the upper bound, an inherited-group tier mismatch,
+and a stale LEB selection interfering with an explicit Horizons request.
+The crossing path now uses the canonical body identity for coverage and speed
+selection, retries a bounded stored search after a range failure, and tests
+the actual returned angular residual. Explicit Horizons and native JPL are
+not constrained by a retained LEB selection; Auto may continue on another
+provider. The exact false event is rejected for both Ceres spellings, while
+TT 2817154.0 and the upper endpoint are recovered with the original angular
+gate. UT and backward edge probes also pass. Strict precision refuses an
+approximate fallback for explicit local groups.
+
+The geometric node fallback on interpolated LEB vectors retains the ordinary
+0.05-day step and reports LEB, not Skyfield. On 58 actual legacy LEB1 Moon
+record joins, the public ordinary true-frame rate matches an independent
+0.05-day no-speed sampling exactly; the mean-frame difference is below
+8.4e-10 arcsec/day. The comparison with the native JPL public rate is not the
+native accuracy gate: the measured maximum on this sample was 0.03605
+arcsec/day (previous short-step maximum 0.07362). The C1 path differentiates
+its selected nutation feed, including replaced callbacks. Local group size
+prechecks precede file acquisition/hash and the Rust/JSON pin and size
+mapping is tested. The canonical comparator rejects truncated equal captures
+and requires the expected row count and terminal trailer. Explicit fast-arc
+capture tests exit before computation when their output paths are not supplied.
+
+The follow-up wheel SHA-256 is
+`8089e65a679672c6e1e0703fcbd250d3b59c3dedc9c128d3caa6ff27e62b0e35`.
+The macOS arm64 suite passed 3,424 Rust tests (29 default ignored), Clippy,
+MSRV, 1,491 Python tests on each of 3.12 and 3.14, and the 15 focused tool
+checks. All four disabled-capture probes return immediately; they are not
+scientific captures in this configuration. The final sdist includes the four
+archived Horizons JSON inputs, their URLs and SHA256SUMS; both Horizons tests
+pass from the extracted archive. Repeated captures on the same fixed
+published baseline have exactly the previous encoded results on all 2,520,000
+requests across the four profiles (zero new row changes). The strict receipts
+remain distinct from the prior scientific attribution.
+
 The existing release workflow and downloadable data-v4 identities are unchanged.
 The local source distribution includes the new manifest, scripts and docs,
 not the generated large coefficient images. Results are local: no packaging

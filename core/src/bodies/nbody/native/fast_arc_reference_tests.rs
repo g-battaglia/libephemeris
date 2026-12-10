@@ -48,6 +48,14 @@ fn rk4_displacement(
 #[test]
 #[ignore = "authenticated local force data; scratch scientific diagnostic"]
 fn fast_arc_relative_ivp_reference() {
+    let Some(output) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE") else {
+        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_REFERENCE");
+        return;
+    };
+    assert!(
+        !std::path::Path::new(&output).exists(),
+        "capture must not overwrite a receipt"
+    );
     let data = verified_force_data();
     let body = crate::constants::APOPHIS;
     let elements = crate::minor_bodies::minor_body_elements(body).unwrap();
@@ -120,7 +128,6 @@ fn fast_arc_relative_ivp_reference() {
         }
         records.push(json!({"tt":epoch,"anchor_position_au":anchor.position,"anchor_velocity_au_day":anchor.velocity,"samples":samples}));
     }
-    let output = std::env::var("LIBEPHEMERIS_FAST_ARC_REFERENCE").unwrap();
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -155,6 +162,14 @@ fn extrapolated_step(
 #[test]
 #[ignore = "catalogue epoch independent-orbit discretization study"]
 fn fast_arc_catalogue_orbit_reference() {
+    let Some(output) = std::env::var_os("LIBEPHEMERIS_ORBIT_REFERENCE") else {
+        eprintln!("capture disabled: set LIBEPHEMERIS_ORBIT_REFERENCE");
+        return;
+    };
+    assert!(
+        !std::path::Path::new(&output).exists(),
+        "capture must not overwrite a receipt"
+    );
     let data = verified_force_data();
     let body = crate::constants::APOPHIS;
     let elements = crate::minor_bodies::minor_body_elements(body).unwrap();
@@ -228,7 +243,7 @@ fn fast_arc_catalogue_orbit_reference() {
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(std::env::var("LIBEPHEMERIS_ORBIT_REFERENCE").unwrap())
+        .open(output)
         .unwrap();
     serde_json::to_writer_pretty(file,&json!({"scope":"independent initial-value discretization, shared force evaluator and initial elements","origin":origin,"results":results})).unwrap();
 }

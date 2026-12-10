@@ -85,8 +85,21 @@ def probe(directory, tier, kind):
             assert abs(math.remainder(eph.calc(crossing, eph.CERES, eph.FLG_HELCTR)[0][0]-target, 360.)) < .001/3600
             tt = 2817153.5
             target = (eph.calc(tt, eph.CERES, eph.FLG_HELCTR)[0][0]+1.) % 360.
-            with pytest.raises(eph.Error):
-                eph.helio_cross(eph.CERES, target, tt)
+            for body in (eph.CERES, 10001):
+                with pytest.raises(eph.Error):
+                    eph.helio_cross(body, target, tt)
+                # The real crossing is just inside the upper endpoint.
+                for expected in (2817154.0, 2817154.5):
+                    inside = eph.calc(expected, body, eph.FLG_HELCTR | eph.FLG_SPEED)[0][0]
+                    found = eph.helio_cross(body, inside, tt)
+                    assert abs(found - expected) < 1e-5
+                    assert abs(math.remainder(eph.calc(found, body, eph.FLG_HELCTR)[0][0] - inside, 360)) < .001/3600
+        # An explicit remote route must not consume the retained local group.
+        eph.set_calc_mode('horizons')
+        for primary_selection in (str(primary), None):
+            eph.set_leb_file(primary_selection)
+            with pytest.raises(eph.NetworkSealedError):
+                eph.helio_cross(eph.CERES, 331., 2451545.)
 
 
 def fixture_root(group):

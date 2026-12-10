@@ -539,6 +539,19 @@ impl EphemerisContext {
     /// supplies another filename. An explicit LEB file is preserved. The tier
     /// does not extend a body's actual stored/model coverage; no file is opened.
     pub fn with_tier(mut self, tier: Tier) -> Self {
+        // Explicit authenticated groups are tier-specific, unlike manually
+        // attached standalone images. A derived Runtime may own these images.
+        if self.tier != tier
+            && self
+                .leb_file
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some()
+        {
+            self.release_leb_images();
+        }
         self.leb_provider = Default::default();
         self.tier = tier;
         self.ephemeris_file = None;
@@ -554,13 +567,11 @@ impl EphemerisContext {
     ///
     /// Returns [`Error::InvalidTier`] for an unknown spelling. The in-place
     /// counterpart [`Self::set_tier_name`] preserves state on this error.
-    pub fn with_tier_name(mut self, name: &str) -> Result<Self> {
-        self.tier = Tier::from_name(name).ok_or_else(|| Error::InvalidTier {
+    pub fn with_tier_name(self, name: &str) -> Result<Self> {
+        let tier = Tier::from_name(name).ok_or_else(|| Error::InvalidTier {
             value: name.to_string(),
         })?;
-        self.leb_provider = Default::default();
-        self.ephemeris_file = None;
-        Ok(self)
+        Ok(self.with_tier(tier))
     }
 
     /// Set the provider mode.

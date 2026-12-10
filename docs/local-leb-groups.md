@@ -31,9 +31,10 @@ from SB441-N16 plus the corresponding DE441 Sun on TT JD 1721424.5 to
 geometric coverage, not a promise of a valid apparent place or event at the
 edge. In the local sealed indexed-reader edge census, all 32 geometric
 probes per configuration used LEB; 21 of 96 apparent probes per configuration
-needed unavailable support. Forced `leb` used its existing Keplerian fallback
-there even with strict precision; `auto` reported `NetworkSealedError` with
-both strict settings. Check actual trace and not only geometric coverage.
+needed unavailable support. Forced `leb` permits the Keplerian fallback
+only with strict precision disabled for explicit local groups; strict mode
+preserves the original support failure. `auto` may attempt another provider
+and report `NetworkSealedError` when no usable local support is available. Check actual trace and not only geometric coverage.
 A heliocentric crossing in the selected main-belt group must remain
 within its stored bounds and satisfy the angular residual criterion.
 
