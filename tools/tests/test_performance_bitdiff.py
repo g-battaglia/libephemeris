@@ -178,6 +178,30 @@ def test_wheel_check_reports_missing_input(tmp_path, monkeypatch):
     assert "base_core.leb2" in report["error"]
 
 
+def test_missing_rotation_oracle_is_reported_as_prerequisite(tmp_path, monkeypatch):
+    from subprocess import CalledProcessError
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'libephemeris-4.2.0-cp312-abi3.whl').touch()
+    output = tmp_path / 'reports'
+    monkeypatch.setattr(wheel_check, 'ROOT', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['wheel_check.py', '--output', str(output)])
+    monkeypatch.setattr(wheel_check.venv, 'create', lambda *_args, **_kwargs: None)
+
+    def pip(args, *, cwd, check):
+        assert check and args[1:3] == ['-m', 'pip']
+        if args[3] == 'download':
+            (cwd / 'published.whl').touch()
+        if 'pyerfa==2.0.1.5' in args:
+            raise CalledProcessError(1, args)
+
+    monkeypatch.setattr(wheel_check.subprocess, 'run', pip)
+    assert wheel_check.main() == 2
+    report = json.loads((output / 'comparison.json').read_text())
+    assert report['status'] == 'missing_prerequisite'
+    assert 'pyerfa==2.0.1.5' in report['error']
+
+
 @pytest.mark.parametrize("workload, flags, actual_flags", (
     ("seq_position", 266, 266), ("time_series", 258, 258), ("topo", 258, 33026),
 ))

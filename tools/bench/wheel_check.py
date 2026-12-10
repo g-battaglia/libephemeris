@@ -95,7 +95,7 @@ def qualifies_rotation_replay(options, candidate_wheel, comparison):
     prerequisites are not silently admitted by this release-specific gate.
     """
     return (comparison in (0, 1) and options.profile == 'smoke'
-            and candidate_wheel.name.split('-')[1] == '4.2.0'
+            and candidate_wheel.name.split('-')[1:2] == ['4.2.0']
             and options.reference_wheel is None and not options.candidate_shared_leb)
 
 
@@ -140,6 +140,11 @@ def main():
             for interpreter, wheel in ((baseline, baseline_wheel), (candidate, candidate_wheel)):
                 subprocess.run([str(interpreter), "-m", "pip", "install", str(wheel), "numpy==2.4.6"],
                                cwd=root, check=True)
+            # The release-specific oracle is a prerequisite, not a fallback
+            # installed only after strict comparison. Report unavailable ERFA
+            # with the same fail-closed prerequisite receipt as other inputs.
+            if qualifies_rotation_replay(options, candidate_wheel, 0):
+                subprocess.run([str(baseline), '-m', 'pip', 'install', 'pyerfa==2.0.1.5'], cwd=root, check=True)
             provision_data(options, root, data, cli, memory_mode, memory_tier)
         except (PrerequisiteError, OSError, subprocess.CalledProcessError) as exc:
             options.output.mkdir(parents=True, exist_ok=True)
@@ -176,7 +181,6 @@ def main():
                 return 2
             # Only a completed canonical capture can pass the independent
             # field-specific oracle. Never overwrite the strict comparison.
-            subprocess.run([str(baseline), '-m', 'pip', 'install', 'pyerfa==2.0.1.5'], cwd=root, check=True)
             receipt = options.output.resolve() / 'rotation-qualification.json'
             with receipt.open('w', encoding='utf-8') as stream:
                 comparison = subprocess.run([

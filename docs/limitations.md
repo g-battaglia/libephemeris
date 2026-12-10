@@ -13,6 +13,18 @@ epoch may still be too short. Inspect the selected assets with
   parallax or barycentric origin transformations even when the corresponding
   flags are returned. Use tracing to identify the selected numerical provider;
   the ASSIST apparent/origin corrections do not extend to this legacy fallback.
+- The Rust opaque held-state HELCTR projection retains its local heliocentric
+  light-time model, without acquiring a main Sun trajectory. It does not model
+  the Sun's displacement during light travel as the owned numerical trajectory
+  does. This is distinct from the public numerical ASSIST serving path.
+- ASSIST angular speeds are differentiated numerically. Rapid close flybys
+  (including Apophis in April 2029) and smooth apparent bending near solar
+  conjunction can require finer derivative scales even on one mathematical
+  branch. Near latitude or declination reversals the returned rate can have
+  the wrong sign for a short interval. The apparent position and origin fixes
+  do not by themselves qualify these rates. Do not use them as certified
+  reversal times in these regimes; further rate qualification is tracked in
+  [#104](https://github.com/g-battaglia/libephemeris/issues/104).
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
   fallback must be refused. An osculating Kepler orbit is not a long-term
   perturbed trajectory.
