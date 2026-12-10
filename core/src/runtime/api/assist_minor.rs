@@ -71,9 +71,8 @@ pub trait AssistMinorEphemeris {
 struct Main<'a> {
     session: &'a Session,
     limb_branch: std::cell::Cell<Option<bool>>,
-    // Each lookup contributes (body, available) to a small signature.
-    // A rate stencil must stay on the central deflector-coverage branch.
-    deflector_support: std::cell::Cell<u64>,
+    // Keep coverage and mathematical branch identities per deflector.
+    deflector_support: std::cell::Cell<[u8; crate::positions::DEFLECTORS.len()]>,
 }
 
 impl<'a> Main<'a> {
@@ -81,7 +80,7 @@ impl<'a> Main<'a> {
         Self {
             session,
             limb_branch: std::cell::Cell::new(None),
-            deflector_support: std::cell::Cell::new(0),
+            deflector_support: std::cell::Cell::new([0; crate::positions::DEFLECTORS.len()]),
         }
     }
 }
@@ -138,28 +137,22 @@ impl Main<'_> {
         body: i32,
         tt: f64,
     ) -> Result<[f64; 3]> {
-        self.deflector_support.set(0);
+        self.deflector_support
+            .set([0; crate::positions::DEFLECTORS.len()]);
         let delay = magnitude(ray) / C_LIGHT_AU_DAY;
         if !crate::positions::wants_deflection(flags, body, delay) {
             return Ok(ray);
         }
         let ctx = &self.session.ctx;
         let main = LocalSpkStateProvider::new(ctx.spk_registry(), ctx.mode())?;
-        let bent = crate::positions::apply_gravitational_deflection_with_lookup(
+        let (bent, branches) = crate::positions::apply_gravitational_deflection_with_branches(
             ray,
             observer,
             tt,
             delay,
-            |id, epoch| {
-                let position = main.nodaps_deflector_position(id, epoch)?;
-                // Three fixed deflectors, at most two reads each; encode the
-                // ordered read identities and presence without heap storage.
-                let word = ((id as u64 + 1) << 1) | u64::from(position.is_some());
-                self.deflector_support
-                    .set((self.deflector_support.get() << 8) | word);
-                Ok(position)
-            },
+            |id, epoch| main.nodaps_deflector_position(id, epoch),
         )?;
+        self.deflector_support.set(branches);
         match site {
             Some(site) => {
                 let mut branch = self.limb_branch.get();
@@ -584,9 +577,21 @@ fn support_aware_rates(
     if let (Some(a), Some(b), Some(c), Some(d)) = samples {
         return Ok(fourth_order_position_rates(a, b, c, d));
     }
-    // One-sided fourth order, over a span no wider than the original
-    // stencil. Use central-relative angle differences for wrap safety.
-    for level in 1..=8 {
+    // Near a branch transition, refine the central stencil before trying
+    // a one-sided estimate. The finer scale also resolves rapid curvature
+    // of the finite-source bending correction near conjunction.
+    for level in 4..=10 {
+        let step = h / (1u32 << level) as f64;
+        if let (Some(a), Some(b), Some(c), Some(d)) = (
+            sample(-step)?,
+            sample(step)?,
+            sample(-2.0 * step)?,
+            sample(2.0 * step)?,
+        ) {
+            return Ok(fourth_order_position_rates_at_step(a, b, c, d, step));
+        }
+    }
+    for level in 4..=10 {
         let step = h / (1u32 << level) as f64;
         for sign in [-1.0, 1.0] {
             let d = step * sign;
@@ -623,6 +628,16 @@ fn fourth_order_position_rates(
     before2: [f64; 3],
     after2: [f64; 3],
 ) -> [f64; 3] {
+    fourth_order_position_rates_at_step(before, after, before2, after2, POSITION_RATE_STEP_DAYS)
+}
+
+fn fourth_order_position_rates_at_step(
+    before: [f64; 3],
+    after: [f64; 3],
+    before2: [f64; 3],
+    after2: [f64; 3],
+    h: f64,
+) -> [f64; 3] {
     let longitude_delta = |next: f64, previous: f64| {
         let delta = next - previous;
         if delta > 180.0 {
@@ -635,11 +650,9 @@ fn fourth_order_position_rates(
     };
     [
         (8.0 * longitude_delta(after[0], before[0]) - longitude_delta(after2[0], before2[0]))
-            / (12.0 * POSITION_RATE_STEP_DAYS),
-        (8.0 * (after[1] - before[1]) - (after2[1] - before2[1]))
-            / (12.0 * POSITION_RATE_STEP_DAYS),
-        (8.0 * (after[2] - before[2]) - (after2[2] - before2[2]))
-            / (12.0 * POSITION_RATE_STEP_DAYS),
+            / (12.0 * h),
+        (8.0 * (after[1] - before[1]) - (after2[1] - before2[1])) / (12.0 * h),
+        (8.0 * (after[2] - before[2]) - (after2[2] - before2[2])) / (12.0 * h),
     ]
 }
 
@@ -714,8 +727,13 @@ fn held_sample(
         if flags & FLG_TRUEPOS == 0 {
             for _ in 0..2 {
                 let light_time = magnitude(ray) / C_LIGHT_AU_DAY;
-                ray =
-                    std::array::from_fn(|i| (initial[i] - velocity[i] * light_time) - observer[i]);
+                let emission_sun = ephemeris.sun_position(tt - light_time)?;
+                let displacement = crate::spk::icrs_to_ecliptic_j2000(std::array::from_fn(|i| {
+                    emission_sun[i] - sun[i]
+                }));
+                ray = std::array::from_fn(|i| {
+                    (initial[i] - velocity[i] * light_time) - observer[i] + displacement[i]
+                });
             }
         }
         if let Some((main, body)) = support {
@@ -1633,6 +1651,35 @@ mod tests {
     }
 
     #[test]
+    fn coincident_observers_share_retarded_barycentric_ray() {
+        struct MovingSun;
+        impl AssistMinorEphemeris for MovingSun {
+            fn earth_position(&self, _: f64) -> Result<[f64; 3]> {
+                Ok([0.0; 3])
+            }
+            fn earth_velocity(&self, _: f64) -> Result<[f64; 3]> {
+                Ok([0.0; 3])
+            }
+            fn sun_position(&self, tt: f64) -> Result<[f64; 3]> {
+                Ok([(tt - J2000) * 1e-5, 0.0, 0.0])
+            }
+        }
+        let state = PropagationResult::from_state(
+            CartesianState {
+                position: [10.0, 0.0, 0.0],
+                velocity: [0.0; 3],
+            },
+            J2000,
+        )
+        .unwrap();
+        for flags in [FLG_NOABERR, FLG_TRUEPOS] {
+            let a = assist_minor_sample(&state, J2000, flags, &MovingSun).unwrap();
+            let b = assist_minor_sample(&state, J2000, flags | FLG_BARYCTR, &MovingSun).unwrap();
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
     fn heliocentric_true_position_keeps_the_initial_geometric_radius() {
         let value = assist_minor_sample(
             &state(),
@@ -1757,13 +1804,19 @@ mod tests {
                     );
                     assert!(output[1].abs() <= angular_limit, "{flags}: {output:?}");
                 }
-                let expected_reads = if modifiers & FLG_HELCTR != 0 {
-                    vec![]
-                } else if modifiers & (FLG_TRUEPOS | FLG_NOABERR) != 0 {
-                    vec![("earth", J2000), ("sun", J2000)]
-                } else {
-                    vec![("earth", J2000), ("sun", J2000), ("velocity", J2000)]
-                };
+                let mut expected_reads = vec![];
+                if modifiers & FLG_HELCTR == 0 {
+                    expected_reads.extend([("earth", J2000), ("sun", J2000)]);
+                    if modifiers & FLG_TRUEPOS == 0 {
+                        expected_reads.extend([
+                            ("sun", J2000 - 1.0 / C_LIGHT_AU_DAY),
+                            ("sun", J2000 - (1.0 - beta) / C_LIGHT_AU_DAY),
+                        ]);
+                        if modifiers & FLG_NOABERR == 0 {
+                            expected_reads.push(("velocity", J2000));
+                        }
+                    }
+                }
                 assert_eq!(*observer.reads.borrow(), expected_reads);
             }
         }
@@ -1783,12 +1836,9 @@ mod tests {
         ));
         assert!(observer.reads.borrow().is_empty());
         for (failure, expected_reads) in [
-            ("earth", vec![("earth", J2000)]),
-            ("sun", vec![("earth", J2000), ("sun", J2000)]),
-            (
-                "velocity",
-                vec![("earth", J2000), ("sun", J2000), ("velocity", J2000)],
-            ),
+            ("earth", vec!["earth"]),
+            ("sun", vec!["earth", "sun"]),
+            ("velocity", vec!["earth", "sun", "sun", "sun", "velocity"]),
         ] {
             let observer = RecordingObserver {
                 fail: Some(failure),
@@ -1798,7 +1848,14 @@ mod tests {
                 assist_minor_sample(&state(), J2000, 0, &observer),
                 Err(Error::SpkBodyNotFound { target: 399 })
             ));
-            assert_eq!(*observer.reads.borrow(), expected_reads);
+            let reads = observer.reads.borrow();
+            assert_eq!(
+                reads.iter().map(|r| r.0).collect::<Vec<_>>(),
+                expected_reads
+            );
+            if failure == "velocity" {
+                assert!(reads[2].1 < J2000 && reads[3].1 < J2000);
+            }
         }
     }
 

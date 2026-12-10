@@ -10,7 +10,7 @@ import tempfile
 import numpy as np
 
 from common import MANIFEST, configure, digest, identity
-from scientific_check import DE440S, node_reference, summary
+from scientific_check import DE440S, node_reference, summary, traced_node_calls
 
 START, END = 2447892.5, 2458849.5  # 1990-01-01 to 2020-01-01, TT
 STEP = 1/32  # TT days; audit nested 6-, 3-, 1.5- and 0.75-hour grids
@@ -116,8 +116,7 @@ def main():
         flags = lib.FLG_TRUEPOS | lib.FLG_NONUT | lib.FLG_SPEED
         def served(times):
             result = []
-            for t in times:
-                v, f = lib.calc(t, lib.TRUE_NODE, flags)
+            for v, f in traced_node_calls(lib, times, flags, args.mode):
                 if f != flags | lib.FLG_NOABERR | lib.FLG_NOGDEFL:
                     raise ValueError('unexpected geometric frame flags')
                 result.append(v[3])

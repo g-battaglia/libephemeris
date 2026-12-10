@@ -148,6 +148,22 @@ def sidereal_probes(lib):
     return results
 
 
+def traced_node_calls(lib, epochs, flags, mode):
+    """The active inventory is not evidence of the body actually served."""
+    wanted = 'LEB' if mode == 'leb' else 'Skyfield'
+    results = []
+    for tt in epochs:
+        token = lib.start_tracing()
+        try:
+            value = lib.calc(tt, lib.TRUE_NODE, flags)
+            if lib.get_trace_results().get(lib.TRUE_NODE) != wanted:
+                raise ValueError(f'unexpected node provider at TT {tt}: expected {wanted}')
+            results.append(value)
+        finally:
+            token.reset()
+    return results
+
+
 def evaluate(args, data, expected):
     import erfa
     import jplephem
@@ -175,9 +191,9 @@ def evaluate(args, data, expected):
     epochs = rng.uniform(2396758.5, 2506331.5, args.count)
     with SPK.open(kernel) as source:
         lon, rate = node_reference(source, epochs)
-    results = [lib.calc(t, lib.TRUE_NODE, flags) for t in epochs]
+    results = traced_node_calls(lib, epochs, flags, args.mode)
     plain_flags = flags & ~lib.FLG_SPEED
-    plain = [lib.calc(t, lib.TRUE_NODE, plain_flags) for t in epochs]
+    plain = traced_node_calls(lib, epochs, plain_flags, args.mode)
     geometric = lib.FLG_NOABERR | lib.FLG_NOGDEFL
     states = check_node_states(results, plain, flags | geometric, plain_flags | geometric)
     position = summary(((states[:, 0]-lon+180) % 360-180)*3600, epochs)

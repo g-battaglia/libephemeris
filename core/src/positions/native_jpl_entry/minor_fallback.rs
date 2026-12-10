@@ -37,7 +37,18 @@ impl MinorBodyFallback<'_, '_> {
     /// curated or SBDB Keplerian elements only if optional acquisition declines.
     /// TOPOCTR is still echoed for Keplerian output without inventing parallax.
     pub(super) fn position(&self, tt: f64, body: i32, flags: i32) -> Result<(PositionResult, i32)> {
-        self.require_precision(tt, body)?;
+        if let Err(error) = self.require_precision(tt, body) {
+            // The deferred path may skip the main image only when ASSIST
+            // can actually serve the request. On a strict coverage refusal,
+            // preserve the original main-image acquisition/error precedence.
+            if matches!(
+                error,
+                Error::SpkRequired { .. } | Error::SpkRegisteredOutOfCoverage { .. }
+            ) {
+                self.acquire_deferred_main()?;
+            }
+            return Err(error);
+        }
         if let Some(supplier) = self.minor_assist {
             let attempt = self.assist_position(supplier, tt, body, flags);
             if let Some(output) = optional_assist_result(attempt)? {
@@ -46,18 +57,7 @@ impl MinorBodyFallback<'_, '_> {
         }
         // Only a declined ASSIST attempt needs the main for the legacy
         // fallback. Preserve its ordinary acquisition policy and errors.
-        let acquired = match self.deferred_main {
-            Some(Some(acquire)) => Some(
-                acquire
-                    .acquire(self.context)?
-                    .with_current_context(self.context.clone())?
-                    .native_provider_context()?,
-            ),
-            Some(None) => Some(
-                crate::positions::main_image::acquire_missing_main_image(self.context)?.context,
-            ),
-            None => None,
-        };
+        let acquired = self.acquire_deferred_main()?;
         let fallback_leg = acquired.as_ref().map(|ctx| JplLeg::new(ctx.spk_registry()));
         let leg = fallback_leg.as_ref().unwrap_or(self.leg);
         let mut output = if crate::minor_bodies::minor_body_elements(body).is_some() {
@@ -68,6 +68,21 @@ impl MinorBodyFallback<'_, '_> {
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)?;
         local_jpl_lunar_frame(&mut output, tt, flags)?;
         native_source_result(Ok((output, flags)), "Keplerian")
+    }
+
+    fn acquire_deferred_main(&self) -> Result<Option<EphemerisContext>> {
+        Ok(match self.deferred_main {
+            Some(Some(acquire)) => Some(
+                acquire
+                    .acquire(self.context)?
+                    .with_current_context(self.context.clone())?
+                    .native_provider_context()?,
+            ),
+            Some(None) => Some(
+                crate::positions::main_image::acquire_missing_main_image(self.context)?.context,
+            ),
+            None => None,
+        })
     }
 
     /// Availability is deliberately not memoized here: strict-policy probing

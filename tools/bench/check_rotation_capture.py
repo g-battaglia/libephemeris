@@ -130,7 +130,7 @@ def profile_configuration(left, right):
         raise ValueError('incompatible capture specs')
     spec = left['spec']
     profile = spec['profile']
-    if profile not in ('full', 'auto-edge', 'leb-extended-indexed') or spec['iers']:
+    if profile not in ('smoke', 'leb-medium', 'full', 'auto-edge', 'leb-extended-indexed') or spec['iers']:
         raise ValueError('unsupported rotation corpus or IERS configuration')
     modes, tiers, count = PROFILES[profile]
     matrix = spec['matrix']
@@ -155,15 +155,21 @@ def main():
     p.add_argument('--baseline', type=Path, required=True)
     p.add_argument('--candidate', type=Path, required=True)
     p.add_argument('--wheel', type=Path, required=True)
+    p.add_argument('--candidate-wheel', type=Path, help='authenticate the captured candidate archive')
     p.add_argument('--data', type=Path, required=True)
     args = p.parse_args()
     with gzip.open(args.baseline, 'rt') as a, gzip.open(args.candidate, 'rt') as b, tempfile.TemporaryDirectory() as tmp:
         left, right = json.loads(next(a)), json.loads(next(b))
         modes, tiers, reader = profile_configuration(left, right)
         spec = left['spec']
+        if args.candidate_wheel is not None:
+            record = right['build'].get('wheel') or {}
+            if record.get('sha256') != digest(args.candidate_wheel):
+                raise ValueError('candidate archive differs from capture')
         matrix = spec['matrix']
         data = Path(tmp)
-        inv = prepare(args.data, data, modes, tiers, companions=True)
+        inv = prepare(args.data, data, modes, tiers,
+                      companions=spec['profile'] in ('full', 'auto-edge', 'leb-extended-indexed'))
         normalize = lambda rows: {k: {x:v for x,v in row.items() if x != 'path'} for k,row in rows.items()}
         if dump(normalize(inv)) != dump(normalize(spec['data'])):
             raise ValueError('staged inventory differs from capture')

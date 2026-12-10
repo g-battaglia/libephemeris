@@ -58,6 +58,23 @@ def probe():
     # Solar-only oracle; Jupiter and Saturn contribute a few microarcseconds here.
     assert math.dist([a-b for a,b in zip(bent,p)], expected)*206264.80625 < 2e-5
 
+    # Solar denominator-floor transition in the apparent Pallas ray. Use
+    # independent TT samples strictly local to the reported epoch.
+    tt = 2488141.77625
+    flags = ep.FLG_EQUATORIAL | ep.FLG_J2000 | ep.FLG_NOABERR
+    token = start_tracing()
+    try:
+        center, _ = ep.calc(tt, ep.PALLAS, flags | ep.FLG_SPEED)
+        assert ep.get_trace_results().get(ep.PALLAS) == 'ASSIST'
+        for h in (1/4096., 1/16384.):
+            left, _ = ep.calc(tt-h, ep.PALLAS, flags)
+            right, _ = ep.calc(tt+h, ep.PALLAS, flags)
+            for i in range(2):
+                delta = math.remainder(right[i]-left[i], 360.) if i == 0 else right[i]-left[i]
+                assert abs(center[i+3]-delta/(2*h))*3600 < .001
+    finally:
+        token.reset()
+
     # The ray here is just below the Earth limb-model switch. A broad stencil
     # of independent calls straddles the discontinuity and is not a derivative.
     # Stay on the central branch at two independent, exactly represented steps.

@@ -8,7 +8,8 @@
 - Honor the barycentric origin for ASSIST minor-body places. Retained apparent barycentric trajectories can serve without an unnecessary main observer kernel; preserve acquisition for paths that require it.
 - Add offline independent scientific qualification and a reproducible four-body main-belt trajectory study. Existing data-v4 and the bundled data crate 1.0.0 remain unchanged; expanded data delivery is not part of this release (#102).
 
-## 4.1.0 (Python) · 1.1.0 (Rust core) — Released
+## 4.1.0 (Python) · 1.1.0 (Rust core) — 2026-12-03
+
 - Reduce memory used by SPK records and improve LEB2 coefficient decoding on existing files. Resource usage depends on the reader, cache budget and workload.
 - Preserve automatic SPK planet-center registrations when a kernel image is replaced. This corrects process-dependent results in `auto` for bodies with automatic center offsets.
 - Interpolate stored Delta-T directly from an owned image, read fixed-star records in bounded groups, and search the built-in catalog using its stable name order.

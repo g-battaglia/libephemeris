@@ -121,8 +121,12 @@ This checks all aligned request indices, metadata and trailers; it predicts
 all successful rotation-sensitive corpus calls, even when the captured words
 are equal. Native Sun upper/lower transit probes retain exact identity: their
 split-clock GAST already includes the complementary terms. Failures are
-reported and return a nonzero status. This replay accepts `full`, `auto-edge` and `leb-extended-indexed` without
-IERS and requires matching acquisition policies. It regenerates every request
+reported and return a nonzero status. This replay accepts `smoke`, `leb-medium`, `full`, `auto-edge` and `leb-extended-indexed` without
+IERS and requires matching acquisition policies. For the 4.2.0 release's default
+stored-only smoke profile, `wheel_check.py` retains the strict `comparison.json`
+and requires a successful independent `rotation-qualification.json` whether the
+strict result is identical or different. Other profiles are not automatically accepted by
+this release-specific rule. It regenerates every request
 from the authenticated inventory and canonical seed, rather than relying on
 matching captures or counts alone. Exact comparisons preserve encoded types
 (including booleans versus integers). It is not a replacement for

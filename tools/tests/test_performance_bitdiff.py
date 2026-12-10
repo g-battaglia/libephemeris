@@ -145,6 +145,18 @@ def test_staging_keeps_each_run_on_an_independent_inode(tmp_path):
     assert digest(first) == digest(second) == inventory["leb/base_core.leb2"]["sha256"]
 
 
+def test_rotation_release_gate_is_narrow():
+    from types import SimpleNamespace
+    options = SimpleNamespace(profile='smoke', reference_wheel=None, candidate_shared_leb=False)
+    wheel = Path('libephemeris-4.2.0-cp312-abi3-macosx_11_0_arm64.whl')
+    assert wheel_check.qualifies_rotation_replay(options, wheel, 1)
+    assert wheel_check.qualifies_rotation_replay(options, wheel, 0)
+    assert not wheel_check.qualifies_rotation_replay(options, wheel, 2)
+    assert not wheel_check.qualifies_rotation_replay(options, Path('libephemeris-4.3.0-cp312-abi3.whl'), 1)
+    options.profile = 'full'
+    assert not wheel_check.qualifies_rotation_replay(options, wheel, 1)
+
+
 def test_wheel_check_reports_missing_input(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     dist.mkdir()

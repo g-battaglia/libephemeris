@@ -7,6 +7,16 @@ import struct
 import pytest
 
 
+def test_archived_horizons_tables(monkeypatch):
+    bench = Path(__file__).resolve().parents[1] / 'bench'
+    monkeypatch.syspath_prepend(str(bench))
+    import main_belt_orbit_spread as check
+    fixtures = bench / 'fixtures/horizons-main-belt'
+    for n in check.ORBITS:
+        assert len(check.parse((fixtures/f'{n}.json').read_bytes(), n)) == len(check.EPOCHS)
+        assert (fixtures/f'{n}.url').read_text().strip() == check.url(n)
+
+
 def test_frozen_table_checks_metadata_and_numeric_words(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / 'bench'))
     import main_belt_orbit_spread as check

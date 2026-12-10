@@ -43,6 +43,19 @@ def test_speed_qualification_refuses_changed_position_flags_and_unused_nan():
         reference.check_node_states([(s, 8)], [(p, 0)], 8, 0)
 
 
+def test_node_trace_rejects_other_provider():
+    class Fake:
+        TRUE_NODE = 11
+        class Token:
+            def reset(self): pass
+        def start_tracing(self): return self.Token()
+        def calc(self, *args): return ([0.] * 6, 0)
+        def get_trace_results(self): return {11: 'Skyfield'}
+    with pytest.raises(ValueError, match='unexpected node provider'):
+        reference.traced_node_calls(Fake(), [2451545.], 0, 'leb')
+    assert len(reference.traced_node_calls(Fake(), [2451545.], 0, 'skyfield')) == 1
+
+
 def test_sidereal_probes_detect_ignored_clock_and_angles():
     import erfa
     import math

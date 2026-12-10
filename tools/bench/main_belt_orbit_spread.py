@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 import re
 import struct
+import shutil
+import tempfile
 from urllib.parse import urlencode
 
 EPOCHS = (2310000.25, 2340000.25, 2370000.25, 2400000.25, 2420000.25, 2430000.25,
@@ -76,15 +78,23 @@ def main():
         return
     if not args.responses or not args.asteroids:
         parser.error('supply the raw responses and the orbital kernel')
+    with tempfile.TemporaryDirectory(prefix='belt-orbit-spread-') as directory:
+        snapshot = Path(directory) / args.asteroids.name
+        shutil.copyfile(args.asteroids, snapshot)
+        evaluate(snapshot, args.responses)
+
+
+def evaluate(snapshot, responses):
     import numpy as np
     from jplephem.spk import SPK
     from check_main_belt import N16, digest, state
-    if digest(args.asteroids) != N16:
+    kernel_sha = digest(snapshot)
+    if kernel_sha != N16:
         raise ValueError('unexpected asteroid kernel')
     results = {}
-    with SPK.open(args.asteroids) as kernel:
+    with SPK.open(snapshot) as kernel:
         for number, (name, solution, table_hash) in ORBITS.items():
-            raw = (args.responses/f'{number}.json').read_bytes()
+            raw = (responses/f'{number}.json').read_bytes()
             rows = np.array(parse(raw, number))
             times = rows[:, 0]
             day = np.floor(times)
@@ -94,7 +104,9 @@ def main():
             results[name] = dict(solution=f'JPL#{solution}', table_sha256=table_hash,
                                  response_sha256=hashlib.sha256(raw).hexdigest(),
                                  position_km=spread[:, 0].tolist(), velocity_km_s=spread[:, 1].tolist())
-    print(json.dumps(dict(jd_tdb=EPOCHS, kernel_sha256=N16, orbit_spread=results), allow_nan=False))
+    if digest(snapshot) != kernel_sha:
+        raise ValueError('staged kernel changed during evaluation')
+    print(json.dumps(dict(jd_tdb=EPOCHS, kernel_sha256=kernel_sha, orbit_spread=results), allow_nan=False))
 
 
 if __name__ == '__main__':

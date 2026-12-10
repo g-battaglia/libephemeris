@@ -9,6 +9,10 @@ epoch may still be too short. Inspect the selected assets with
 
 - Missing/corrupt explicit LEB data are errors in forced LEB mode. Provision
   the required group or deliberately choose another supported provider.
+- The optional Keplerian minor-body fallback does not implement surface
+  parallax or barycentric origin transformations even when the corresponding
+  flags are returned. Use tracing to identify the selected numerical provider;
+  the ASSIST apparent/origin corrections do not extend to this legacy fallback.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
   fallback must be refused. An osculating Kepler orbit is not a long-term
   perturbed trajectory.

@@ -88,6 +88,17 @@ def provision_data(options, root, data, cli, memory_mode, memory_tier):
             raise PrerequisiteError(f"downloaded {file_name} does not match its pin")
 
 
+def qualifies_rotation_replay(options, candidate_wheel, comparison):
+    """Only the 4.2.0 stored smoke comparison has a rotation-only scope.
+
+    Preserve bitdiff's strict receipt; other profiles/versions and failed
+    prerequisites are not silently admitted by this release-specific gate.
+    """
+    return (comparison in (0, 1) and options.profile == 'smoke'
+            and candidate_wheel.name.split('-')[1] == '4.2.0'
+            and options.reference_wheel is None and not options.candidate_shared_leb)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
@@ -156,6 +167,24 @@ def main():
         if options.candidate_shared_leb:
             candidate_args.append("--candidate-shared-leb")
         comparison = subprocess.run(candidate_args, cwd=root).returncode
+        if qualifies_rotation_replay(options, candidate_wheel, comparison):
+            report_path = options.output.resolve() / 'comparison.json'
+            if not report_path.is_file():
+                return 2
+            strict_report = json.loads(report_path.read_text(encoding='utf-8'))
+            if strict_report.get('status') not in ('identical', 'different'):
+                return 2
+            # Only a completed canonical capture can pass the independent
+            # field-specific oracle. Never overwrite the strict comparison.
+            subprocess.run([str(baseline), '-m', 'pip', 'install', 'pyerfa==2.0.1.5'], cwd=root, check=True)
+            receipt = options.output.resolve() / 'rotation-qualification.json'
+            with receipt.open('w', encoding='utf-8') as stream:
+                comparison = subprocess.run([
+                    str(baseline), str(ROOT / 'tools/bench/check_rotation_capture.py'),
+                    '--data', str(data), '--wheel', str(baseline_wheel),
+                    '--candidate-wheel', str(candidate_wheel), '--baseline', str(options.output.resolve() / 'baseline.jsonl.gz'),
+                    '--candidate', str(options.output.resolve() / 'candidate.jsonl.gz'),
+                ], cwd=root, stdout=stream).returncode
         if options.profile == "auto-edge":
             control_dir = "reference-control" if options.reference_wheel else "published-control"
             control = subprocess.run([

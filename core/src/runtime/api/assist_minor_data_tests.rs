@@ -145,17 +145,41 @@ fn geocentric_range_rates_agree_with_independent_sixth_order_grids() {
         11566, 11685, 10080, 10055, 11181, 10944, 14179, 35143, 111955, 172173,
     ];
     for body in bodies {
-        let central = supplier.state_at(body, J2000).unwrap();
         for modifiers in [0, FLG_TRUEPOS] {
+            let (central, acceleration) = if modifiers == 0 {
+                supplier.state_with_acceleration_at(body, J2000).unwrap()
+            } else {
+                (supplier.state_at(body, J2000).unwrap(), None)
+            };
             let flags = FLG_SPEED | modifiers;
             let actual = session
                 .assist_minor_ecliptic(&supplier, body, J2000, flags)
                 .unwrap()[5];
+            // Independent sixth-order differentiation of the same held
+            // position model, not an independent orbit or physical oracle.
+            // A linear reference omits the apparent path's retained acceleration.
             let radius = |offset| {
                 let tt = J2000 + offset;
-                session
-                    .assist_minor_position_from_state(&central.shifted(tt).unwrap(), tt, flags)
-                    .unwrap()[2]
+                let a = acceleration.unwrap_or([0.0; 3]);
+                let dt = tt - J2000;
+                let p = [central.x, central.y, central.z];
+                let v = [central.vx, central.vy, central.vz];
+                let sample = PropagationResult::from_state(
+                    CartesianState {
+                        position: std::array::from_fn(|i| p[i] + dt * v[i] + 0.5 * dt * dt * a[i]),
+                        velocity: std::array::from_fn(|i| v[i] + dt * a[i]),
+                    },
+                    tt,
+                )
+                .unwrap();
+                held_sample(
+                    &sample,
+                    tt,
+                    flags,
+                    &Main::new(&session),
+                    Some((&Main::new(&session), body)),
+                )
+                .unwrap()[2]
             };
             let old_step = 1.0 / 86400.0;
             let old = (radius(old_step) - radius(-old_step)) / (2.0 * old_step);

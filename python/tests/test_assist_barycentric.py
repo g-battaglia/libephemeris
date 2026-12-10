@@ -82,12 +82,15 @@ def probe_without_main(expect_unavailable=False):
     flags = ep.FLG_BARYCTR | ep.FLG_J2000 | ep.FLG_SPEED
     if expect_unavailable:
         assert not ep.check_assist_data_available()
-        ep.set_strict_precision(False)
-        try:
-            ep.calc(2451545., ep.CHIRON, flags)
-        except ep.NetworkSealedError:
-            return
-        raise AssertionError('declined ASSIST must preserve required main-image refusal')
+        for strict in (False, True):
+            ep.set_strict_precision(strict)
+            for body in (ep.CHIRON, ep.CERES):
+                try:
+                    ep.calc(2451545., body, flags)
+                except ep.NetworkSealedError:
+                    continue
+                raise AssertionError('declined ASSIST must preserve required main-image refusal')
+        return
     token = start_tracing()
     try:
         value, returned = ep.calc(2451545., ep.CHIRON, flags)
