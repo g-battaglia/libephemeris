@@ -9,6 +9,21 @@ import pytest
 from tools.leb_generation import local_groups
 
 
+def test_publish_directory_refuses_existing_empty_destination(tmp_path):
+    source = tmp_path/'source'
+    source.mkdir()
+    (source/'member').write_bytes(b'abc')
+    target = tmp_path/'target'
+    target.mkdir()
+    with pytest.raises(FileExistsError):
+        local_groups.publish_directory(source, target)
+    assert list(target.iterdir()) == []
+    assert (source/'member').read_bytes() == b'abc'
+    target.rmdir()
+    local_groups.publish_directory(source, target)
+    assert (target/'member').read_bytes() == b'abc'
+
+
 def test_local_group_pins_do_not_replace_download_manifest():
     local = json.loads(local_groups.LOCAL.read_text())
     v4 = json.loads(local_groups.V4.read_text())['files']

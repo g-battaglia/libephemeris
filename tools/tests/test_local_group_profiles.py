@@ -40,6 +40,23 @@ def test_changed_alias_is_rejected(tmp_path):
     assert compare(old, new, node=False, belt=True)['failures']
 
 
+def test_unchanged_alias_is_checked_before_equal_row_shortcut(tmp_path):
+    old, new = captures(tmp_path, alias_delta=-1.0)
+    assert compare(old, new, node=False, belt=True)['failures']
+
+
+def test_success_to_error_is_rejected(tmp_path):
+    old, new = captures(tmp_path)
+    with gzip.open(new, 'rt') as stream:
+        lines = stream.readlines()
+    row = json.loads(lines[1])
+    row[5] = {'error': 'unexpected', 'warnings': []}
+    lines[1] = json.dumps(row) + '\n'
+    with gzip.open(new, 'wt') as stream:
+        stream.writelines(lines)
+    assert compare(old, new, node=False, belt=True)['failures']
+
+
 def test_unrelated_body_is_rejected(tmp_path):
     old, new = captures(tmp_path, change_body=15)
     assert compare(old, new, node=False, belt=True)['failures']

@@ -209,6 +209,9 @@ impl Runtime {
                     suggestion: "select the matching tier and the local group's core image",
                 });
             }
+            if !context.leb_files().is_empty() {
+                group.validate_attached(primary, context.leb_files())?;
+            }
         }
         if !context.leb_files().is_empty() {
             return Ok(());

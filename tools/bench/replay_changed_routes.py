@@ -22,7 +22,7 @@ a = p.parse_args()
 sys.path.insert(0, str(a.bench))
 from bitdiff import outcome
 from check_rotation_capture import decode
-from common import SITE, KERNELS, configure, prepare, identity, dump
+from common import SITE, KERNELS, configure, prepare, prepare_assist, identity, dump
 
 with gzip.open(a.capture / "baseline.jsonl.gz", "rt") as f:
     left = json.loads(next(f))
@@ -38,9 +38,11 @@ with tempfile.TemporaryDirectory(prefix="changed-route-replay-") as tmp:
     normalize = lambda x: {k: {n: v for n, v in value.items() if n != "path"} for k, value in x.items()}
     if dump(normalize(actual)) != dump(normalize(spec["data"])):
         raise ValueError("inventory differs")
+    assist = prepare_assist(a.data, data, spec.get('assist'))
     for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_"):
+        if k.startswith("LIBEPHEMERIS_") or k == 'ASSIST_DIR':
             del os.environ[k]
+    os.environ['ASSIST_DIR'] = str(data / 'assist')
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e
 
@@ -64,4 +66,4 @@ with tempfile.TemporaryDirectory(prefix="changed-route-replay-") as tmp:
         finally:
             tok.reset()
         out.append(dict(request=old[:5], trace=trace, result=got, equal_published=dump(got) == dump(prior), equal_candidate=dump(got) == dump(new[-1])))
-    print(json.dumps(dict(role=a.role, build=build, rows=out), allow_nan=False))
+    print(json.dumps(dict(role=a.role, build=build, assist=assist, rows=out), allow_nan=False))

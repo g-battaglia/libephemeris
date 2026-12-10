@@ -17,7 +17,7 @@ import tempfile
 
 from bitdiff import outcome, PROFILES, SEED, requests, encode, dump
 from check_apparent_rotation import PUBLISHED, check
-from common import configure, identity, prepare, digest
+from common import configure, identity, prepare, prepare_assist, digest
 from horizon_rotation import APIS, expected
 
 
@@ -174,8 +174,11 @@ def main():
         if dump(normalize(inv)) != dump(normalize(spec['data'])):
             raise ValueError('staged inventory differs from capture')
         for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_'):
+            if key.startswith('LIBEPHEMERIS_') or key == 'ASSIST_DIR':
                 del os.environ[key]
+        if spec.get('assist') is not None:
+            prepare_assist(args.data, data, spec['assist'])
+            os.environ['ASSIST_DIR'] = str(data / 'assist')
         os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
                           LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
         if reader is not None:

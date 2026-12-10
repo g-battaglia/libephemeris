@@ -18,7 +18,7 @@ import warnings
 
 from common import (
     J2000, KERNELS, LEB_TIERS, MODES, SATELLITE_KERNEL, SCHEMA, SEED, SITE, TIERS,
-    PrerequisiteError, configure, dump, environment, identity, prepare, prepare_iers,
+    PrerequisiteError, configure, dump, environment, identity, prepare, prepare_assist, prepare_iers,
     shared_medium_identity,
 )
 
@@ -415,12 +415,13 @@ def run(options):
         inventory = prepare(options.data, data, modes, LEB_TIERS if extended else tiers,
                             companions=extended or options.profile in ("full", "auto-edge"),
                             satellites=options.profile == "satellites")
+        assist = prepare_assist(options.data, data) if options.profile in ('full', 'auto-edge') else None
         iers = prepare_iers(options.iers_data, data) if options.iers_data else None
         spec_path = Path(tmp) / "spec.json"
         spec_path.write_text(dump({
             "matrix": matrix, "count": count, "seed": SEED,
             "public": {"data": inventory, "profile": options.profile, "matrix": matrix,
-                       "seed": SEED, "expected_count": count * len(matrix), "iers": iers},
+                       "seed": SEED, "expected_count": count * len(matrix), "iers": iers, "assist": assist},
         }), encoding="utf-8")
         shared = Path(tmp) / "leb-shared"
         if options.candidate_shared_leb:

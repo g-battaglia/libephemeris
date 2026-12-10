@@ -145,6 +145,27 @@ def test_staging_keeps_each_run_on_an_independent_inode(tmp_path):
     assert digest(first) == digest(second) == inventory["leb/base_core.leb2"]["sha256"]
 
 
+def test_assist_stage_pins_and_overrides_ambient_directory(tmp_path, monkeypatch):
+    import hashlib
+    import common
+    source = tmp_path / 'source'
+    (source / 'assist').mkdir(parents=True)
+    pins = {}
+    for name in ('planet', 'asteroid'):
+        payload = name.encode()
+        (source / 'assist' / name).write_bytes(payload)
+        pins[name] = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(common, 'ASSIST_PINS', pins)
+    monkeypatch.setenv('ASSIST_DIR', '/ambient/force-data')
+    data = tmp_path / 'data'
+    inv = common.prepare_assist(source, data)
+    assert common.environment(data)['ASSIST_DIR'] == str(data / 'assist')
+    assert set(inv) == set(pins)
+    (source / 'assist' / 'planet').write_bytes(b'wrong')
+    with pytest.raises(common.PrerequisiteError, match='SHA-256 mismatch'):
+        common.prepare_assist(source, tmp_path / 'invalid')
+
+
 def test_rotation_release_gate_is_narrow():
     from types import SimpleNamespace
     options = SimpleNamespace(profile='smoke', reference_wheel=None, candidate_shared_leb=False)

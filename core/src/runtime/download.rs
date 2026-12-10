@@ -351,6 +351,35 @@ impl LocalLebGroup {
         format!("{}_core.leb2", self.prefix)
     }
 
+    /// Verify an already retained group without reopening its source paths.
+    /// Hashes are cached on the immutable image owners, not trusted by name.
+    pub(crate) fn validate_attached(
+        &self,
+        primary: &std::path::Path,
+        images: &[crate::leb::LebFile],
+    ) -> Result<()> {
+        let members = self.members()?;
+        if images.len() != members.len() {
+            return Err(Error::LebCorrupt {
+                what: "incomplete attached local LEB group".into(),
+                offset: 0,
+            });
+        }
+        for ((name, pin), image) in members.iter().zip(images) {
+            let expected_path = primary.with_file_name(name);
+            if std::path::Path::new(image.path()) != expected_path
+                || !local_leb_size_may_match(name, image.len() as u64)
+                || image.sha256()? != *pin
+            {
+                return Err(Error::LebCorrupt {
+                    what: format!("attached local LEB group identity mismatch: {name}"),
+                    offset: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Order matters: the single-node image must own TRUE_NODE before the
     /// retained core's older channel. Every other body keeps its original owner.
     pub(crate) fn members(&self) -> Result<Vec<(String, &'static str)>> {

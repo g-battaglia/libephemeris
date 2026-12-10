@@ -32,6 +32,10 @@ KERNEL_PINS = {
     "de440.bsp": "a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5",
     SATELLITE_KERNEL: "419eb90ad2ce723f8f61e2416c2ce9f01307de51d492ba268926a30cdf359bc0",
 }
+ASSIST_PINS = {
+    "linux_p1550p2650.440": "29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062",
+    "sb441-n16.bsp": "919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90",
+}
 RUST_SOURCE = re.compile(rb"[/\\]rustc[/\\]([0-9a-f]{40})[/\\]")
 
 
@@ -101,13 +105,15 @@ def identity(wheel=None, commit=None, build_options=None):
 
 def environment(data):
     env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("LIBEPHEMERIS_", "PYTHON"))}
+           if not key.startswith(("LIBEPHEMERIS_", "PYTHON")) and key != "ASSIST_DIR"}
     env.update(
         LIBEPHEMERIS_DATA_DIR=str(data),
         LIBEPHEMERIS_CONFIG=str(data / "absent.toml"),
         LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"),
         PYTHONUTF8="1",
     )
+    if (data / "assist").is_dir():
+        env["ASSIST_DIR"] = str(data / "assist")
     return env
 
 
@@ -231,6 +237,30 @@ def prepare(source, destination, modes, tiers, *, companions=False, satellites=F
             coverage = {"segments_tdb": spk_index(target)}
         inventory[name] = {"path": str(path.resolve()), "sha256": sha, "bytes": target.stat().st_size,
                            "coverage": coverage}
+    return inventory
+
+
+def prepare_assist(source, data, expected=None):
+    """Stage and authenticate exactly the force inputs used by the full corpus.
+
+    An input inventory is recorded independently from the SPK/LEB inventory;
+    subsequent replays must select these retained files explicitly.
+    """
+    destination = data / "assist"
+    destination.mkdir(parents=True)
+    inventory = {}
+    for name, pin in ASSIST_PINS.items():
+        path = source / "assist" / name
+        if not path.is_file():
+            raise PrerequisiteError(f"missing ASSIST input: {path}")
+        target = destination / name
+        shutil.copyfile(path, target)
+        sha = digest(target)
+        if sha != pin:
+            raise PrerequisiteError(f"ASSIST SHA-256 mismatch: {name}")
+        inventory[name] = {"sha256": sha, "bytes": target.stat().st_size}
+    if expected is not None and inventory != expected:
+        raise PrerequisiteError("ASSIST input inventory differs from capture")
     return inventory
 
 

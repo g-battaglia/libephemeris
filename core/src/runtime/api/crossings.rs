@@ -447,17 +447,18 @@ impl Session {
         // Use the canonical body for both speed seeds and stored coverage,
         // but retain the requested spelling for public calculation/tracing.
         let canonical = crate::positions::remap_ast_offset(body);
-        let mut bounds = None;
-        // Auto may continue on another provider; Horizons and native JPL
-        // must never be constrained by an unrelated LEB selection.
-        if self.ctx.mode() == ProviderMode::SealedLeb && matches!(canonical, 15..=20) {
-            for image in self.ctx.leb_files() {
-                if let Some(domain) = image.body_coverage(canonical)? {
-                    bounds = Some(domain);
-                    break;
-                }
-            }
-        }
+        // Use the bound provider's union of eligible coverage, not the first
+        // image's interval. Individual samples still use date-selected serving.
+        // Auto may continue on another provider; remote/native modes ignore LEB.
+        let bounds = if self.ctx.mode() == ProviderMode::SealedLeb
+            && matches!(canonical, 15..=20)
+            && !self.ctx.leb_files().is_empty()
+        {
+            use crate::positions::StateProvider;
+            self.ctx.leb_provider(false)?.body_coverage(canonical)
+        } else {
+            None
+        };
         let delta_cfg = self
             .ctx
             .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
@@ -468,7 +469,14 @@ impl Session {
                 } else {
                     jd
                 };
-                if !(lower..=upper).contains(&tt) {
+                use crate::positions::StateProvider;
+                if !(lower..=upper).contains(&tt)
+                    || self
+                        .ctx
+                        .leb_provider(false)?
+                        .smooth_interval_tt(canonical, tt)?
+                        .is_none()
+                {
                     return Err(Error::LebOutOfRange {
                         body_id: body,
                         jd: tt,

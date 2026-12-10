@@ -92,7 +92,7 @@ pub fn stored_body_coverage(
                 .and_then(crate::download::local_leb_group)
                 .is_some_and(|group| group.node.is_some())
             && files.len() > 1
-            && jd.is_none_or(|epoch| epoch < start || epoch > end)
+            && jd.is_none_or(|epoch| !(start <= epoch && epoch <= end))
         {
             return Ok(
                 crate::leb::BodyCoverage::new(body, (start, end), None, false).map(Into::into),

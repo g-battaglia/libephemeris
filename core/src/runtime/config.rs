@@ -188,13 +188,20 @@ impl Runtime {
             // A Context may share only the entire already authenticated
             // group, in declared attach order. A cached subset would bypass
             // reader acquisition and lose the node overlay.
-            context.release_leb_images();
             let correct_primary = context
                 .leb_file()
                 .and_then(|p| p.file_name())
                 .and_then(|name| name.to_str())
                 == Some(group.primary().as_str());
             if correct_primary
+                && context.tier().as_name() == group.tier
+                && !context.leb_files().is_empty()
+            {
+                // A child may already hold the authenticated group even if
+                // its source directory has been moved. Validate the retained
+                // image owners and preserve them in the next copy.
+                group.validate_attached(context.leb_file().unwrap(), context.leb_files())?;
+            } else if correct_primary
                 && context.tier().as_name() == group.tier
                 && state.reader_policy == Some(context.leb_read_policy())
                 && selected.len() == group.members()?.len()
@@ -213,6 +220,8 @@ impl Runtime {
                     })
                     .collect();
                 if let Some(images) = images {
+                    group.validate_attached(context.leb_file().unwrap(), &images)?;
+                    context.release_leb_images();
                     for image in images {
                         context.attach_leb_file(image);
                     }
@@ -2373,6 +2382,77 @@ mod tests {
             missing.to_string_lossy()
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn heliocentric_crossing_uses_eligible_tier_not_first_image() {
+        let Some(root) = std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR") else {
+            return;
+        };
+        let leb = PathBuf::from(root).join("leb");
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Medium);
+        for name in [
+            "base_asteroids.leb2",
+            "base_core.leb2",
+            "medium_asteroids.leb2",
+            "medium_core.leb2",
+        ] {
+            context.attach_leb_file(crate::leb::LebFile::open(&leb.join(name)).unwrap());
+        }
+        let runtime = Runtime::from_context(context);
+        let session = runtime.session().unwrap();
+        let tt = 2350000.5;
+        let flags = crate::constants::FLG_HELCTR | crate::constants::FLG_SPEED;
+        let target = session.calc(tt, 17, flags).unwrap().values[0];
+        assert_eq!(
+            session.helio_cross(17, target, tt, flags, 1).unwrap().time,
+            tt
+        );
+    }
+
+    #[test]
+    fn manually_attached_incomplete_local_group_is_rejected() {
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some("base_v4_node_c1_v1_core.leb2".into()));
+        context.attach_leb_file(
+            crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
+        );
+        let runtime = Runtime::from_context(context);
+        assert!(matches!(runtime.session(), Err(Error::LebCorrupt { .. })));
+    }
+
+    #[test]
+    fn local_group_grandchild_keeps_retained_authenticated_images() {
+        let Some(root) = std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS") else {
+            return;
+        };
+        let source = PathBuf::from(root).join("base_v4_node_c1_v1");
+        let directory = discovery_directory("local-group-grandchild");
+        let group = crate::download::local_leb_group("base_v4_node_c1_v1_core.leb2").unwrap();
+        for (name, _) in group.members().unwrap() {
+            std::fs::copy(source.join(&name), directory.join(&name)).unwrap();
+        }
+        let context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some(directory.join(group.primary())));
+        let runtime = Runtime::from_context(context);
+        let initial = runtime.session().unwrap().calc(2451545.0, 11, 256).unwrap();
+        let child = Runtime::independent_context(&runtime, None, "de440.bsp").unwrap();
+        let moved = directory.with_extension("moved");
+        std::fs::rename(&directory, &moved).unwrap();
+        let grandchild = Runtime::independent_context(&child, None, "de440.bsp").unwrap();
+        let result = grandchild
+            .session()
+            .unwrap()
+            .calc(2451545.0, 11, 256)
+            .unwrap();
+        assert_eq!(initial.values, result.values);
+        std::fs::remove_dir_all(moved).unwrap();
     }
 
     #[test]

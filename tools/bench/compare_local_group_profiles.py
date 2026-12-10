@@ -51,24 +51,22 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
             params = decode(x[4])
             body = params[1] if api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut') else None
             if belt and body == 17:
-                ceres[(api, params[0], params[2])] = (x[5], y[5])
+                ceres[(api, params[0], params[2])] = (x[5], y[5], x[6].get('17'), y[6].get('17'))
+            alias = belt and body == 10001
+            if alias and ceres.get((api, params[0], params[2])) != (x[5], y[5], x[6].get('10001'), y[6].get('10001')):
+                failures.append({'index': x[2], 'api': api, 'reason': 'alias differs from named Ceres'})
             if x == y:
                 continue
             changed.append((x, y))
-            if belt and body == 10001:
-                if ceres.get((api, params[0], params[2])) != (x[5], y[5]):
-                    failures.append({'index': x[2], 'api': api, 'reason': 'alias differs from named Ceres'})
-                    continue
-                assert y[6].get('10001') == 'LEB'
-                kinds[f'{api}:10001'] += 1
-                body = 17
-                # The trace is keyed by the requested alias, not the owner.
-                if x[5]['warnings'] != y[5]['warnings']:
-                    failures.append({'index': x[2], 'api': api, 'reason': 'alias warning change'})
-                continue
             kinds[f'{api}:{body}'] += 1
-            if body not in affected or x[5]['warnings'] != y[5]['warnings']:
+            if (body not in affected and not alias) or x[5]['warnings'] != y[5]['warnings']:
                 failures.append({'index': x[2], 'api': api, 'reason': 'unexpected body/api/warning change'})
+                continue
+            if ('value' in x[5]) != ('value' in y[5]) or ('error' in x[5]) != ('error' in y[5]):
+                failures.append({'index': x[2], 'api': api, 'reason': 'unclassified outcome change'})
+                continue
+            if 'error' in x[5] and x[5] != y[5]:
+                failures.append({'index': x[2], 'api': api, 'reason': 'unclassified error change'})
                 continue
             if 'value' in x[5] and 'value' in y[5]:
                 before, old_flags = decode(x[5]['value'])

@@ -71,6 +71,10 @@ def probe(directory, tier, kind):
             assert rec.data_file is None and rec.group is None
             with pytest.raises(eph.Error):
                 eph.calc(outside, eph.TRUE_NODE, flags)
+        nan_coverage = eph.get_body_coverage(eph.TRUE_NODE, math.nan)
+        assert (nan_coverage.jd_start, nan_coverage.jd_end) == node_domain
+        assert not nan_coverage.contains(math.nan)
+        assert nan_coverage.data_file is None and nan_coverage.group is None
         for body in (eph.CERES, eph.PALLAS, eph.JUNO, eph.VESTA):
             coverage = eph.get_body_coverage(body, 1721424.5)
             assert coverage.contains(1721424.5) and coverage.reviewed

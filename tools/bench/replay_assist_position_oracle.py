@@ -16,7 +16,7 @@ p.add_argument("--data", type=Path, required=True)
 p.add_argument("--capture", type=Path, required=True)
 a = p.parse_args()
 sys.path.insert(0, str(a.bench))
-from common import configure, prepare, SITE, KERNELS, dump
+from common import configure, prepare, prepare_assist, SITE, KERNELS, dump
 from check_rotation_capture import decode
 from node_tier_reference_trial import clock
 from check_fast_arc_projection import norm, deflector_state, PPN, AU, C
@@ -29,9 +29,11 @@ with tempfile.TemporaryDirectory(prefix="assist-pos-oracle-") as tmp:
     actual = prepare(a.data, data, {m for m, _ in spec["matrix"]}, {t for _, t in spec["matrix"]}, companions=True)
     normal = lambda x: {k: {n: v for n, v in value.items() if n != "path"} for k, value in x.items()}
     assert dump(normal(actual)) == dump(normal(spec["data"]))
+    assist = prepare_assist(a.data, data, spec.get('assist'))
     for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_"):
+        if k.startswith("LIBEPHEMERIS_") or k == 'ASSIST_DIR':
             del os.environ[k]
+    os.environ['ASSIST_DIR'] = str(data / 'assist')
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e
 
@@ -198,6 +200,6 @@ with tempfile.TemporaryDirectory(prefix="assist-pos-oracle-") as tmp:
                 radius_error_au=float(abs(candidate[2] - expected[2])) if metric == "angle_arcsec" else None,
             )
         )
-    print(json.dumps(dict(count=len(out), rows=out), allow_nan=False))
+    print(json.dumps(dict(count=len(out), assist=assist, rows=out), allow_nan=False))
     if kernel:
         kernel.close()

@@ -178,6 +178,37 @@ published baseline have exactly the previous encoded results on all 2,520,000
 requests across the four profiles (zero new row changes). The strict receipts
 remain distinct from the prior scientific attribution.
 
+## CodeRabbit follow-up to `7dc209bb`
+
+Crossing bounds now come from the actual bound provider's eligible union;
+individual samples also refuse uncovered gaps. The regression includes a
+medium Ceres epoch outside the attached base interval. Explicit group reuse
+validates the ordered full set, paths, sizes and cached immutable-image
+hashes; manually attached partial groups fail. A grandchild Runtime retains
+its authenticated images after the source directory is moved. NaN coverage
+queries keep the node overlay's bounds without claiming a serving owner.
+The local comparator checks unchanged aliases as well as changed rows and
+rejects unclassified result/error transitions. Staged group publication uses
+the platform's exclusive directory rename (fails closed if unavailable).
+
+Full/auto-edge captures now stage the two pinned ASSIST force inputs and
+record their SHA-256 and byte lengths separately from the LEB/SPK inventory.
+The route, position and rate replays select this private directory explicitly;
+full receipt qualification requires the same force identities. Independent
+Pallas projection clears inherited engine configuration. The refreshed full
+receipt qualifies all 1,350 changed rows (184 rotation, 102 native node,
+1,064 ASSIST, including 112 new rate changes) with the existing numerical
+thresholds. Maximum ASSIST rate residual is 7.388e-5 arcsec/day and maximum
+angular position residual is 1.500e-8 arcsec. The captured and replayed wheel
+is the same archive (`e9beeef22b67135416a2483ab46c41f97f2971315bb17314e1f4239273128063`).
+
+Local final validation: 3,427 Rust tests (29 default ignored), Clippy,
+MSRV, and 1,491 Python tests per version on 3.12/3.14 pass. The focused
+scientific-tool run passes 43 tests with one skip, the local-group tool tests
+pass three, and ten tests from the extracted sdist pass. The stricter
+comparator also accepts the retained five canonical local-group capture pairs,
+including exact Ceres alias equality. No thresholds were relaxed.
+
 The existing release workflow and downloadable data-v4 identities are unchanged.
 The local source distribution includes the new manifest, scripts and docs,
 not the generated large coefficient images. Results are local: no packaging

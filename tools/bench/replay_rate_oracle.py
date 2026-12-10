@@ -11,7 +11,7 @@ p.add_argument("--capture", type=Path, required=True)
 p.add_argument("--kind", choices=("node", "assist"), required=True)
 a = p.parse_args()
 sys.path.insert(0, str(a.bench))
-from common import configure, prepare, SITE, KERNELS, dump
+from common import configure, prepare, prepare_assist, SITE, KERNELS, dump
 from check_rotation_capture import decode
 
 with gzip.open(a.capture / "baseline.jsonl.gz", "rt") as f:
@@ -23,9 +23,11 @@ with tempfile.TemporaryDirectory(prefix="rate-oracle-") as tmp:
     actual = prepare(a.data, data, {m for m, _ in spec["matrix"]}, {t for _, t in spec["matrix"]}, companions=True)
     norm = lambda x: {k: {n: v for n, v in value.items() if n != "path"} for k, value in x.items()}
     assert dump(norm(actual)) == dump(norm(spec["data"]))
+    assist = prepare_assist(a.data, data, spec.get('assist'))
     for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_"):
+        if k.startswith("LIBEPHEMERIS_") or k == 'ASSIST_DIR':
             del os.environ[k]
+    os.environ['ASSIST_DIR'] = str(data / 'assist')
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e
 
@@ -96,4 +98,4 @@ with tempfile.TemporaryDirectory(prefix="rate-oracle-") as tmp:
             rate = np.einsum("i,ij->j", w, points) / h
             references.append(dict(h=h, rate=rate.tolist(), residual=(np.array(candidate[3:]) - rate).tolist()))
         out.append(dict(request=left[:5], flags=returned, source=source, center_error=(central - np.array(candidate[:3])).tolist(), candidate=candidate, control=control, references=references))
-    print(json.dumps(dict(kind=a.kind, count=len(out), rows=out), allow_nan=False))
+    print(json.dumps(dict(kind=a.kind, count=len(out), assist=assist, rows=out), allow_nan=False))

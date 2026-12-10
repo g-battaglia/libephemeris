@@ -5,7 +5,11 @@ No network acquisition, installed-data modification, or overwrite is allowed.
 The existing downloadable data-v4 manifest remains independent of these pins.
 """
 import argparse
+import ctypes
+import errno
 import hashlib
+import os
+import sys
 import json
 from pathlib import Path
 import shutil
@@ -50,6 +54,38 @@ def node_image(directory, tier, output):
                lossless=True, validator=validate)
 
 
+def publish_directory(source: Path, target: Path):
+    """Atomically publish a complete group without replacing any destination.
+
+    POSIX rename alone can replace an existing empty directory. Use the
+    platform's exclusive rename operation, or fail closed if unavailable.
+    """
+    if sys.platform == 'win32':
+        os.rename(source, target)  # Windows rename refuses an existing target.
+        return
+    libc = ctypes.CDLL(None, use_errno=True)
+    src, dst = os.fsencode(source), os.fsencode(target)
+    if sys.platform == 'darwin':
+        rename = getattr(libc, 'renamex_np', None)
+        if rename is not None:
+            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            result = rename(src, dst, 0x00000004)  # RENAME_EXCL
+        else:
+            raise OSError(errno.ENOSYS, 'exclusive directory rename unavailable')
+    elif sys.platform.startswith('linux'):
+        rename = getattr(libc, 'renameat2', None)
+        if rename is not None:
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            result = rename(-100, src, -100, dst, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        else:
+            raise OSError(errno.ENOSYS, 'exclusive directory rename unavailable')
+    else:
+        raise OSError(errno.ENOSYS, 'exclusive directory rename unavailable')
+    if result != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(target))
+
+
 def stage(group, data, output, node=None, belt=None):
     local = json.loads(LOCAL.read_text())
     spec = local['groups'][group]
@@ -81,7 +117,7 @@ def stage(group, data, output, node=None, belt=None):
             shutil.copyfile(source, target)
             if target.stat().st_size != size or digest(target) != pin:
                 raise ValueError(f'local group member identity mismatch: {name}')
-        directory.rename(output)
+        publish_directory(directory, output)
     return output/f'{group}_core.leb2'
 
 

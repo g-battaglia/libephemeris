@@ -181,22 +181,28 @@ data selections; do not regenerate the requests from the new inventory.
 For each tier and reader, select the complete authenticated primary:
 
 ```sh
+set -e
+READER=indexed  # or owned
+OUT="$R/$TIER/$READER/$GROUP"
+mkdir -p "$OUT"
 python tools/bench/capture_local_group_profile.py --requests "$CAPTURE" \
   --primary "$OLD_PRIMARY" --tier "$TIER" --wheel "$CANDIDATE_WHEEL" \
-  --reader indexed --output old.jsonl.gz
+  --reader "$READER" --output "$OUT/old.jsonl.gz"
 python tools/bench/capture_local_group_profile.py --requests "$CAPTURE" \
   --primary "$NEW_PRIMARY" --tier "$TIER" --wheel "$CANDIDATE_WHEEL" \
-  --reader indexed --output new.jsonl.gz
-python tools/bench/compare_local_group_profiles.py old.jsonl.gz new.jsonl.gz \
-  --node --output node-qualification.json
-python tools/bench/check_local_node_changed_epochs.py --receipt node-qualification.json \
+  --reader "$READER" --output "$OUT/new.jsonl.gz"
+python tools/bench/compare_local_group_profiles.py "$OUT/old.jsonl.gz" "$OUT/new.jsonl.gz" \
+  --node --output "$OUT/qualification.json"
+# Run these two checks only for groups containing --node.
+python tools/bench/check_local_node_changed_epochs.py --receipt "$OUT/qualification.json" \
   --primary "$NEW_PRIMARY" --data "$D" --tier "$TIER" --wheel "$CANDIDATE_WHEEL"
-python tools/bench/check_local_group_rates.py --receipt node-qualification.json \
+python tools/bench/check_local_group_rates.py --receipt "$OUT/qualification.json" \
   --primary "$NEW_PRIMARY" --tier "$TIER"
 ```
 
-For the belt-only group use `--belt` instead of `--node`; for the combined
-group use both switches. The comparator records every changed result and
+For the belt-only group use `--belt` instead of `--node` and omit the two
+node checks; for the combined group use both switches. Use a fresh output
+directory for each group/tier/reader/run, because captures refuse overwrite. The comparator records every changed result and
 checks that unrelated requests, flags, warnings, and serving traces are
 preserved. The numbered Ceres alias must match its named-body request in
 both captures. The node reference and rate-consistency tools have distinct

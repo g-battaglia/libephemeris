@@ -73,8 +73,10 @@ def main():
     assert route_packets["baseline"]["build"]["wheel"]["sha256"] == PUBLISHED
     routes = {role: indexed(packet["rows"]) for role, packet in route_packets.items()}
     node = indexed(load(root / "node-frame-delta.json")["rows"])
-    assist_position = indexed(load(root / "assist-position-full.json")["rows"])
-    assist_rate = indexed(load(root / "rates-assist-full.json")["rows"])
+    position_packet = load(root / "assist-position-full.json")
+    rate_packet = load(root / "rates-assist-full.json")
+    assist_position = indexed(position_packet["rows"])
+    assist_rate = indexed(rate_packet["rows"])
     assert len(node) == 102 and len(assist_position) == 1064 and len(assist_rate) == 112
     expected = set(node) | set(assist_position)
     assert len(expected) == 1166
@@ -86,6 +88,9 @@ def main():
     with gzip.open(capture / "baseline.jsonl.gz", "rt") as a, gzip.open(capture / "candidate.jsonl.gz", "rt") as b:
         ah, bh = json.loads(next(a)), json.loads(next(b))
         assert ah["spec"] == bh["spec"]
+        assist = ah["spec"].get("assist")
+        assert assist, "full capture must authenticate ASSIST force data"
+        assert all(packet.get("assist") == assist for packet in (*route_packets.values(), position_packet, rate_packet))
         assert ah["build"]["wheel"]["sha256"] == PUBLISHED
         for lines in zip(a, b, strict=True):
             if lines[0] == lines[1]:
