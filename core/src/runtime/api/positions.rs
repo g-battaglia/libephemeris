@@ -1016,6 +1016,50 @@ fn stored_true_point(
 ) -> Result<[f64; 6], Error> {
     use crate::positions::StateProvider;
     let provider = stack.serving.provider();
+    if body == TRUE_NODE && provider.serving_coord_type(body) == Some(crate::leb::COORD_NODE_MEAN) {
+        // This channel represents one C1 mean-ecliptic curve. Its exact
+        // polynomial derivative is the rate of the position actually served;
+        // the older true-angle proxy and 0.05-day stencil remain unchanged.
+        let (p, v) = provider.eval_raw(body, tt).map_err(|e| {
+            positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, tt, e)
+        })?;
+        if p.len() != 3
+            || v.len() != 3
+            || p[2] <= 0.0
+            || !p.iter().chain(v.iter()).all(|x| x.is_finite())
+        {
+            return Err(Error::LebCorrupt {
+                what: "invalid mean osculating-node state".into(),
+                offset: 0,
+            });
+        }
+        let mut value = [p[0], p[1], p[2], 0.0, 0.0, 0.0];
+        if flags & FLG_SPEED != 0 {
+            value[3..].copy_from_slice(&v);
+        }
+        let uses_nutation = !crate::lunar::no_nutation_frame(flags);
+        let nutation = if uses_nutation {
+            (stack.nutation_at)(tt)?
+        } else {
+            (0.0, 0.0)
+        };
+        let nutation_rate = if uses_nutation && flags & FLG_SPEED != 0 {
+            provider
+                .nutation_rate_tt(tt)?
+                .ok_or_else(|| Error::LebCorrupt {
+                    what: "mean osculating-node channel requires its selected nutation derivative"
+                        .into(),
+                    offset: 0,
+                })?
+        } else {
+            (0.0, 0.0)
+        };
+        if uses_nutation {
+            value[0] = (value[0] + nutation.0.to_degrees()).rem_euclid(360.0);
+            value[3] += nutation_rate.0.to_degrees();
+        }
+        return c1_node_frame(value, tt, flags, nutation.1, nutation_rate.1);
+    }
     if provider.serving_coord_type(body) != Some(1) {
         // Custom stored ICRS point channels follow their actual channel type;
         // their component zero must never be interpreted as a longitude.
@@ -1194,6 +1238,63 @@ fn fallback_true_point(
     let value =
         crate::lunar::true_lunar_state_with_providers(body, tt, flags, &state_at, &dpsi, &rate)?;
     lunar_point_frame(value, tt, flags, false, &nutation)
+}
+
+/// Map the tangent of the single C1 curve, keeping the actual output frame
+/// derivative separate from the body polynomial. No side-epoch data read is
+/// needed, including at the curve and nutation-record endpoints.
+fn c1_node_frame(
+    mut value: [f64; 6],
+    tt: f64,
+    flags: i32,
+    deps: f64,
+    deps_rate: f64,
+) -> Result<[f64; 6], Error> {
+    if flags & (FLG_J2000 | FLG_EQUATORIAL) == 0 {
+        return Ok(value);
+    }
+    let mapped = |offset: f64| {
+        let epoch = tt + offset;
+        let lon = value[0] + value[3] * offset;
+        let lat = value[1] + value[4] * offset;
+        let (lon, lat) = if flags & FLG_J2000 != 0 {
+            crate::hypothetical::precess_ecliptic(lon, lat, epoch, 2451545.0)?
+        } else {
+            (lon, lat)
+        };
+        if flags & FLG_EQUATORIAL != 0 {
+            let eps = if flags & FLG_J2000 != 0 {
+                84381.406 / 3600.0
+            } else {
+                positions::vondrak_mean_obliquity_deg(epoch)?
+                    + if flags & (FLG_NONUT | FLG_SIDEREAL) == 0 {
+                        (deps + deps_rate * offset).to_degrees()
+                    } else {
+                        0.0
+                    }
+            };
+            positions::cotrans(lon, lat, -eps)
+        } else {
+            Ok((lon, lat))
+        }
+    };
+    let (lon, lat) = mapped(0.0)?;
+    if flags & FLG_SPEED != 0 {
+        // The central tangent is already the exact polynomial derivative.
+        // A fourth-order map of it resolves the epoch-dependent rotation
+        // without differencing neighbouring body or nutation records.
+        let h = 1.0 / 256.0;
+        let a = mapped(-2.0 * h)?;
+        let b = mapped(-h)?;
+        let c = mapped(h)?;
+        let d = mapped(2.0 * h)?;
+        let delta = |x: f64, y: f64| (x - y + 180.0).rem_euclid(360.0) - 180.0;
+        value[3] = (8.0 * delta(c.0, b.0) - delta(d.0, a.0)) / (12.0 * h);
+        value[4] = (8.0 * (c.1 - b.1) - (d.1 - a.1)) / (12.0 * h);
+    }
+    value[0] = lon;
+    value[1] = lat;
+    Ok(value)
 }
 
 /// Map ecliptic degrees/AU and daily rates into the requested epoch/equator.

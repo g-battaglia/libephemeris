@@ -64,6 +64,7 @@ include = [
     { path = "tools/**/*.toml", format = "sdist" },
     { path = "tools/**/*.md", format = "sdist" },
     { path = "tools/leb_generation/COPYING", format = "sdist" },
+    { path = "core/data/leb2/local-groups-v1.json", format = "sdist" },
     { path = "tools/generators/data/*", format = "sdist" },
     { path = "docs/**/*.md", format = "sdist" },
     { path = "beginners-manual/**/*.md", format = "sdist" },

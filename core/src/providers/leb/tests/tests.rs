@@ -460,6 +460,30 @@ fn malformed_body_entries_are_corrupt() {
 }
 
 #[test]
+fn mean_node_channel_requires_node_and_three_components() {
+    for (body, components, valid) in [(11, 3, true), (10, 3, false), (11, 2, false)] {
+        let bytes = pack_body_leb2(
+            body,
+            COORD_NODE_MEAN,
+            2,
+            0.0,
+            2.0,
+            1.0,
+            1,
+            components,
+            500,
+            10,
+            96,
+        );
+        let result = BodyEntry::decode(&bytes, 0, 10_000, LebFormat::Leb2V2);
+        assert_eq!(result.is_ok(), valid);
+        if !valid {
+            assert!(matches!(result, Err(Error::LebCorrupt { .. })));
+        }
+    }
+}
+
+#[test]
 fn leb2_body_entry_carries_blob_sizes() {
     let entry_bytes = pack_body_leb2(
         5,

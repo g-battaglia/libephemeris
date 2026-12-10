@@ -43,9 +43,16 @@ LEB2 entries add compressed and uncompressed sizes (68 bytes,
 | 2 retired | Historical channel; never reuse this ID; direct longitude reads still normalize |
 | 3 reserved | Unused |
 | 4 `ICRS_BARY_SYSTEM` | System-barycentre xyz in AU; planet-centre correction belongs to the position pipeline |
+| 5 `NODE_MEAN` | Mean-ecliptic osculating ascending-node longitude/latitude in degrees and conic radius in AU; body 11 only |
 
 Body evaluation epochs are TT. Raw polynomial derivatives use TT days.
 These stored quantities are not automatically apparent positions or velocities.
+Type 5 stores a single differentiable curve; its raw rates are derivatives
+of the stored components. The public true node adds the selected nutation
+model when requested, and applies the output-frame derivative. It is used
+by the separately identified [local LEB groups](local-leb-groups.md), not
+by the existing data-v4 group. Older readers do not understand its public
+coordinate semantics.
 Use stored intervals verbatim; generators can fit non-integer day intervals
 to an integer number of segments.
 

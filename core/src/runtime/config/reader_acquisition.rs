@@ -98,12 +98,8 @@ impl RuntimeState {
 /// A manifest match classifies provenance; a mismatch does not invalidate a
 /// user-generated container. Structural validation remains with the reader.
 fn image_manifest_match(path: &std::path::Path, image: &LebFile) -> Result<bool> {
-    match path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(crate::download::asset_by_name)
-    {
-        Some(asset) => asset.matches_image(image),
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) => crate::download::reviewed_leb_image(name, image),
         None => Ok(false),
     }
 }
@@ -213,6 +209,49 @@ impl Runtime {
             state.reader_paths = Some((state.reader_generation, paths.clone()));
             paths
         };
+        // Local research group is selected only via an explicit primary.
+        // These pins are independent of the immutable data-v4 download list.
+        // Acquire the complete group before attaching any image; never turn
+        // a partial group into a different automatic provider choice.
+        if let Some((primary, group)) = context.leb_file().and_then(|p| {
+            let name = p.file_name()?.to_str()?;
+            Some((p, crate::download::local_leb_group(name)?))
+        }) {
+            if primary.file_name().and_then(|n| n.to_str()) != Some(group.primary().as_str())
+                || context.tier().as_name() != group.tier
+            {
+                return Err(Error::ConfigurationMissing {
+                    missing_config: "local_leb_group_primary",
+                    suggestion: "select the matching tier and the local group's core image",
+                });
+            }
+            let members = group.members()?;
+            let mut acquired = Vec::with_capacity(members.len());
+            for (name, expected) in members {
+                let path = primary.with_file_name(&name);
+                let image = if let Some((_, image)) = state.reader.iter().find(|(p, _)| p == &path)
+                {
+                    image.clone()
+                } else {
+                    context.open_leb_file(&path)?
+                };
+                if image.sha256()? != expected {
+                    return Err(Error::LebCorrupt {
+                        what: format!("local LEB group identity mismatch: {name}"),
+                        offset: 0,
+                    });
+                }
+                acquired.push((path, image));
+            }
+            for (path, image) in acquired {
+                state.reader_manifest_matches.insert(path.clone(), true);
+                if !state.reader.iter().any(|(p, _)| p == &path) {
+                    state.reader.push((path, image.clone()));
+                }
+                context.attach_leb_file(image);
+            }
+            return Ok(());
+        }
         #[cfg(feature = "bundled-data")]
         if paths.is_empty() {
             context.attach_leb_file(crate::leb::bundled_base_core()?);

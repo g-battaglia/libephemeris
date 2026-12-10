@@ -444,11 +444,63 @@ impl Session {
             SearchDirection::Forward
         };
         let (target, flags) = cross_target(target, flags);
+        // An explicitly admitted extended main-belt image supplies geometric
+        // coverage, not permission to extrapolate an event across its edge.
+        // Keep legacy search semantics for all other inventories.
+        let bounded_belt = self.ctx.mode() != ProviderMode::NativeJpl
+            && matches!(body, 17..=20)
+            && self
+                .ctx
+                .leb_file()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some_and(|group| group.belt.is_some());
+        let mut bounds = None;
+        if bounded_belt {
+            for image in self.ctx.leb_files() {
+                if let Some(domain) = image.body_coverage(body)? {
+                    bounds = Some(domain);
+                    break;
+                }
+            }
+            if bounds.is_none() {
+                return Err(Error::UnknownBody { body_id: body });
+            }
+        }
+        let delta_cfg = self
+            .ctx
+            .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
         let mut sample = |jd, sample_flags| {
+            if let Some((lower, upper)) = bounds {
+                let tt = if is_ut {
+                    jd + crate::time::deltat_with_config(jd, &delta_cfg)?
+                } else {
+                    jd
+                };
+                if !(lower..=upper).contains(&tt) {
+                    return Err(Error::LebOutOfRange {
+                        body_id: body,
+                        jd: tt,
+                        start: lower,
+                        end: upper,
+                    });
+                }
+            }
             self.crossing_position(jd, body, sample_flags, is_ut)
                 .map(|position| position.values)
         };
         let time = native::helio(&mut sample, body, target, start, flags, direction)?;
+        if bounded_belt {
+            let actual = sample(time, flags | FLG_HELCTR | FLG_SPEED)?[0];
+            let residual = (actual - target + 180.0).rem_euclid(360.0) - 180.0;
+            if !residual.is_finite() || residual.abs() > native::TOLERANCE {
+                return Err(Error::CrossingNotConverged {
+                    best: time,
+                    residual,
+                });
+            }
+        }
         Ok(LongitudeCrossing {
             time,
             diagnostic: self.diagnostics.join("; "),

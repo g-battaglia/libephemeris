@@ -9,7 +9,7 @@ use super::{Error, ErrorCategory, SearchDirection};
 use crate::constants::{FLG_HELCTR, FLG_SPEED, SUN};
 
 /// Angular stopping threshold in degrees; one milliarcsecond.
-const TOLERANCE: f64 = 0.001 / 3600.0;
+pub(super) const TOLERANCE: f64 = 0.001 / 3600.0;
 /// Time-width guard in days for Brent's bisection fallback.
 const BRENT_TIME_EPS: f64 = 1e-8;
 

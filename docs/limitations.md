@@ -17,14 +17,18 @@ epoch may still be too short. Inspect the selected assets with
   light-time model, without acquiring a main Sun trajectory. It does not model
   the Sun's displacement during light travel as the owned numerical trajectory
   does. This is distinct from the public numerical ASSIST serving path.
-- ASSIST angular speeds are differentiated numerically. Rapid close flybys
-  (including Apophis in April 2029) and smooth apparent bending near solar
-  conjunction can require finer derivative scales even on one mathematical
-  branch. Near latitude or declination reversals the returned rate can have
-  the wrong sign for a short interval. The apparent position and origin fixes
-  do not by themselves qualify these rates. Do not use them as certified
-  reversal times in these regimes; further rate qualification is tracked in
-  [#104](https://github.com/g-battaglia/libephemeris/issues/104).
+- Owned ASSIST apparent rates differentiate the finite-emission geometric
+  ray and its local apparent projection. The convergence tests are model-relative;
+  they do not bound the physical uncertainty of close encounters or establish
+  universal station-time accuracy. Independent scalar orbit reintegrations can
+  exhibit roundoff at the scale of very fine angular rate comparisons. At a
+  correction-policy boundary the derivative follows the central smooth branch,
+  not the jump between branches. See the qualification evidence for #104.
+- The unchanged data-v4 angular node uses its previous finite-difference rate.
+  The explicitly selected C1 node groups instead serve a coherent geometric
+  mean-node curve and its derivative, adding the selected nutation model where
+  requested. See [local LEB groups](local-leb-groups.md); do not infer the new
+  node accuracy from an installation using the old group.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
   fallback must be refused. An osculating Kepler orbit is not a long-term
   perturbed trajectory.

@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: AGPL-3.0
+"""Package and stage explicitly pinned, local-only LEB groups.
+
+No network acquisition, installed-data modification, or overwrite is allowed.
+The existing downloadable data-v4 manifest remains independent of these pins.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import tempfile
+
+import numpy as np
+
+from . import format as wire
+from .writer import BodyData, write_leb2
+
+ROOT = Path(__file__).resolve().parents[2]
+LOCAL = ROOT / 'core/data/leb2/local-groups-v1.json'
+V4 = ROOT / 'core/data/leb2/data-v4-manifest.json'
+
+
+def digest(path):
+    with Path(path).open('rb') as source:
+        return hashlib.file_digest(source, 'sha256').hexdigest()
+
+
+def node_image(directory, tier, output):
+    spec = json.loads(LOCAL.read_text())['nodes'][tier]
+    report = json.loads((directory / 'report.json').read_text())
+    coefficients = directory / 'mean-node.npy'
+    if (report['tier'] != tier or report['domain'] != spec['domain_tt']
+            or report['interval'] != spec['interval_days']
+            or digest(coefficients) != report['sha256']):
+        raise ValueError('curve report and coefficient identity disagree')
+    values = np.load(coefficients, mmap_mode='r', allow_pickle=False)
+    if values.shape != (report['segments'], 3, spec['degree']+1):
+        raise ValueError('unexpected coefficient layout')
+    entry = wire.BodyEntry(11, wire.COORD_NODE_MEAN, len(values), *spec['domain_tt'],
+                           spec['interval_days'], spec['degree'], 3, 0)
+    header = wire.FileHeader(wire.LEB2_MAGIC, wire.LEB2_VERSION, 2, 1,
+                             *spec['domain_tt'], 2451545., 1)
+
+    def validate(path):
+        if path.stat().st_size != spec['bytes'] or digest(path) != spec['sha256']:
+            raise ValueError('serialized node does not match the declared local identity')
+
+    write_leb2(output, [BodyData(entry, coefficients=values)], header,
+               lossless=True, validator=validate)
+
+
+def stage(group, data, output, node=None, belt=None):
+    local = json.loads(LOCAL.read_text())
+    spec = local['groups'][group]
+    tier = spec['tier']
+    if bool(node) != spec['node'] or bool(belt) != spec['belt']:
+        raise ValueError('supply exactly the additional images required by the group')
+    if output.exists():
+        raise FileExistsError(output)
+    v4 = json.loads(V4.read_text())['files']
+    members = []
+    for suffix in ('core', 'apogee', 'asteroids', 'exotics'):
+        old = f'{tier}_{suffix}.leb2'
+        source, pin = data/'leb'/old, v4[old]['sha256']
+        if suffix == 'asteroids' and belt:
+            source, pin = belt, local['belt']['sha256']
+        members.append((source, f'{group}_{suffix}.leb2', pin))
+    if node:
+        members.append((node, f'{group}_node.leb2', local['nodes'][tier]['sha256']))
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # Copy before checking, then admit the complete private directory in one
+    # rename. A partial or changed source never publishes an accepted group.
+    with tempfile.TemporaryDirectory(prefix='.local-leb-', dir=output.parent) as tmp:
+        directory = Path(tmp)/'group'
+        directory.mkdir()
+        for source, name, pin in members:
+            target = directory/name
+            shutil.copyfile(source, target)
+            if digest(target) != pin:
+                raise ValueError(f'local group member identity mismatch: {name}')
+        directory.rename(output)
+    return output/f'{group}_core.leb2'
+
+
+def main():
+    local = json.loads(LOCAL.read_text())
+    p = argparse.ArgumentParser(description=__doc__)
+    commands = p.add_subparsers(dest='command', required=True)
+    pack = commands.add_parser('node-image')
+    pack.add_argument('--directory', type=Path, required=True)
+    pack.add_argument('--tier', choices=local['nodes'], required=True)
+    pack.add_argument('--output', type=Path, required=True)
+    assemble = commands.add_parser('stage')
+    assemble.add_argument('--group', choices=local['groups'], required=True)
+    assemble.add_argument('--data', type=Path, required=True)
+    assemble.add_argument('--node', type=Path)
+    assemble.add_argument('--belt', type=Path)
+    assemble.add_argument('--output', type=Path, required=True)
+    args = p.parse_args()
+    if args.command == 'node-image':
+        node_image(args.directory, args.tier, args.output)
+    else:
+        print(stage(args.group, args.data, args.output, args.node, args.belt))
+
+
+if __name__ == '__main__':
+    main()

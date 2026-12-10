@@ -1,0 +1,137 @@
+"""Offline admission/regression checks for separately constructed local groups.
+
+Set LIBEPHEMERIS_TEST_LOCAL_GROUPS to a directory containing the staged
+base_v4_node_c1_v1 and extended_v4_node_c1_belt_v1 directories. The generated
+assets are optional test inputs, never downloaded by this suite.
+"""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+
+def probe(directory, tier, kind):
+    import libephemeris as eph
+
+    eph.set_network_policy('sealed')
+    eph.set_auto_spk_download(False)
+    eph.set_iers_delta_t_enabled(False)
+    eph.set_precision_tier(tier)
+    eph.set_calc_mode('leb')
+    prefix = directory.name
+    primary = directory/f'{prefix}_core.leb2'
+    if kind == 'member':
+        primary = directory/f'{prefix}_node.leb2'
+    eph.set_leb_file(str(primary))
+    if kind != 'valid':
+        try:
+            eph.calc(2451545., eph.TRUE_NODE, eph.FLG_SPEED)
+        except eph.Error:
+            return
+        raise AssertionError('incomplete or incompatible local group was served')
+
+    inventory = eph.get_leb_inventory()
+    assert inventory['ready'] and len(inventory['files']) == 5
+    assert all(row['reviewed'] for row in inventory['files'])
+    ctx = eph.EphemerisContext(ephe_path=str(directory))
+    ctx.set_leb_file(str(primary))
+    flags = eph.FLG_SPEED | eph.FLG_NONUT
+    for mode in ('leb', 'auto'):
+        eph.set_calc_mode(mode)
+        for tt in (2451545., 2462224.2879203795, 2467981.507718939):
+            coverage = eph.get_body_coverage(eph.TRUE_NODE, tt)
+            assert coverage.reviewed and coverage.contains(tt)
+            assert Path(coverage.data_file).resolve() == (directory/f'{prefix}_node.leb2').resolve()
+            token = eph.start_tracing()
+            try:
+                state, returned = eph.calc(tt, eph.TRUE_NODE, flags)
+                assert eph.get_trace_results().get(eph.TRUE_NODE) == 'LEB'
+                assert returned & flags == flags
+                assert all(map(math.isfinite, state))
+                assert ctx.calc(tt, eph.TRUE_NODE, flags) == (state, returned)
+                assert eph.calc(tt, eph.TRUE_NODE, flags & ~eph.FLG_SPEED)[0][:3] == state[:3]
+            finally:
+                token.reset()
+    if tier == 'extended':
+        eph.set_calc_mode('leb')
+        node_domain = (-3100015.4999999995, 8000016.499999995)
+        for endpoint, direction in zip(node_domain, (-math.inf, math.inf)):
+            rec = eph.get_body_coverage(eph.TRUE_NODE, endpoint)
+            assert rec.reviewed and (rec.jd_start, rec.jd_end) == node_domain
+            assert rec.contains(endpoint)
+            outside = math.nextafter(endpoint, direction)
+            rec = eph.get_body_coverage(eph.TRUE_NODE, outside)
+            assert (rec.jd_start, rec.jd_end) == node_domain and not rec.contains(outside)
+            assert rec.data_file is None and rec.group is None
+            with pytest.raises(eph.Error):
+                eph.calc(outside, eph.TRUE_NODE, flags)
+        for body in (eph.CERES, eph.PALLAS, eph.JUNO, eph.VESTA):
+            coverage = eph.get_body_coverage(body, 1721424.5)
+            assert coverage.contains(1721424.5) and coverage.reviewed
+            assert coverage.jd_end == 2817154.5
+        chiron = eph.get_body_coverage(eph.CHIRON, 2451545.)
+        assert (chiron.jd_start, chiron.jd_end) == (2305447.5, 2634166.5)
+        for strict in (False, True):
+            eph.set_strict_precision(strict)
+            tt = 2451545.
+            target = (eph.calc(tt, eph.CERES, eph.FLG_HELCTR)[0][0]+1.) % 360.
+            crossing = eph.helio_cross(eph.CERES, target, tt)
+            assert abs(math.remainder(eph.calc(crossing, eph.CERES, eph.FLG_HELCTR)[0][0]-target, 360.)) < .001/3600
+            tt = 2817153.5
+            target = (eph.calc(tt, eph.CERES, eph.FLG_HELCTR)[0][0]+1.) % 360.
+            with pytest.raises(eph.Error):
+                eph.helio_cross(eph.CERES, target, tt)
+
+
+def fixture_root(group):
+    root = os.environ.get('LIBEPHEMERIS_TEST_LOCAL_GROUPS')
+    if not root or not (Path(root)/group).is_dir():
+        pytest.skip(f'optional staged local group unavailable: {group}')
+    return Path(root)/group
+
+
+def run_probe(directory, tier, mode, kind):
+    env = {key: value for key, value in os.environ.items() if not key.startswith('LIBEPHEMERIS_')}
+    env.update(LIBEPHEMERIS_DATA_DIR=str(directory), LIBEPHEMERIS_CONFIG=str(directory/'absent.toml'),
+               LIBEPHEMERIS_ENV_FILE=str(directory/'absent.env'), LIBEPHEMERIS_LEB_READER=mode,
+               LIBEPHEMERIS_NETWORK_POLICY='sealed', LIBEPHEMERIS_AUTO_SPK_DOWNLOAD='false')
+    subprocess.run([sys.executable, '-I', str(Path(__file__).resolve()), str(directory), tier, kind],
+                   env=env, check=True)
+
+
+@pytest.mark.parametrize('mode', ['owned', 'indexed'])
+@pytest.mark.parametrize('tier,group', [('base','base_v4_node_c1_v1'), ('extended','extended_v4_node_c1_belt_v1')])
+def test_local_group_serving(mode, tier, group):
+    run_probe(fixture_root(group), tier, mode, 'valid')
+
+
+@pytest.mark.parametrize('mode', ['owned', 'indexed'])
+def test_local_group_missing_corrupt_or_wrong_primary(tmp_path, mode):
+    source = fixture_root('base_v4_node_c1_v1')
+    private = tmp_path/source.name
+    shutil.copytree(source, private)
+    member = private/f'{source.name}_node.leb2'
+    pin = hashlib.sha256(member.read_bytes()).hexdigest()
+    run_probe(private, 'base', mode, 'member')
+    run_probe(private, 'medium', mode, 'wrong-tier')
+    member.unlink()
+    run_probe(private, 'base', mode, 'missing')
+    shutil.copyfile(source/member.name, member)
+    assert hashlib.sha256(member.read_bytes()).hexdigest() == pin
+    # Alter a private image without disturbing the original group or naming.
+    with member.open('r+b') as stream:
+        stream.seek(-1, 2)
+        value = stream.read(1)
+        stream.seek(-1, 2)
+        stream.write(bytes([value[0] ^ 1]))
+    run_probe(private, 'base', mode, 'corrupt')
+
+
+if __name__ == '__main__':
+    probe(Path(sys.argv[1]), sys.argv[2], sys.argv[3])

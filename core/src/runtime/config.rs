@@ -179,7 +179,46 @@ impl Runtime {
         let state = base.lock();
         let sources = state.reloaded_sources.as_ref().unwrap_or(&base.sources);
         let selected = sources.leb_paths(&context);
-        if context.leb_files().is_empty() {
+        let local_group = context
+            .leb_file()
+            .and_then(|p| p.file_name())
+            .and_then(|name| name.to_str())
+            .and_then(crate::download::local_leb_group);
+        if let Some(group) = local_group {
+            // A Context may share only the entire already authenticated
+            // group, in declared attach order. A cached subset would bypass
+            // reader acquisition and lose the node overlay.
+            context.release_leb_images();
+            let correct_primary = context
+                .leb_file()
+                .and_then(|p| p.file_name())
+                .and_then(|name| name.to_str())
+                == Some(group.primary().as_str());
+            if correct_primary
+                && context.tier().as_name() == group.tier
+                && state.reader_policy == Some(context.leb_read_policy())
+                && selected.len() == group.members()?.len()
+                && selected
+                    .iter()
+                    .all(|path| state.reader_manifest_matches.get(path) == Some(&true))
+            {
+                let images: Option<Vec<_>> = selected
+                    .iter()
+                    .map(|path| {
+                        state
+                            .reader
+                            .iter()
+                            .find(|(loaded, _)| loaded == path)
+                            .map(|(_, image)| image.clone())
+                    })
+                    .collect();
+                if let Some(images) = images {
+                    for image in images {
+                        context.attach_leb_file(image);
+                    }
+                }
+            }
+        } else if context.leb_files().is_empty() {
             for (path, image) in &state.reader {
                 if selected.contains(path) && state.reader_policy == Some(context.leb_read_policy())
                 {

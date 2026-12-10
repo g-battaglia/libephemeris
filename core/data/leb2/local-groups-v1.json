@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "distribution": "local-only; not a data-v4 download manifest",
+  "retained_distribution": "data-v4",
+  "nodes": {
+    "base": {"sha256": "e5d78b5aa83adf977b5dc22ce757e84298c7f160d40613e4caff5931a6914bc6", "bytes": 2918120, "interval_days": 8, "degree": 14, "domain_tt": [2396757.5, 2506332.5]},
+    "medium": {"sha256": "151c91850bea5c8cdb9b5b1f1f444f6727d848c982d34e230ca8d0eb554fb8c0", "bytes": 10699397, "interval_days": 8, "degree": 14, "domain_tt": [2287184.5, 2688953.5]},
+    "extended": {"sha256": "e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981", "bytes": 295570804, "interval_days": 8, "degree": 14, "domain_tt": [-3100015.4999999995, 8000016.499999995]}
+  },
+  "belt": {"sha256": "895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce", "tier": "extended", "bodies": [17, 18, 19, 20], "domain_tt": [1721424.5, 2817154.5]},
+  "groups": {
+    "base_v4_node_c1_v1": {"tier": "base", "node": true, "belt": false},
+    "medium_v4_node_c1_v1": {"tier": "medium", "node": true, "belt": false},
+    "extended_v4_node_c1_v1": {"tier": "extended", "node": true, "belt": false},
+    "extended_v4_belt_v1": {"tier": "extended", "node": false, "belt": true},
+    "extended_v4_node_c1_belt_v1": {"tier": "extended", "node": true, "belt": true}
+  }
+}
