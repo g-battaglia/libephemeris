@@ -233,7 +233,10 @@ impl Session {
     /// already acquired main image. Returns true/mean ecliptic-of-date longitude
     /// and latitude in degrees and distance AU. Two constant-velocity light-time
     /// iterations precede Bradley aberration, Vondrák precession and conditional
-    /// longitude nutation. HELCTR consumes no main provider. BARYCTR lifts the
+    /// longitude nutation. HELCTR consumes no main provider: its held linear
+    /// model treats the heliocentric origin as fixed during the light delay.
+    /// Owned numerical trajectories instead subtract the reception Sun from
+    /// the barycentric emitter at emission. BARYCTR lifts the
     /// held heliocentric state with the main Sun at each sampled epoch and
     /// uses no Earth observer or aberration. TRUEPOS suppresses light time and
     /// aberration. SIDEREAL+EQUATORIAL suppresses this nutation.
@@ -364,7 +367,7 @@ impl Session {
                 )
             };
             let support = main.deflector_support.get();
-            rates = support_aware_rates([lon, lat, distance], |offset| {
+            rates = support_aware_rates([lon, lat, distance], flags & FLG_HELCTR == 0, |offset| {
                 let value = sample(offset)?;
                 Ok((main.deflector_support.get() == support).then_some(value))
             })?;
@@ -377,6 +380,32 @@ impl Session {
             }
         }
         Ok([lon, lat, distance, rates[0], rates[1], rates[2]])
+    }
+
+    /// Finish the legacy sidereal-of-date to J2000 ordering for an owned
+    /// apparent trajectory without a half-day angular extrapolation. The
+    /// scalar center is unchanged; only the local tangent is transformed.
+    pub(crate) fn assist_minor_finish_sidereal_j2000(
+        mut value: [f64; 6],
+        tt: f64,
+        flags: i32,
+    ) -> Result<[f64; 6]> {
+        let map = |offset: f64| -> Result<[f64; 3]> {
+            let (lon, lat) = crate::hypothetical::precess_ecliptic(
+                value[0] + value[3] * offset,
+                value[1] + value[4] * offset,
+                tt + offset,
+                J2000,
+            )?;
+            Ok([lon, lat, value[2]])
+        };
+        let center = map(0.0)?;
+        if flags & FLG_SPEED != 0 {
+            let rates = support_aware_rates(center, false, |offset| map(offset).map(Some))?;
+            value[3..5].copy_from_slice(&rates[..2]);
+        }
+        value[..3].copy_from_slice(&center);
+        Ok(value)
     }
 
     /// Actual owned numerical trajectory at the finite emission epochs.
@@ -401,7 +430,10 @@ impl Session {
             // Original state validation precedes every observer acquisition.
             crate::positions::cartesian_to_spherical_deg([central.x, central.y, central.z])?;
             let main = Main::new(self);
-            let mut project = |offset: f64, want_rate: bool| -> Result<([f64; 3], f64)> {
+            let mut project = |offset: f64,
+                               want_rate: bool,
+                               tangent: Option<CartesianState>|
+             -> Result<([f64; 3], f64, CartesianState)> {
                 let epoch = tt + offset;
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
@@ -413,7 +445,11 @@ impl Session {
                 if offset != 0.0 && (epoch == tt || epoch - tt != offset) {
                     return Err(Error::MathDomain { value: offset });
                 }
-                let central = target(offset)?;
+                let central = if tangent.is_none() {
+                    Some(target(offset)?)
+                } else {
+                    None
+                };
                 let mut earth_velocity = None;
                 let site = main.site(epoch, flags)?;
                 let observer = if flags & FLG_BARYCTR != 0 {
@@ -467,8 +503,29 @@ impl Session {
                         "physical_earth_velocity":earth_velocity
                     })
                 });
-                let mut emission = |delay_offset| target(offset + delay_offset);
-                let ray = finite_emission_ray(central, observer, &mut emission, want_rate)?;
+                let ray = if let Some(tangent) = tangent {
+                    // The finite-emission derivative already includes both
+                    // source and reception-observer motion. Differentiate
+                    // bending, aberration and the output frame along that
+                    // local tangent, not by subtracting independently rounded
+                    // emission epochs/trajectory evaluations. The local
+                    // linear ray has the same value and first derivative at
+                    // reception as the full geometric ray.
+                    CartesianState {
+                        position: std::array::from_fn(|i| {
+                            tangent.position[i] + offset * tangent.velocity[i]
+                        }),
+                        velocity: tangent.velocity,
+                    }
+                } else {
+                    let mut emission = |delay_offset| target(offset + delay_offset);
+                    finite_emission_ray(
+                        central.expect("central trajectory state"),
+                        observer,
+                        &mut emission,
+                        want_rate,
+                    )?
+                };
                 let radius = magnitude(ray.position);
                 let radial_rate = if want_rate {
                     ray.position
@@ -495,7 +552,12 @@ impl Session {
                 });
                 let orbital = crate::spk::icrs_to_ecliptic_j2000(apparent);
                 let mut position = orbital_ray_place(orbital, epoch, flags)?;
-                if flags & FLG_EQUATORIAL != 0 {
+                // Complete the fixed J2000 ecliptic frame before measuring
+                // its tangent, just as for equatorial output. Sidereal
+                // ecliptic output retains its later ayanamsha/frame ordering.
+                if flags & FLG_EQUATORIAL != 0
+                    || (flags & FLG_J2000 != 0 && flags & FLG_SIDEREAL == 0)
+                {
                     let value = crate::positions::horizons_output::local_convert(
                         [position[0], position[1], position[2], 0.0, 0.0, 0.0],
                         epoch,
@@ -511,14 +573,14 @@ impl Session {
                         "position":position,"radial_rate":radial_rate
                     })
                 });
-                Ok((position, radial_rate))
+                Ok((position, radial_rate, ray))
             };
-            let (position, radial) = project(0.0, flags & FLG_SPEED != 0)?;
+            let (position, radial, tangent) = project(0.0, flags & FLG_SPEED != 0, None)?;
             let mut rates = [0.0; 3];
             if flags & FLG_SPEED != 0 {
                 let support = main.deflector_support.get();
-                let angular = support_aware_rates(position, |offset| {
-                    let value = project(offset, false)?.0;
+                let angular = support_aware_rates(position, false, |offset| {
+                    let value = project(offset, false, Some(tangent))?.0;
                     Ok((main.deflector_support.get() == support).then_some(value))
                 })?;
                 rates[..2].copy_from_slice(&angular[..2]);
@@ -564,36 +626,53 @@ fn shifted_kinematic_state(
 /// The dyadic offset is exact throughout the supported Julian-day interval.
 const POSITION_RATE_STEP_DAYS: f64 = 1.0 / 64.0;
 
-/// Use the original symmetric stencil when possible. At a coverage change,
-/// use only samples on the central branch, narrowing the one-sided interval
-/// rather than differentiating across the jump. No derivative is asserted
-/// if neither side has adequate support.
+/// Compare successive fourth-order estimates, not merely the identity of
+/// their mathematical branch. Rapid flybys and smooth bending near conjunction
+/// can have large truncation error even without a coverage or clamp change.
+/// The angular budget is 0.0009 arcsec/TT day. A held range is checked too;
+/// owned trajectories and HELCTR held states have separate radial derivatives.
+fn rates_converged(coarse: [f64; 3], fine: [f64; 3], range: bool, radius: f64, h: f64) -> bool {
+    let angular = (0..2).all(|i| (coarse[i] - fine[i]).abs() <= 2.5e-7);
+    angular
+        && (!range
+            || (coarse[2] - fine[2]).abs()
+                <= (1e-7 * fine[2].abs()).max(1e-12) + 16.0 * f64::EPSILON * radius / h)
+}
+
+/// Use nested, same-branch symmetric stencils, or a convergent one-sided
+/// stencil at a branch boundary. Reuse the inner pair as the next outer pair.
+/// A finite budget avoids claiming an unverified derivative at a singularity
+/// or below the useful resolution of the sampled position model.
 fn support_aware_rates(
     center: [f64; 3],
+    check_range: bool,
     mut sample: impl FnMut(f64) -> Result<Option<[f64; 3]>>,
 ) -> Result<[f64; 3]> {
     let h = POSITION_RATE_STEP_DAYS;
-    let samples = (sample(-h)?, sample(h)?, sample(-2.0 * h)?, sample(2.0 * h)?);
-    if let (Some(a), Some(b), Some(c), Some(d)) = samples {
-        return Ok(fourth_order_position_rates(a, b, c, d));
-    }
-    // Near a branch transition, refine the central stencil before trying
-    // a one-sided estimate. The finer scale also resolves rapid curvature
-    // of the finite-source bending correction near conjunction.
-    for level in 4..=10 {
+    let mut outer = (sample(-2.0 * h)?, sample(2.0 * h)?);
+    let mut previous = None;
+    for level in 0..=10 {
         let step = h / (1u32 << level) as f64;
-        if let (Some(a), Some(b), Some(c), Some(d)) = (
-            sample(-step)?,
-            sample(step)?,
-            sample(-2.0 * step)?,
-            sample(2.0 * step)?,
-        ) {
-            return Ok(fourth_order_position_rates_at_step(a, b, c, d, step));
+        let inner = (sample(-step)?, sample(step)?);
+        if let (Some(a), Some(b), Some(c), Some(d)) = (inner.0, inner.1, outer.0, outer.1) {
+            let fine = fourth_order_position_rates_at_step(a, b, c, d, step);
+            if previous
+                .is_some_and(|coarse| rates_converged(coarse, fine, check_range, center[2], step))
+            {
+                return Ok(fine);
+            }
+            previous = Some(fine);
+        } else {
+            previous = None;
         }
+        outer = inner;
     }
-    for level in 4..=10 {
-        let step = h / (1u32 << level) as f64;
-        for sign in [-1.0, 1.0] {
+    // At a boundary, compare two estimates on the same side and same branch.
+    // Never use a broad one-sided stencil solely because its support exists.
+    for sign in [-1.0, 1.0] {
+        let mut previous = None;
+        for level in 1..=10 {
+            let step = h / (1u32 << level) as f64;
             let d = step * sign;
             if let (Some(a), Some(b), Some(c), Some(e)) = (
                 sample(d)?,
@@ -609,11 +688,19 @@ fn support_aware_rates(
                         value
                     }
                 };
-                return Ok(std::array::from_fn(|i| {
+                let fine = std::array::from_fn(|i| {
                     (48.0 * delta(a, i) - 36.0 * delta(b, i) + 16.0 * delta(c, i)
                         - 3.0 * delta(e, i))
                         / (12.0 * d)
-                }));
+                });
+                if previous.is_some_and(|coarse| {
+                    rates_converged(coarse, fine, check_range, center[2], step)
+                }) {
+                    return Ok(fine);
+                }
+                previous = Some(fine);
+            } else {
+                previous = None;
             }
         }
     }
@@ -622,6 +709,7 @@ fn support_aware_rates(
 
 /// Differentiate the same local position model without amplifying one-second
 /// rounding or full-JD sample-spacing error. Units are deg/day, deg/day, AU/day.
+#[cfg(test)]
 fn fourth_order_position_rates(
     before: [f64; 3],
     after: [f64; 3],
@@ -941,6 +1029,10 @@ fn bradley_aberration(position: [f64; 3], velocity: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 #[path = "assist_minor_data_tests.rs"]
 mod data_tests;
+
+#[cfg(test)]
+#[path = "fast_arc_projection_capture.rs"]
+mod fast_arc_projection_capture;
 
 #[cfg(test)]
 mod tests {
@@ -2145,12 +2237,40 @@ mod tests {
                     1.0 + 0.01 * t,
                 ]))
             };
-            let rates = support_aware_rates([359.999, 0.0, 1.0], sample).unwrap();
+            let rates = support_aware_rates([359.999, 0.0, 1.0], true, sample).unwrap();
             for (actual, expected) in rates.into_iter().zip([0.3, 0.4, 0.01]) {
                 assert!((actual - expected).abs() < 1e-9, "{rates:?}");
             }
         }
-        assert!(support_aware_rates([0.0, 0.0, 1.0], |_| Ok(None)).is_err());
+        assert!(support_aware_rates([0.0, 0.0, 1.0], true, |_| Ok(None)).is_err());
+    }
+
+    #[test]
+    fn rate_stencil_refines_smooth_curvature_even_on_one_branch() {
+        for edge in [false, true] {
+            let sample = |t: f64| {
+                Ok((!edge || t >= 0.0).then_some([
+                    (359.999 + 2.0 * t + 1e6 * t.powi(5)).rem_euclid(360.0),
+                    -0.1 * t - 1e6 * t.powi(5),
+                    1.0 + 0.01 * t,
+                ]))
+            };
+            let rates = support_aware_rates([359.999, 0.0, 1.0], true, sample).unwrap();
+            assert!((rates[0] - 2.0).abs() < 2.5e-7, "{rates:?}");
+            assert!((rates[1] + 0.1).abs() < 2.5e-7, "{rates:?}");
+            assert!((rates[2] - 0.01).abs() < 1e-10, "{rates:?}");
+        }
+    }
+
+    #[test]
+    fn rate_stencil_refuses_nonconvergent_samples() {
+        // Same support at every scale, but no derivative at the center.
+        let sample = |t: f64| {
+            let oscillation =
+                (std::f64::consts::PI * (t.abs() / POSITION_RATE_STEP_DAYS).log2()).cos();
+            Ok(Some([0.0, t * oscillation, 1.0]))
+        };
+        assert!(support_aware_rates([0.0, 0.0, 1.0], false, sample).is_err());
     }
 
     #[test]

@@ -141,11 +141,9 @@ impl MinorBodyFallback<'_, '_> {
         }
         let session = Session::from_context(context);
         let equatorial = flags & FLG_EQUATORIAL != 0;
-        // Held-PV suppliers include the inertial frame in their analytic
-        // derivative. The concrete owned orbit keeps its existing curved-ray
-        // projection and final-frame ordering.
-        let inertial_ecliptic =
-            curved.is_none() && !equatorial && flags & FLG_J2000 != 0 && flags & FLG_SIDEREAL == 0;
+        // Both held and curved rays differentiate the actual inertial frame.
+        // The sidereal ecliptic branch still subtracts its ayanamsha first.
+        let inertial_ecliptic = !equatorial && flags & FLG_J2000 != 0 && flags & FLG_SIDEREAL == 0;
         let mut output = if let Some(owned) = curved {
             session.assist_minor_owned_position(owned, body, tt, flags)?
         } else if equatorial {
@@ -171,7 +169,13 @@ impl MinorBodyFallback<'_, '_> {
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)
             .map_err(frame_error)?;
         if !equatorial && !inertial_ecliptic {
-            local_jpl_lunar_frame(&mut output, tt, flags).map_err(frame_error)?;
+            if curved.is_some() && flags & (FLG_J2000 | FLG_SIDEREAL) == (FLG_J2000 | FLG_SIDEREAL)
+            {
+                output = Session::assist_minor_finish_sidereal_j2000(output, tt, flags)
+                    .map_err(frame_error)?;
+            } else {
+                local_jpl_lunar_frame(&mut output, tt, flags).map_err(frame_error)?;
+            }
         }
         Ok(Some(output))
     }

@@ -19,6 +19,11 @@ mod pallas_step_reference_tests;
 #[path = "ivp_reference_tests.rs"]
 mod ivp_reference_tests;
 
+#[path = "fast_arc_force_snapshot.rs"]
+mod fast_arc_force_snapshot;
+#[path = "fast_arc_reference_tests.rs"]
+mod fast_arc_reference_tests;
+
 fn verified_force_data() -> Arc<Ephemeris> {
     verified_force_data_for("linux_p1550p2650.440")
 }

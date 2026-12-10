@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::sync::Arc;
 
-fn authenticated_supplier() -> (
+pub(super) fn authenticated_supplier() -> (
     crate::context::EphemerisContext,
     super::super::NativeMinorAssist<'static>,
 ) {

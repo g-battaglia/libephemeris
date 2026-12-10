@@ -75,6 +75,67 @@ def probe():
     finally:
         token.reset()
 
+    # Independent local IVP and split DE440 projection references. The
+    # geometric reception state is a shared anchor, not a separate orbit fit.
+    # Independent scalar integrations have position noise on the scale of
+    # this rate budget, so the regression oracle differentiates a continuous
+    # relative trajectory instead. Retain the scalar diagnostic separately.
+    ep.set_topo(12.5, 41.9, 50.)
+    flags = ep.FLG_TOPOCTR | ep.FLG_EQUATORIAL | ep.FLG_J2000
+    for tt, expected in [(2462240.45, (-756.5845543109, 15.7938000895)),
+                         (2462240.4534800546, (-713.3005307834, -0.1262012546))]:
+        token = start_tracing()
+        try:
+            value, returned = ep.calc(tt, ep.APOPHIS, flags | ep.FLG_SPEED)
+            assert ep.get_trace_results().get(ep.APOPHIS) == 'ASSIST'
+            assert returned & (flags | ep.FLG_SPEED) == flags | ep.FLG_SPEED
+            assert all(map(math.isfinite, value))
+            for actual, reference in zip(value[3:5], expected):
+                assert abs(actual-reference)*3600 < .001, (tt, actual, reference)
+            assert value[:3] == ep.calc(tt, ep.APOPHIS, flags)[0][:3]
+        finally:
+            token.reset()
+    # The complete inertial frame must carry the same Cartesian tangent.
+    # A half-day longitude extrapolation in the ecliptic tail used to wrap
+    # the fast trajectory and even reverse its angular rate.
+    ep.set_topo(151.2, -33.9, 42.)
+    eps = math.radians(84381.406 / 3600.)
+    def equator_to_ecliptic(vector):
+        x, y, z = vector
+        return (x, y*math.cos(eps) + z*math.sin(eps), -y*math.sin(eps) + z*math.cos(eps))
+    for center in (0, ep.FLG_TOPOCTR):
+        for tt in (2462240.0, 2462240.4, 2462240.45, 2462240.4534800546, 2462241.):
+            flags = ep.FLG_J2000 | ep.FLG_XYZ | ep.FLG_SPEED | center
+            token = start_tracing()
+            try:
+                eq, _ = ep.calc(tt, ep.APOPHIS, flags | ep.FLG_EQUATORIAL)
+                ecl, _ = ep.calc(tt, ep.APOPHIS, flags)
+                assert ep.get_trace_results().get(ep.APOPHIS) == 'ASSIST'
+                assert ecl[:3] == ep.calc(tt, ep.APOPHIS, flags & ~ep.FLG_SPEED)[0][:3]
+                assert math.dist(equator_to_ecliptic(eq[:3]), ecl[:3]) < 1e-15
+                # Convert the original 0.001 arcsec/day rate budget to
+                # transverse velocity at the actual apparent distance.
+                assert math.dist(equator_to_ecliptic(eq[3:]), ecl[3:]) < math.hypot(*eq[:3])*math.radians(.001/3600)
+            finally:
+                token.reset()
+    # Same mathematical branch, but the broad stencil still has excessive
+    # truncation error during smooth solar conjunction.
+    flags = ep.FLG_EQUATORIAL | ep.FLG_J2000 | ep.FLG_NOABERR
+    tt = 2488141.83625
+    token = start_tracing()
+    try:
+        center, _ = ep.calc(tt, ep.PALLAS, flags | ep.FLG_SPEED)
+        assert ep.get_trace_results().get(ep.PALLAS) == 'ASSIST'
+        for h in (1/4096., 1/8192.):
+            a,b,c,d = [ep.calc(tt+n*h, ep.PALLAS, flags)[0] for n in (-2,-1,1,2)]
+            for i in range(2):
+                delta = lambda x,y: math.remainder(x[i]-y[i],360.) if i==0 else x[i]-y[i]
+                expected=(8*delta(c,b)-delta(d,a))/(12*h)
+                assert abs(center[i+3]-expected)*3600 < .001
+    finally:
+        token.reset()
+    ep.set_topo(162.95440538816246, -7.60826757900189, 0.)
+
     # The ray here is just below the Earth limb-model switch. A broad stencil
     # of independent calls straddles the discontinuity and is not a derivative.
     # Stay on the central branch at two independent, exactly represented steps.
