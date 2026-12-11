@@ -2,6 +2,7 @@
 """Verify a four-channel research image against independent SB441 evaluation."""
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -11,7 +12,9 @@ N16 = '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90'
 START, END = 1721424.5, 2817154.5  # TT; guard both civil endpoints.
 
 
-from common import digest
+from common import ROOT, clear_engine_environment, digest
+
+LOCAL_GROUPS = ROOT / 'core/data/leb2/local-groups-v1.json'
 
 
 def state(kernel, center, target, jd, fraction):
@@ -54,11 +57,35 @@ def snapshot_inputs(args, directory):
             target = directory / field / source.name
             target.parent.mkdir()
             shutil.copyfile(source, target)
+            if field == 'image':
+                staged.image_source_name = source.name
+                manifest = json.loads(LOCAL_GROUPS.read_text())
+                group = next((name for name, spec in manifest['groups'].items()
+                              if spec['belt'] and source.name.casefold() == f'{name}_asteroids.leb2'), None)
+                if group is not None:
+                    pin = manifest['belt']
+                    if target.stat().st_size != pin['bytes'] or digest(target) != pin['sha256']:
+                        raise ValueError(f'{group}: companion identity mismatch')
+                    # Selecting a group member as a Runtime primary is refused.
+                    # Check only its authenticated raw bytes in a private copy;
+                    # never rename the installed member or claim group admission.
+                    target = target.rename(target.with_name('raw-companion.leb2'))
             setattr(staged, field, target)
     return staged
 
 
+def configure_raw_reader(directory):
+    reader = os.environ.get('LIBEPHEMERIS_LEB_READER')
+    clear_engine_environment()
+    if reader is not None:
+        os.environ['LIBEPHEMERIS_LEB_READER'] = reader
+    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(directory),
+                      LIBEPHEMERIS_CONFIG=str(directory / 'absent.toml'),
+                      LIBEPHEMERIS_ENV_FILE=str(directory / 'absent.env'))
+
+
 def evaluate(args):
+    configure_raw_reader(args.image.parent)
     import erfa
     import jplephem
     import numpy as np
@@ -119,7 +146,9 @@ def evaluate(args):
     if digest(args.image) != image_sha:
         raise ValueError('staged image changed during evaluation')
     print(json.dumps(dict(samples_per_body=len(epochs), seed=seed, max_relative_errors=results,
-                          image_sha256=image_sha, versions=[lib.__version__, erfa.__version__,
+                          image_sha256=image_sha, image_source_name=args.image_source_name,
+                          scope='raw image, not group admission',
+                          versions=[lib.__version__, erfa.__version__,
                           jplephem.__version__, np.__version__]), indent=2))
 
 

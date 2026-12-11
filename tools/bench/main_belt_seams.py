@@ -76,9 +76,10 @@ def main():
 
 
 def evaluate_image(args):
+    from check_main_belt import DE441, N16, configure_raw_reader, digest
+    configure_raw_reader(args.image.parent)
     import libephemeris as lib
     from jplephem.spk import SPK
-    from check_main_belt import DE441, N16, digest
     image_sha = digest(args.image)
     if digest(args.asteroids) != N16 or digest(args.kernel) != DE441 or image_sha != args.image_sha256:
         raise ValueError('unexpected input digest')
@@ -97,8 +98,9 @@ def evaluate_image(args):
         reader.close()
     if digest(args.image) != image_sha:
         raise ValueError('staged image changed during evaluation')
-    print(json.dumps(dict(image_sha256=image_sha, sb441_sha256=N16, de441_sha256=DE441,
-                          bodies=result), allow_nan=False))
+    print(json.dumps(dict(image_sha256=image_sha, image_source_name=args.image_source_name,
+                          scope='raw image, not group admission',
+                          sb441_sha256=N16, de441_sha256=DE441, bodies=result), allow_nan=False))
 
 
 if __name__ == '__main__':

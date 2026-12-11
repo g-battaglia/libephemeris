@@ -71,10 +71,14 @@ eph.set_precision_tier("base")
 eph.set_leb_file("/path/to/new-group/base_v4_node_c1_v1_core.leb2")
 ```
 
-Use `get_leb_inventory()`, `get_body_coverage()` and actual call traces to
-verify the active file and per-body interval. New local groups admit all
-pinned members together. The node overlay is attached first and owns body 11;
-all other bodies retain their original file owner. Selecting a named member
+In `get_leb_inventory()`, `ready` means the inventory contains at least one
+image with a readable index; `reviewed` is a per-file identity check. Neither field
+on its own proves that a particular local group was admitted. After selecting
+its primary, check the live inventory for the complete expected set of
+reviewed members and no admission error. Use `get_body_coverage()` and call
+traces to verify which file actually serves the body and epoch. The node
+overlay is attached first and owns body 11; all other bodies retain their
+original file owner except for the explicitly replaced belt companion. Selecting a named member
 instead of the group's primary or mixing old and new members is rejected.
 A failure to admit the declared group is a configuration/data error, even in
 Auto: no partial group is served in its place. After successful admission,

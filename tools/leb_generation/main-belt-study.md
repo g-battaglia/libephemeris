@@ -140,8 +140,13 @@ python -m tools.leb_generation.main_belt_companion \
   --qualified-sha256 "$QUALIFIED_SHA" --output scratch/extended_asteroids.leb2
 ```
 
-Repeat the independent reader check above with `--image scratch/extended_asteroids.leb2`
-and `--released-chiron "$D/leb/extended_asteroids.leb2"`. This checks the same
+Repeat the independent reader check with `--released-chiron
+"$D/leb/extended_asteroids.leb2"`. Pass either the standalone assembled
+image or the staged group's actual `*_asteroids.leb2` path as `--image`.
+For a recognized belt-group filename, the raw position and seam verifiers
+check the pinned companion size and digest on a private copy and open only
+that copy as a standalone image. They do not rename the source or test group
+admission. This checks the same
 40,040 main-belt states and all six raw components of 10,002 Chiron states,
 including both domain endpoints, **bit for bit** against data-v4. The assembly
 retains the released global header domain, not a claim that every body covers
