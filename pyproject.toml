@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "libephemeris"
 dynamic = ["version"]
-description = "Astrological ephemerides and astronomical calculations powered by Rust"
+description = "Independent Rust ephemeris engine with Python bindings, directly based on NASA/JPL data"
 readme = "README.md"
 keywords = ["astrology", "ephemeris", "astronomy", "jpl", "astrometry", "planetary"]
 requires-python = ">=3.12"
