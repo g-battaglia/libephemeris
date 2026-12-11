@@ -94,9 +94,8 @@ def main():
         shutil.copyfile(args.data/'leb/base_core.leb2', core)
         if digest(core) != BASE_SHA:
             raise ValueError('unexpected base core')
-        for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_'):
-                del os.environ[key]
+        from common import clear_engine_environment
+        clear_engine_environment()
         os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), LIBEPHEMERIS_CONFIG=str(root/'absent.toml'),
                           LIBEPHEMERIS_ENV_FILE=str(root/'absent.env'))
         import libephemeris as lib

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0
 """Verify a four-channel research image against independent SB441 evaluation."""
 import argparse
-import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -12,9 +11,7 @@ N16 = '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90'
 START, END = 1721424.5, 2817154.5  # TT; guard both civil endpoints.
 
 
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+from common import digest
 
 
 def state(kernel, center, target, jd, fraction):

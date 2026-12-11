@@ -649,8 +649,33 @@ impl Runtime {
 
     /// File/body metadata of the actual configured stored images; no network.
     pub fn leb_inventory(&self) -> Result<crate::download::LebDirInventory> {
-        let session = self.shared_session()?;
-        Ok(crate::download::leb_inventory_for_context_with_verification(session.context(), true))
+        match self.shared_session() {
+            Ok(session) => Ok(
+                crate::download::leb_inventory_for_context_with_verification(
+                    session.context(),
+                    true,
+                ),
+            ),
+            Err(error) => {
+                // Failed explicit admission is not a serving permission;
+                // expose its diagnostic without publishing partial images.
+                let mut ctx = self.effective_context()?;
+                if ctx
+                    .leb_file()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .and_then(crate::download::local_leb_group)
+                    .is_none()
+                {
+                    return Err(error);
+                }
+                ctx.release_leb_images();
+                let mut inventory =
+                    crate::download::leb_inventory_for_context_with_verification(&ctx, false);
+                inventory.error = Some(error.to_string());
+                Ok(inventory)
+            }
+        }
     }
 
     /// Manifest-derived cumulative tier requirements under the native data root.

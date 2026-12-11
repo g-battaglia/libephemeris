@@ -39,9 +39,8 @@ with tempfile.TemporaryDirectory(prefix="changed-route-replay-") as tmp:
     if dump(normalize(actual)) != dump(normalize(spec["data"])):
         raise ValueError("inventory differs")
     assist = prepare_assist(a.data, data, spec.get('assist'))
-    for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_") or k == 'ASSIST_DIR':
-            del os.environ[k]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ['ASSIST_DIR'] = str(data / 'assist')
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e

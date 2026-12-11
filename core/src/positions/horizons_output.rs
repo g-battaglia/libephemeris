@@ -112,6 +112,63 @@ fn mean_obliquity_rate(tt: f64) -> Result<f64> {
     Ok(rate.to_degrees())
 }
 
+/// Map a true-node tangent, keeping the actual output frame
+/// derivative separate from the body polynomial. No side-epoch data read is
+/// needed, including at the curve and nutation-record endpoints.
+pub(crate) fn true_node_frame(
+    mut value: [f64; 6],
+    tt: f64,
+    flags: i32,
+    deps: f64,
+    deps_rate: f64,
+) -> Result<[f64; 6]> {
+    if flags & (FLG_J2000 | FLG_EQUATORIAL) == 0 {
+        return Ok(value);
+    }
+    let mapped = |offset: f64| {
+        let epoch = tt + offset;
+        let lon = value[0] + value[3] * offset;
+        let lat = value[1] + value[4] * offset;
+        let (lon, lat) = if flags & FLG_J2000 != 0 {
+            crate::hypothetical::precess_ecliptic(lon, lat, epoch, 2451545.0)?
+        } else {
+            (lon, lat)
+        };
+        if flags & FLG_EQUATORIAL != 0 {
+            let eps = if flags & FLG_J2000 != 0 {
+                84381.406 / 3600.0
+            } else {
+                vondrak_mean_obliquity_deg(epoch)?
+                    + if flags & (FLG_NONUT | FLG_SIDEREAL) == 0 {
+                        (deps + deps_rate * offset).to_degrees()
+                    } else {
+                        0.0
+                    }
+            };
+            super::cotrans(lon, lat, -eps)
+        } else {
+            Ok((lon, lat))
+        }
+    };
+    let (lon, lat) = mapped(0.0)?;
+    if flags & FLG_SPEED != 0 {
+        // The central tangent is already the exact polynomial derivative.
+        // A fourth-order map of it resolves the epoch-dependent rotation
+        // without differencing neighbouring body or nutation records.
+        let h = 1.0 / 256.0;
+        let a = mapped(-2.0 * h)?;
+        let b = mapped(-h)?;
+        let c = mapped(h)?;
+        let d = mapped(2.0 * h)?;
+        let delta = |x: f64, y: f64| (x - y + 180.0).rem_euclid(360.0) - 180.0;
+        value[3] = (8.0 * delta(c.0, b.0) - delta(d.0, a.0)) / (12.0 * h);
+        value[4] = (8.0 * (c.1 - b.1) - (d.1 - a.1)) / (12.0 * h);
+    }
+    value[0] = lon;
+    value[1] = lat;
+    Ok(value)
+}
+
 /// Apply date-to-J2000 precession unless already framed, then equatorial
 /// conversion with fixed J2000 or Vondrák-2011 of-date obliquity. The latter
 /// includes IAU nutation unless `NONUT` or `SIDEREAL` selects the mean.
@@ -1163,6 +1220,26 @@ mod tests {
             out[2],
             topo[2]
         );
+    }
+
+    #[test]
+    fn true_node_tangent_includes_moving_obliquity() {
+        let tt = 2451545.0;
+        // At longitude 90° on the mean ecliptic, the equatorial
+        // declination is exactly the rotation angle. A stationary
+        // ecliptic node therefore still has a moving-equator rate.
+        let deps = 1e-4;
+        let deps_rate = 2e-5;
+        let value = [90.0, 0.0, 0.0025, 0.0, 0.0, 1e-5];
+        let flags = FLG_EQUATORIAL | FLG_SPEED;
+        let projected = true_node_frame(value, tt, flags, deps, deps_rate).unwrap();
+        let expected = mean_obliquity_rate(tt).unwrap() + deps_rate.to_degrees();
+        assert!((projected[4] - expected).abs() < 1e-9);
+        assert!(projected[3].abs() < 1e-9);
+        assert_eq!(projected[2], value[2]);
+        assert_eq!(projected[5], value[5]);
+        let plain = true_node_frame(value, tt, flags & !FLG_SPEED, deps, deps_rate).unwrap();
+        assert_eq!(&plain[..3], &projected[..3]);
     }
 
     #[test]

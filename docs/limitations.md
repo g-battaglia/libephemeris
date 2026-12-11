@@ -27,17 +27,31 @@ epoch may still be too short. Inspect the selected assets with
   cannot establish convergence, a SPEED request fails rather than publishing
   an unqualified derivative. This can require more projection evaluations than
   the old fixed stencil; a position-only request does not run that refinement.
-  See the qualification evidence for #104.
+  An angular coordinate at its pole has no unique longitude rate. Near a
+  kernel endpoint, the centre may be available but not the neighbouring times
+  needed by the light-time and rate models. A valid one-sided derivative
+  requires convergence on the available branch. See the
+  [qualification procedures](../tools/bench/combined-scientific-results.md).
+- The ASSIST model-relative derivative checks retain the existing apparent
+  place conventions: bias-free long-term frame rotations, propagation time
+  expressed as the implemented ephemeris-day clock, and first-order annual
+  aberration. They do not establish equality to a fully relativistic,
+  frame-bias-aware ICRS/TDB apparent-place solution. Clock and frame choices
+  can be significant for very close, rapidly moving targets.
 - The unchanged data-v4 angular node uses its previous finite-difference rate.
   The explicitly selected C1 node groups instead serve a coherent geometric
-  mean-node curve and its derivative, adding the selected nutation model where
+  curve of the true osculating node in the mean ecliptic and its derivative,
+  adding the selected nutation model where
   requested. See [local LEB groups](local-leb-groups.md); do not infer the new
   node accuracy from an installation using the old group.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
   fallback must be refused on native JPL and explicit local-group routes.
   Legacy forced `leb` data-v4 retains its historical curated Keplerian fallback
   even in strict mode; inspect the serving trace in that configuration.
-  An osculating Kepler orbit is not a long-term perturbed trajectory.
+  An osculating Kepler orbit is not a long-term perturbed trajectory. Forced
+  LEB heliocentric searches for the stored asteroid channels require actual
+  stored apparent support at every accepted sample; a Keplerian fallback is
+  not a valid crossing of the stored trajectory.
 - Some hypothetical-body names have no source-complete model. Unsupported
   calculations fail rather than inventing an orbit.
 - Placidus and some other house definitions can fail at polar latitudes.

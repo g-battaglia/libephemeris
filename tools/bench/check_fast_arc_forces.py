@@ -14,6 +14,9 @@ from decimal import Decimal as D, localcontext
 import json
 from pathlib import Path
 
+if not __debug__:
+    raise RuntimeError('scientific qualification requires Python without -O')
+
 
 def vec(values):
     return tuple(D(x) for x in values)

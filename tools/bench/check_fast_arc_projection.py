@@ -191,6 +191,8 @@ def main():
     spreads=[]; residuals=[]
     for row in report:
         readings=[case['rate'] for case in row['cases']]
+        if not np.isfinite(readings).all():
+            raise ValueError('nonfinite reference rate')
         spreads.append(max((max(r[i] for r in readings)-min(r[i] for r in readings))*3600 for i in range(2)))
         residuals.append(max(abs(r[i]-row['original'][i+3])*3600 for r in readings for i in range(2)))
     if any(digest(Path(path))!=sha for path,sha in before.items()):

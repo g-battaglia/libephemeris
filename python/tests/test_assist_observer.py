@@ -118,6 +118,23 @@ def probe():
                 assert math.dist(equator_to_ecliptic(eq[3:]), ecl[3:]) < math.hypot(*eq[:3])*math.radians(.001/3600)
             finally:
                 token.reset()
+    # TRUEPOS is a geometric relative ray even on a fast arc. The former
+    # held scalar stencil could reject valid epochs or wrap a sidereal rate.
+    ep.set_topo(12.5, 41.9, 50.)
+    for extra in (0, ep.FLG_EQUATORIAL, ep.FLG_J2000,
+                  ep.FLG_J2000 | ep.FLG_EQUATORIAL, ep.FLG_J2000 | ep.FLG_SIDEREAL):
+        flags = ep.FLG_TRUEPOS | ep.FLG_TOPOCTR | extra
+        for i in range(41):
+            tt = 2462240.25 + i/80
+            token = start_tracing()
+            try:
+                x, ret = ep.calc(tt, ep.APOPHIS, flags | ep.FLG_SPEED)
+                assert ep.get_trace_results().get(ep.APOPHIS) == 'ASSIST'
+                assert all(map(math.isfinite, x))
+                assert x[:3] == ep.calc(tt, ep.APOPHIS, flags)[0][:3]
+                assert ret & ep.FLG_SPEED
+            finally:
+                token.reset()
     # Same mathematical branch, but the broad stencil still has excessive
     # truncation error during smooth solar conjunction.
     flags = ep.FLG_EQUATORIAL | ep.FLG_J2000 | ep.FLG_NOABERR

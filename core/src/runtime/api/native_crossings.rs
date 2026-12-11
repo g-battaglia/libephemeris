@@ -878,7 +878,7 @@ pub(super) fn helio_within(
         .max(speed.abs())
         .max(1e-6);
     let window = 3.0 * 360.0 / mean;
-    let (lo, hi) = match direction {
+    let (mut lo, mut hi) = match direction {
         SearchDirection::Forward => (start, bounds.1.min(start + window)),
         SearchDirection::Backward => (
             bounds.0.max(start - window),
@@ -889,6 +889,33 @@ pub(super) fn helio_within(
             },
         ),
     };
+    if hi <= lo {
+        return Ok(None);
+    }
+    // A geometric endpoint can lack apparent support because emission
+    // lies outside the trajectory. Locate the last usable sample from the
+    // valid start, without substituting another provider at the edge.
+    for edge in [&mut lo, &mut hi] {
+        match get(*edge) {
+            Ok(_) => continue,
+            Err(error) if is_range_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+        let mut good = start;
+        let mut bad = *edge;
+        for _ in 0..64 {
+            let mid = good + (bad - good) / 2.0;
+            if mid == good || mid == bad {
+                break;
+            }
+            match get(mid) {
+                Ok(_) => good = mid,
+                Err(error) if is_range_error(&error) => bad = mid,
+                Err(error) => return Err(error),
+            }
+        }
+        *edge = good;
+    }
     if hi <= lo {
         return Ok(None);
     }

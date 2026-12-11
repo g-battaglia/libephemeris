@@ -43,14 +43,14 @@ def sidereal_frame(state: np.ndarray, tt: float, offset: float) -> np.ndarray:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--truepos", action="store_true", help="qualify the geometric rather than apparent ray")
     args = parser.parse_args()
     root = args.data.resolve(strict=True)
     for name, sha in PINS.items():
         if digest(root / name) != sha:
             raise ValueError(f"unexpected input identity: {name}")
-    for key in list(os.environ):
-        if key.startswith("LIBEPHEMERIS_"):
-            del os.environ[key]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), ASSIST_DIR=str(root / "assist"),
                       LIBEPHEMERIS_CONFIG=str(root / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(root / "absent.env"))
     import libephemeris as eph
@@ -76,7 +76,7 @@ def main():
             token.reset()
     for center in (0, eph.FLG_TOPOCTR):
         for tt in epochs:
-            base = eph.FLG_SPEED | center
+            base = eph.FLG_SPEED | center | (eph.FLG_TRUEPOS if args.truepos else 0)
             equatorial = state(tt, base | eph.FLG_J2000 | eph.FLG_XYZ | eph.FLG_EQUATORIAL)
             ecliptic = state(tt, base | eph.FLG_J2000 | eph.FLG_XYZ)
             radius = np.linalg.norm(equatorial[:3])
@@ -90,7 +90,7 @@ def main():
             rows.append(dict(tt=tt, topocentric=bool(center), rotation_position_au=float(rotation_position_error),
                              rotation_rate_arcsec_day=float(rotation_rate_error), sidereal_reference_spread_arcsec_day=float(spread),
                              sidereal_rate_arcsec_day=float(residual)))
-    print(json.dumps(dict(inputs=PINS, rows=rows), indent=2, allow_nan=False))
+    print(json.dumps(dict(inputs=PINS, truepos=args.truepos, rows=rows), indent=2, allow_nan=False))
     assert all(r["rotation_position_au"] < 1e-15 and r["rotation_rate_arcsec_day"] < .001
                and r["sidereal_reference_spread_arcsec_day"] < .00025 and r["sidereal_rate_arcsec_day"] < .001 for r in rows)
 

@@ -169,7 +169,8 @@ impl MinorBodyFallback<'_, '_> {
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)
             .map_err(frame_error)?;
         if !equatorial && !inertial_ecliptic {
-            if curved.is_some() && flags & (FLG_J2000 | FLG_SIDEREAL) == (FLG_J2000 | FLG_SIDEREAL)
+            if self.owned_minor.is_some()
+                && flags & (FLG_J2000 | FLG_SIDEREAL) == (FLG_J2000 | FLG_SIDEREAL)
             {
                 output = Session::assist_minor_finish_sidereal_j2000(output, tt, flags)
                     .map_err(frame_error)?;

@@ -161,9 +161,8 @@ def main():
             if digest(path) != sha:
                 raise ValueError(f'wrong staged data: {filename}')
             staged[filename], hashes[filename] = path, sha
-        for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_'):
-                del os.environ[key]
+        from common import clear_engine_environment
+        clear_engine_environment()
         os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
                           LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
         import libephemeris as lib

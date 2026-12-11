@@ -732,6 +732,22 @@ impl Runtime {
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;
+        // Internal attach order is overlay-first for body ownership. The
+        // public raw reader still represents the explicitly selected primary.
+        if let Some(primary) = context.leb_file() {
+            if primary
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some()
+            {
+                return Ok(context
+                    .leb_files()
+                    .iter()
+                    .find(|image| std::path::Path::new(image.path()) == primary)
+                    .cloned());
+            }
+        }
         Ok(context.leb_files().first().cloned())
     }
 

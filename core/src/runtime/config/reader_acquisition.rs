@@ -240,6 +240,9 @@ impl Runtime {
         }) {
             let members = group.members()?;
             let mut acquired = Vec::with_capacity(members.len());
+            // A private staging context shares indexed resources across the
+            // members without exposing any partially verified group.
+            let mut staging = context.clone();
             for (name, expected) in members {
                 let path = primary.with_file_name(&name);
                 let image = if let Some((_, image)) = state.reader.iter().find(|(p, _)| p == &path)
@@ -254,7 +257,7 @@ impl Runtime {
                             offset: 0,
                         });
                     }
-                    context.open_leb_file(&path)?
+                    staging.open_leb_file(&path)?
                 };
                 if !crate::download::local_leb_size_may_match(&name, image.len() as u64)
                     || image.sha256()? != expected
@@ -264,6 +267,7 @@ impl Runtime {
                         offset: 0,
                     });
                 }
+                staging.attach_leb_file(image.clone());
                 acquired.push((path, image));
             }
             for (path, image) in acquired {

@@ -407,9 +407,11 @@ impl LocalLebGroup {
 
 pub(crate) fn local_leb_group(name: &str) -> Option<&'static LocalLebGroup> {
     LOCAL_LEB_GROUPS.iter().find(|group| {
-        group
-            .members()
-            .is_ok_and(|members| members.iter().any(|(member, _)| member == name))
+        group.members().is_ok_and(|members| {
+            members
+                .iter()
+                .any(|(member, _)| member.eq_ignore_ascii_case(name))
+        })
     })
 }
 
@@ -1811,6 +1813,12 @@ fn file_matches_manifest(name: &str, file: &mut std::fs::File) -> bool {
         }
         entry.sha256
     } else if let Some(pin) = local_leb_pin(name) {
+        if file
+            .metadata()
+            .is_ok_and(|metadata| !local_leb_size_may_match(name, metadata.len()))
+        {
+            return false;
+        }
         pin
     } else {
         return false;

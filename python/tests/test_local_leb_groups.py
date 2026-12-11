@@ -98,12 +98,92 @@ def probe(directory, tier, kind):
                     found = eph.helio_cross(body, inside, tt)
                     assert abs(found - expected) < 1e-5
                     assert abs(math.remainder(eph.calc(found, body, eph.FLG_HELCTR)[0][0] - inside, 360)) < .001/3600
+            # Both time scales and directions must return actual stored
+            # events rather than a nearby fallback trajectory's crossing.
+            def ut_from_tt(tt):
+                ut = tt
+                for _ in range(12):
+                    ut = tt - eph.deltat(ut)
+                return ut
+            for body in (eph.CERES, 10001):
+                for target_tt, start_tt in ((2817154., 2817153.5), (1721426., 1721428.)):
+                    for calc, cross, convert in ((eph.calc, eph.helio_cross, float),
+                                                 (eph.calc_ut, eph.helio_cross_ut, ut_from_tt)):
+                        expected, start = convert(target_tt), convert(start_tt)
+                        target = calc(expected, body, eph.FLG_HELCTR)[0][0]
+                        token = eph.start_tracing()
+                        try:
+                            found = cross(body, target, start, backwards=expected < start)
+                            assert abs(found - expected) < 1e-5
+                            assert eph.get_trace_results().get(body) == 'LEB'
+                            assert abs(math.remainder(calc(found, body, eph.FLG_HELCTR)[0][0] - target, 360)) < .001/3600
+                        finally:
+                            token.reset()
         # An explicit remote route must not consume the retained local group.
         eph.set_calc_mode('horizons')
         for primary_selection in (str(primary), None):
             eph.set_leb_file(primary_selection)
             with pytest.raises(eph.NetworkSealedError):
                 eph.helio_cross(eph.CERES, 331., 2451545.)
+
+
+def test_legacy_belt_crossing_does_not_substitute_keplerian_root():
+    from data_paths import DATA_ROOT
+    primary = DATA_ROOT / 'leb/base_core.leb2'
+    companion = DATA_ROOT / 'leb/base_asteroids.leb2'
+    if not primary.is_file() or not companion.is_file():
+        pytest.skip('requires the released base core and asteroid companion')
+    script = '''
+import libephemeris as e, sys
+e.set_network_policy('sealed')
+e.set_auto_spk_download(False)
+e.set_calc_mode('leb')
+e.set_precision_tier('base')
+e.set_leb_file(sys.argv[1])
+e.set_strict_precision(False)
+lo=e.get_body_coverage(e.CERES).jd_start
+for body in (e.CERES, 10001):
+    try:
+        e.helio_cross(body, 311.437, lo+3, backwards=True)
+    except e.EphemerisRangeError:
+        continue
+    raise AssertionError('a Keplerian fallback must not supply a stored-domain event')
+'''
+    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
+    env.update(LIBEPHEMERIS_DATA_DIR=str(DATA_ROOT), LIBEPHEMERIS_CONFIG=str(DATA_ROOT/'absent.toml'),
+               LIBEPHEMERIS_ENV_FILE=str(DATA_ROOT/'absent.env'))
+    subprocess.run([sys.executable, '-I', '-c', script, str(primary)], env=env, check=True)
+
+
+@pytest.mark.parametrize('mode', ['leb', 'auto'])
+@pytest.mark.parametrize('name', ['base_v4_node_c1_v1_core.leb2',
+                                  'BASE_V4_NODE_C1_V1_CORE.LEB2',
+                                  'base_v4_node_c1_v1_node.leb2'])
+def test_invalid_explicit_group_is_not_partially_served(tmp_path, mode, name):
+    # No generated fixture required: a recognised name alone grants no trust.
+    # Even when the primary cannot be opened, inventory remains diagnostic.
+    primary = tmp_path / name
+    primary.write_bytes(b'not an authenticated LEB image')
+    script = '''
+import libephemeris as e, sys
+e.set_network_policy('sealed')
+e.set_auto_spk_download(False)
+e.set_calc_mode(sys.argv[2])
+e.set_precision_tier('base')
+e.set_leb_file(sys.argv[1])
+inventory = e.get_leb_inventory()
+assert not inventory['ready'] and inventory['error'] and not inventory['files'], inventory
+try:
+    e.calc(2451545., e.TRUE_NODE, e.FLG_SPEED)
+except e.Error:
+    pass
+else:
+    raise AssertionError('invalid group produced a position')
+'''
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LIBEPHEMERIS_') and k != 'ASSIST_DIR'}
+    env.update(LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
+               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
+    subprocess.run([sys.executable, '-I', '-c', script, str(primary), mode], env=env, check=True)
 
 
 def fixture_root(group):

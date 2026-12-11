@@ -31,6 +31,7 @@ and technical references.
    data
    limitations
    data-format
+   local-leb-groups
    sources
 
 .. toctree::

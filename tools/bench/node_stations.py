@@ -94,9 +94,8 @@ def main():
             shutil.copyfile(args.data/file, data/file)
             if digest(data/file) != pin:
                 raise ValueError(f'unexpected staged input: {file}')
-        for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_'):
-                del os.environ[key]
+        from common import clear_engine_environment
+        clear_engine_environment()
         os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
                           LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
         import erfa

@@ -76,6 +76,43 @@ def test_shape_distinguishes_scalar_types_and_container_kinds(replay):
         assert replay.shape(encode(left)) != replay.shape(encode(right))
 
 
+def test_stored_node_frame_delta_rejects_frozen_equator_and_range_change(replay):
+    import math
+    from types import SimpleNamespace
+    erfa = pytest.importorskip('erfa')
+    np = pytest.importorskip('numpy')
+    tt = 2451545.
+    deps_per_day = 2e-5
+    def eps(t):
+        year = 2000+(t-tt)/365.25
+        return math.degrees(math.acos(np.dot(erfa.ltpecl(year), erfa.ltpequ(year))))
+    class Published:
+        TRUE_NODE, ECL_NUT = 11, -1
+        FLG_SPEED, FLG_XYZ, FLG_RADIANS = 256, 4096, 8192
+        FLG_J2000, FLG_NONUT, FLG_EQUATORIAL, FLG_SIDEREAL = 32, 64, 2048, 65536
+        @staticmethod
+        def start_tracing():
+            return SimpleNamespace(reset=lambda: None)
+        @staticmethod
+        def get_trace_results():
+            return {11: 'LEB'}
+        @staticmethod
+        def calc(epoch, body, flags):
+            if body == 11:
+                return (90., 0., .0025, 0., 0., 1e-5), flags
+            deps = (epoch-tt)*deps_per_day
+            return (eps(epoch)+deps, eps(epoch), 0., deps, 0., 0.), flags
+    e = Published()
+    flags = e.FLG_SPEED | e.FLG_EQUATORIAL
+    before = (90., eps(tt), .0025, 0., 0., 1e-5)
+    derivative = (eps(tt+.5)-eps(tt-.5))+deps_per_day
+    good = (90., eps(tt), .0025, 0., derivative, 1e-5)
+    assert replay.stored_node_frame_delta(e, e, tt, flags, before, good) < 2e-5
+    for bad in (before, (*good[:4], -derivative, good[5]), (*good[:5], 2e-5)):
+        with pytest.raises(ValueError, match='frame delta mismatch'):
+            replay.stored_node_frame_delta(e, e, tt, flags, before, bad)
+
+
 def test_corrected_sidereal_delta_rejects_wrong_sign_units_or_double_application(replay, monkeypatch):
     from bitdiff import encode
     t, before, delta = 2451668.5, 2., 1e-7

@@ -10,6 +10,7 @@ from collections import Counter
 import gzip
 import itertools
 import json
+import math
 import os
 from pathlib import Path
 import struct
@@ -17,7 +18,7 @@ import tempfile
 
 from bitdiff import outcome, PROFILES, SEED, requests, encode, dump
 from check_apparent_rotation import PUBLISHED, check
-from common import configure, identity, prepare, prepare_assist, digest
+from common import configure, identity, prepare, prepare_assist, digest, SITE, KERNELS
 from horizon_rotation import APIS, expected
 
 
@@ -54,10 +55,134 @@ def canonical_requests(spec):
             yield [mode, tier, index, api, encode(args)]
 
 
-def replay(lib, left, right, canonical=None):
+def stored_node_frame_delta(lib, source, tt, flags, before, after, *, native=False):
+    """Predict the change of the legacy stored tangent's output frame.
+
+    The unframed state and selected nutation come from the authenticated
+    published wheel. ERFA supplies independent long-term pole rotations.
+    This is a differential frame check, not a qualification of the old
+    angular polynomial as an osculating orbit.
+    """
+    import erfa
+    import numpy as np
+
+    def unit(lon, lat):
+        l, b = map(math.radians, (lon, lat))
+        return np.array([math.cos(b)*math.cos(l), math.cos(b)*math.sin(l), math.sin(b)])
+
+    def angles(vector):
+        x, y, z = vector
+        return np.array([math.degrees(math.atan2(y, x)) % 360,
+                         math.degrees(math.atan2(z, math.hypot(x, y)))])
+
+    def eps(epoch):
+        year = 2000 + (epoch-2451545.)/365.25
+        return math.acos(np.clip(np.dot(erfa.ltpequ(year), erfa.ltpecl(year)), -1, 1))
+
+    def spherical_rate(state):
+        if flags & lib.FLG_XYZ:
+            lon, lat = map(math.radians, angles(state[:3]))
+            east = np.array([-math.sin(lon), math.cos(lon), 0.])
+            north = np.array([-math.sin(lat)*math.cos(lon), -math.sin(lat)*math.sin(lon), math.cos(lat)])
+            radius = math.hypot(*state[:3])
+            if radius <= 0.0 or abs(math.cos(lat)) < 1e-12:
+                raise ValueError('singular stored node direction')
+            return np.array([math.degrees(np.dot(state[3:], east)/(radius*math.cos(lat))),
+                             math.degrees(np.dot(state[3:], north)/radius),
+                             np.dot(state[:3], state[3:])/radius])
+        rate = np.array(state[3:])
+        if flags & lib.FLG_RADIANS:
+            rate[:2] = np.degrees(rate[:2])
+        return rate
+
+    nonut = bool(flags & (lib.FLG_NONUT | lib.FLG_J2000)) or bool(flags & lib.FLG_SIDEREAL and flags & lib.FLG_EQUATORIAL)
+    raw = flags & ~(lib.FLG_EQUATORIAL | lib.FLG_J2000 | lib.FLG_RADIANS | lib.FLG_XYZ | lib.FLG_SIDEREAL | lib.FLG_NONUT)
+    if nonut:
+        raw |= lib.FLG_NONUT
+    token = lib.start_tracing()
+    try:
+        base, _ = source.calc(tt, lib.TRUE_NODE, raw)
+        provider = lib.get_trace_results().get(lib.TRUE_NODE)
+    finally:
+        token.reset()
+    if provider != ('Skyfield' if native else 'LEB'):
+        return None
+    if not np.isfinite([base, before, after]).all():
+        raise ValueError('nonfinite stored node state')
+
+    def mapped(offset, moving, state=base, *, precess=True, equatorial=True):
+        epoch = tt + offset
+        ray = unit(state[0]+offset*state[3], state[1]+offset*state[4])
+        if precess and flags & lib.FLG_J2000:
+            year = 2000 + (epoch-2451545.)/365.25
+            rotation = erfa.ltp(2000.) @ erfa.ltp(year).T @ erfa.rx(-eps(epoch), np.eye(3))
+            ray = erfa.rx(eps(2451545.), rotation) @ ray
+        if equatorial and flags & lib.FLG_EQUATORIAL:
+            if flags & lib.FLG_J2000:
+                obliquity = math.radians(84381.406/3600)
+            else:
+                time = epoch if moving else tt
+                deps = 0. if nonut else source.calc(time, lib.ECL_NUT, 0)[0][3]
+                obliquity = eps(time) + math.radians(deps)
+            ray = erfa.rx(-obliquity, np.eye(3)) @ ray
+        return angles(ray)
+
+    def delta(a, b):
+        return np.array([math.remainder(a[0]-b[0], 360.), a[1]-b[1]])
+
+    new_state = np.array(base)
+    if native:
+        # Reconstruct the new ordinary native stencil from the published
+        # no-speed geometric place. Explicit SPEED3 keeps its old stencil.
+        if not raw & lib.FLG_SPEED3:
+            step = 1/4096
+            plain = raw & ~lib.FLG_SPEED
+            samples = []
+            for offset in (-step, step):
+                token = lib.start_tracing()
+                try:
+                    sample = source.calc(tt+offset, lib.TRUE_NODE, plain)[0]
+                    if lib.get_trace_results().get(lib.TRUE_NODE) != 'Skyfield':
+                        raise ValueError('native node stencil changed provider')
+                    samples.append(sample)
+                finally:
+                    token.reset()
+            new_state[3:5] = delta(samples[1], samples[0])/(2*step)
+            new_state[5] = (samples[1][2]-samples[0][2])/(2*step)
+        # The published native map uses a half-day precession derivative
+        # followed by a fixed-obliquity spherical Jacobian.
+        old_state = np.array(base)
+        if flags & lib.FLG_J2000:
+            old_state[:2] = mapped(0., False, equatorial=False)
+            old_state[3:5] = delta(mapped(.5, False, equatorial=False),
+                                   mapped(-.5, False, equatorial=False))
+        if flags & lib.FLG_EQUATORIAL:
+            h = 1/4096
+            old_rate = delta(mapped(h, False, old_state, precess=False),
+                             mapped(-h, False, old_state, precess=False))/(2*h)
+        else:
+            old_rate = old_state[3:5]
+    else:
+        old_rate = delta(mapped(.001, False), mapped(-.001, False))/.002
+    # Independent smaller-grid projection of the varying frame.
+    h = 1/512
+    new_rate = (8*delta(mapped(h, True, new_state), mapped(-h, True, new_state))
+                - delta(mapped(2*h, True, new_state), mapped(-2*h, True, new_state)))/(12*h)
+    actual_delta = spherical_rate(after) - spherical_rate(before)
+    residual = float(np.max(np.abs(new_rate-old_rate-actual_delta[:2]))*3600)
+    radial_error = abs(actual_delta[2]-(new_state[5]-base[5]))
+    if not math.isfinite(residual) or residual > (6e-5 if native else 2e-5) or radial_error > (1e-12 if native else 1e-15):
+        raise ValueError(f'stored node frame delta mismatch: {residual:.9g} arcsec/day')
+    return residual
+
+
+def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=False):
     coverage, changed, successes = Counter(), Counter(), Counter()
     request_counts = Counter()
     configuration = None
+    node_context = None
+    node_rows = []
+    native_rows = []
     failures = []
     total = 0
     for a, b in itertools.zip_longest(left, right):
@@ -70,8 +195,13 @@ def replay(lib, left, right, canonical=None):
                 raise ValueError('incomplete canonical corpus')
             if next(left, None) is not None or next(right, None) is not None:
                 raise ValueError('data after trailer')
-            return dict(count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
-                        configurations=dict(request_counts))
+            result = dict(count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
+                          configurations=dict(request_counts))
+            if node_data is not None:
+                result['stored_node_frames'] = node_rows
+            if native_nodes:
+                result['native_node_rates'] = native_rows
+            return result
         if dump(a[:5]) != dump(b[:5]):
             raise ValueError('request identity differs')
         if canonical is not None and dump(a[:5]) != dump(next(canonical, None)):
@@ -88,6 +218,54 @@ def replay(lib, left, right, canonical=None):
         different = dump(old) != dump(new)
         if different:
             changed[key] += 1
+        # This optional oracle has a separate scope from rotation-only
+        # replay. The legacy unframed tangent and angular place are required
+        # to stay unchanged; only its two projected angular rates may differ.
+        if (node_data is not None and (mode in ('leb', 'auto') or native_nodes)
+                and api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut')
+                and 'value' in old):
+            epoch, body, flags = decode(params)
+            if (body == lib.TRUE_NODE and flags & lib.FLG_SPEED
+                    and (flags & (lib.FLG_J2000 | lib.FLG_EQUATORIAL) or native_nodes)
+                    and any(decode(old['value'])[0])):
+                if configuration != (mode, tier):
+                    configure(lib, mode, tier)
+                    configuration = mode, tier
+                    node_context = None
+                if api.startswith('context.'):
+                    if node_context is None:
+                        node_context = lib.EphemerisContext(str(node_data), KERNELS[tier])
+                        node_context.set_topo(*SITE)
+                    source = node_context
+                else:
+                    source = lib
+                tt = sum(source.get_timescale().ut1_jd(epoch)) if api.endswith('_ut') else epoch
+                name = api.removeprefix('context.')
+                if dump(outcome(getattr(source, name), decode(params))) != dump(old):
+                    raise ValueError(f'published node call differs: {key} #{index}')
+                try:
+                    if (set(old) != set(new) or dump(old['warnings']) != dump(new['warnings'])
+                            or shape(old['value']) != shape(new['value'])):
+                        raise ValueError('stored node outcome metadata changed')
+                    before, returned = decode(old['value'])
+                    after, actual = decode(new['value'])
+                    if dump(encode(before[:3])) != dump(encode(after[:3])) or returned != actual:
+                        raise ValueError('stored node place or flags changed')
+                    residual = None
+                    ledger = node_rows
+                    if flags & (lib.FLG_J2000 | lib.FLG_EQUATORIAL):
+                        residual = stored_node_frame_delta(lib, source, tt, flags, before, after)
+                    if residual is None and native_nodes:
+                        residual = stored_node_frame_delta(lib, source, tt, flags, before, after, native=True)
+                        ledger = native_rows
+                    if residual is not None:
+                        ledger.append(dict(case=key, index=index, tt=tt, flags=flags,
+                                           residual_arcsec_day=residual))
+                        successes[key] += 1
+                        continue
+                except ValueError as error:
+                    failures.append(dict(case=key, index=index, message=str(error)))
+                    continue
         # The native transit tail already used the complete equation of the
         # equinoxes before the correction (runtime/api/rise.rs: gast_at_parts).
         # For these explicit native Sun transits, compare exact words rather
@@ -104,6 +282,7 @@ def replay(lib, left, right, canonical=None):
         if configuration != (mode, tier):
             configure(lib, mode, tier)
             configuration = mode, tier
+            node_context = None
         args = decode(params)
         if dump(outcome(getattr(lib, api), args)) != dump(old):
             raise ValueError(f'published wheel cannot reproduce captured call: {key} #{index}')
@@ -157,6 +336,10 @@ def main():
     p.add_argument('--wheel', type=Path, required=True)
     p.add_argument('--candidate-wheel', type=Path, help='authenticate the captured candidate archive')
     p.add_argument('--data', type=Path, required=True)
+    p.add_argument('--stored-node-frames', action='store_true',
+                   help='also qualify the legacy stored true-node frame derivative')
+    p.add_argument('--native-node-rates', action='store_true',
+                   help='also qualify native geometric node stencils and output rates')
     args = p.parse_args()
     with gzip.open(args.baseline, 'rt') as a, gzip.open(args.candidate, 'rt') as b, tempfile.TemporaryDirectory() as tmp:
         left, right = json.loads(next(a)), json.loads(next(b))
@@ -173,9 +356,8 @@ def main():
         normalize = lambda rows: {k: {x:v for x,v in row.items() if x != 'path'} for k,row in rows.items()}
         if dump(normalize(inv)) != dump(normalize(spec['data'])):
             raise ValueError('staged inventory differs from capture')
-        for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_') or key == 'ASSIST_DIR':
-                del os.environ[key]
+        from common import clear_engine_environment
+        clear_engine_environment()
         if spec.get('assist') is not None:
             prepare_assist(args.data, data, spec['assist'])
             os.environ['ASSIST_DIR'] = str(data / 'assist')
@@ -194,7 +376,9 @@ def main():
         for key in ('platform', 'machine', 'python', 'release', 'cpu', 'libc'):
             if left['build'][key] != right['build'][key]:
                 raise ValueError(f'candidate platform mismatch: {key}')
-        result = replay(lib, map(json.loads, a), map(json.loads, b), canonical_requests(dict(spec, data=inv)))
+        result = replay(lib, map(json.loads, a), map(json.loads, b), canonical_requests(dict(spec, data=inv)),
+                        node_data=data if args.stored_node_frames or args.native_node_rates else None,
+                        native_nodes=args.native_node_rates)
         expected_configs = {f'{mode}/{tier}': spec['expected_count']//len(matrix) for mode, tier in matrix}
         if result['count'] != spec['expected_count'] or result['configurations'] != expected_configs:
             raise ValueError('incomplete corpus')

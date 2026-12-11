@@ -13,7 +13,7 @@ import venv
 
 from bitdiff import PROFILES
 from common import (
-    KERNEL_PINS, KERNELS, LEB_TIERS, MANIFEST, MODES, ROOT, SATELLITE_KERNEL, SCHEMA, TIERS,
+    ASSIST_PINS, KERNEL_PINS, KERNELS, LEB_TIERS, MANIFEST, MODES, ROOT, SATELLITE_KERNEL, SCHEMA, TIERS,
     PrerequisiteError, command, digest, dump,
 )
 
@@ -79,23 +79,28 @@ def provision_data(options, root, data, cli, memory_mode, memory_tier):
             f"{SATELLITE_KERNEL}",
             KERNEL_PINS[SATELLITE_KERNEL],
         ))
+    if options.profile in ("full", "auto-edge"):
+        downloads.extend((
+            ("assist/linux_p1550p2650.440", "https://ssd.jpl.nasa.gov/ftp/eph/planets/Linux/de440/linux_p1550p2650.440", ASSIST_PINS["linux_p1550p2650.440"]),
+            ("assist/sb441-n16.bsp", "https://ssd.jpl.nasa.gov/ftp/eph/small_bodies/asteroids_de441/sb441-n16.bsp", ASSIST_PINS["sb441-n16.bsp"]),
+        ))
     for file_name, url, expected in downloads:
         print(f"Downloading and verifying {file_name}", flush=True)
         path = data / file_name
+        path.parent.mkdir(parents=True, exist_ok=True)
         with urllib.request.urlopen(url, timeout=120) as src, path.open("wb") as dest:
             shutil.copyfileobj(src, dest, length=1024 * 1024)
         if digest(path) != expected:
             raise PrerequisiteError(f"downloaded {file_name} does not match its pin")
 
 
-def qualifies_rotation_replay(options, candidate_wheel, comparison):
-    """Only the 4.2.0 stored smoke comparison has a rotation-only scope.
+def qualifies_rotation_replay(options, comparison):
+    """The pinned published baseline and stored smoke profile define the scope.
 
-    Preserve bitdiff's strict receipt; other profiles/versions and failed
-    prerequisites are not silently admitted by this release-specific gate.
+    A later candidate version must pass the same independent field-specific
+    oracle; its version number is not evidence of numerical equivalence.
     """
     return (comparison in (0, 1) and options.profile == 'smoke'
-            and candidate_wheel.name.split('-')[1:2] == ['4.2.0']
             and options.reference_wheel is None and not options.candidate_shared_leb)
 
 
@@ -140,10 +145,10 @@ def main():
             for interpreter, wheel in ((baseline, baseline_wheel), (candidate, candidate_wheel)):
                 subprocess.run([str(interpreter), "-m", "pip", "install", str(wheel), "numpy==2.4.6"],
                                cwd=root, check=True)
-            # The release-specific oracle is a prerequisite, not a fallback
+            # The rotation oracle is a prerequisite, not a fallback
             # installed only after strict comparison. Report unavailable ERFA
             # with the same fail-closed prerequisite receipt as other inputs.
-            if qualifies_rotation_replay(options, candidate_wheel, 0):
+            if qualifies_rotation_replay(options, 0):
                 subprocess.run([str(baseline), '-m', 'pip', 'install', 'pyerfa==2.0.1.5'], cwd=root, check=True)
             provision_data(options, root, data, cli, memory_mode, memory_tier)
         except (PrerequisiteError, OSError, subprocess.CalledProcessError) as exc:
@@ -172,7 +177,7 @@ def main():
         if options.candidate_shared_leb:
             candidate_args.append("--candidate-shared-leb")
         comparison = subprocess.run(candidate_args, cwd=root).returncode
-        if qualifies_rotation_replay(options, candidate_wheel, comparison):
+        if qualifies_rotation_replay(options, comparison):
             report_path = options.output.resolve() / 'comparison.json'
             if not report_path.is_file():
                 return 2
@@ -181,14 +186,21 @@ def main():
                 return 2
             # Only a completed canonical capture can pass the independent
             # field-specific oracle. Never overwrite the strict comparison.
-            receipt = options.output.resolve() / 'rotation-qualification.json'
-            with receipt.open('w', encoding='utf-8') as stream:
-                comparison = subprocess.run([
-                    str(baseline), str(ROOT / 'tools/bench/check_rotation_capture.py'),
-                    '--data', str(data), '--wheel', str(baseline_wheel),
-                    '--candidate-wheel', str(candidate_wheel), '--baseline', str(options.output.resolve() / 'baseline.jsonl.gz'),
-                    '--candidate', str(options.output.resolve() / 'candidate.jsonl.gz'),
-                ], cwd=root, stdout=stream).returncode
+            replay = [
+                str(baseline), str(ROOT / 'tools/bench/check_rotation_capture.py'),
+                '--data', str(data), '--wheel', str(baseline_wheel),
+                '--candidate-wheel', str(candidate_wheel), '--baseline', str(options.output.resolve() / 'baseline.jsonl.gz'),
+                '--candidate', str(options.output.resolve() / 'candidate.jsonl.gz'),
+            ]
+            # Keep the narrower result even when the independently qualified
+            # stored-node tangent introduces additional angular-rate changes.
+            for name, extra in [('rotation-qualification.json', []),
+                                ('stored-frame-qualification.json', ['--stored-node-frames'])]:
+                receipt = options.output.resolve() / name
+                with receipt.open('w', encoding='utf-8') as stream:
+                    comparison = subprocess.run([*replay, *extra], cwd=root, stdout=stream).returncode
+                if comparison not in (0, 1) or not receipt.stat().st_size:
+                    return 2
         if options.profile == "auto-edge":
             control_dir = "reference-control" if options.reference_wheel else "published-control"
             control = subprocess.run([

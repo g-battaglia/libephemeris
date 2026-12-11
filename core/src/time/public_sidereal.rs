@@ -75,8 +75,10 @@ pub(crate) fn mean_deg_and_tt(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Re
 
 /// Public Greenwich apparent sidereal hours with caller-supplied angles.
 /// `eps` and `nut` are degrees. The radians/degrees round-trip precedes the
-/// equation of equinoxes. Infinite obliquity fails at cosine after model-clock
-/// acquisition; NaN angles and model offsets propagate through modulo 24.
+/// principal term of the equation of the equinoxes; the complementary
+/// series uses the same TT observation as the mean rotation. Infinite
+/// obliquity fails at cosine after model-clock acquisition; NaN angles and
+/// model offsets propagate through modulo 24.
 pub(crate) fn hours(
     ut: f64,
     eps: f64,

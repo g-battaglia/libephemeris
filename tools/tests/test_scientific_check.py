@@ -1,10 +1,12 @@
 """Pure reference tests; no astronomical kernel or network is needed."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 spec = spec_from_file_location('scientific_check', Path(__file__).resolve().parents[1]
                                / 'bench/scientific_check.py')
 reference = module_from_spec(spec)

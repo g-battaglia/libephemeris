@@ -1799,7 +1799,11 @@ pub(crate) fn true_lunar_point_state_with_node_step(
     } else {
         return Err(Error::UnknownBody { body_id });
     };
-    let fine = (flags & (FLG_SPEED3 | FLG_TOPOCTR)) != 0;
+    // Native geometric TRUE_NODE does not acquire a site-dependent node.
+    // TOPOCTR alone must not replace its exactly represented dyadic rate
+    // step with the legacy decimal stencil. Keep explicit SPEED3 semantics.
+    let native_node = body_id == TRUE_NODE && node_half_step_days == TRUE_NODE_HALF_STEP_DAYS;
+    let fine = flags & FLG_SPEED3 != 0 || (!native_node && flags & FLG_TOPOCTR != 0);
     let half_step_days = select_true_point_half_step(fine, ordinary_half_step_days)?;
     let raw_at = |jd: f64| -> Result<LunarPosition3, Error> {
         let (r, v) = true_state_at(jd)?;

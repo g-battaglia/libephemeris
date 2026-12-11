@@ -5,7 +5,11 @@ computed outside its runtime. It does not import the application, regenerate
 release fixtures, download files or configure an observer on a network.
 
 Use a new CPython 3.12 environment per wheel with NumPy 2.5.5, jplephem 2.24
-and PyERFA 2.0.1.5. Provision the named DE440s and data-v4 base core in the
+and PyERFA 2.0.1.5 (the `qualification` dependency group also includes mpmath
+for the high-precision GMST reference). Keep the standalone LEB generator
+and its tests in their explicitly pinned 4.0.0b1 runtime environment; installing
+that generator's runtime dependency over the candidate invalidates a wheel
+qualification. Provision the named DE440s and data-v4 base core in the
 standard local data directory. The CLI stages just these two inputs in a
 temporary directory, verifies the staged hashes, and discards inherited engine
 configuration before importing the candidate. It explicitly selects the
@@ -72,8 +76,8 @@ finest meshes in both routes. At the three-hour mesh the stored route found
 Maximum station residuals were 696.365 seconds (stored) and 0.029129 seconds
 (direct), with p95 values of 144.539 and 0.006277 seconds respectively
 (rounded upwards). The direct improvement does not qualify the original stored rates.
-The separate, explicitly selected mean-node C¹ overlay (#101) uses a
-single differentiable curve; see [local LEB groups](../../docs/local-leb-groups.md).
+The separate, explicitly selected C¹ true-node overlay in the mean ecliptic
+uses a single differentiable curve; see [local LEB groups](../../docs/local-leb-groups.md).
 Report counts from the actual installed wheel rather than assuming
 the same count for every sampling grid or route. This counts
 *bracketed* sign changes, not all mathematical extrema, and does not replace
@@ -124,11 +128,17 @@ all successful rotation-sensitive corpus calls, even when the captured words
 are equal. Native Sun upper/lower transit probes retain exact identity: their
 split-clock GAST already includes the complementary terms. Failures are
 reported and return a nonzero status. This replay accepts `smoke`, `leb-medium`, `full`, `auto-edge` and `leb-extended-indexed` without
-IERS and requires matching acquisition policies. For the 4.2.0 release's default
-stored-only smoke profile, `wheel_check.py` retains the strict `comparison.json`
-and requires a successful independent `rotation-qualification.json` whether the
-strict result is identical or different. Other profiles are not automatically accepted by
-this release-specific rule. It regenerates every request
+IERS and requires matching acquisition policies. For the stored-only smoke
+profile against the pinned published 4.0.0 wheel, `wheel_check.py` retains the
+strict `comparison.json` and `rotation-qualification.json`. The combined
+`stored-frame-qualification.json` uses the additional `--stored-node-frames`
+check: the published stored node's unframed tangent is projected by independent
+ERFA long-term poles with the selected nutation derivative, and compared with
+each changed rate. Position words, flags, range derivative and outcome metadata
+must remain invariant. This does not qualify the legacy angular curve as an
+osculating orbit. The gate is tied to the authenticated baseline and request
+scope, not the candidate version; other differences or profiles are not
+automatically accepted. It regenerates every request
 from the authenticated inventory and canonical seed, rather than relying on
 matching captures or counts alone. Exact comparisons preserve encoded types
 (including booleans versus integers). It is not a replacement for
@@ -146,6 +156,12 @@ captures and rotation report in `$R/final-full`, with receipts in `$R`.
 
 ```sh
 B=tools/bench
+"$PUBLISHED_PYTHON" "$B/check_rotation_capture.py" --stored-node-frames --native-node-rates \
+  --data "$D" --wheel "$PUBLISHED_WHEEL" --candidate-wheel "$CANDIDATE_WHEEL" \
+  --baseline "$R/final-full/baseline.jsonl.gz" --candidate "$R/final-full/candidate.jsonl.gz" \
+  > "$R/final-full/all-node-qualification.json"
+# The preceding narrower replay exits 1 for ASSIST rows, which require the
+# separate position/rate oracles below. Other failures remain disqualifying.
 python "$B/extract_full_changed_rows.py" "$R/final-full"
 # In each role's separate, installed wheel environment:
 "$PUBLISHED_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
@@ -154,8 +170,6 @@ python "$B/extract_full_changed_rows.py" "$R/final-full"
   --capture "$R/final-full" --wheel "$PREVIOUS_WHEEL" --role previous > "$R/routes-previous.json"
 "$CANDIDATE_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
   --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --role candidate > "$R/routes-candidate.json"
-"$PUBLISHED_PYTHON" "$B/replay_native_node_frame_delta.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" > "$R/node-frame-delta.json"
 "$PREVIOUS_PYTHON" "$B/replay_rate_oracle.py" --bench "$B" --data "$D" \
   --capture "$R/final-full" --kind assist > "$R/rates-assist-full.json"
 "$CANDIDATE_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
@@ -164,14 +178,18 @@ python "$B/qualify_full_receipts.py" "$R" --output "$R/full-attribution-qualifie
 ```
 
 This exact-corpus gate matches the encoded requests, returned words,
-flags, warnings and traced providers. The native node check predicts the
-stencil change through the historical frame map; it does not certify
-that frame's absolute instantaneous derivative. The ASSIST position oracle
+flags, warnings and traced providers. The native node check reconstructs
+both the geometric stencil change and the varying-frame tangent through
+independent pole rotations. It does not qualify the absolute orbital model.
+The ASSIST position oracle
 shares the unbent finite-light-time ray and independently evaluates the
 corrections; it does not measure absolute orbit uncertainty. The additional
 rate oracle uses multiple fourth-order no-speed grids. Inputs and output
-receipts remain local; the strict bitwise report is not replaced. Run without
-Python's `-O`; the diagnostic scripts use assertions for numerical checks.
+receipts remain local; the strict bitwise report is not replaced. For an
+unchanged ASSIST result, `--assist-evidence` may point to a prior set of
+numerical receipts. The aggregator requires the exact request, full returned
+words, provider trace and authenticated force inputs to match. Run without
+Python's `-O`; the diagnostic scripts reject optimized execution.
 
 ### Explicit local-group profiles
 

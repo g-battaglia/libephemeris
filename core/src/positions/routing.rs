@@ -1714,7 +1714,29 @@ fn local_jpl_lunar_position(
     if flags & FLG_J2000 == 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;
     }
+    let tangent = if body == TRUE_NODE
+        && flags & FLG_SPEED != 0
+        && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0
+    {
+        let (deps, rate) =
+            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+                (
+                    crate::erfa::nut06a(tt)?.1,
+                    crate::erfa::nut06a_obliquity_rate(tt)?,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+        Some(super::horizons_output::true_node_frame(
+            output, tt, flags, deps, rate,
+        )?)
+    } else {
+        None
+    };
     local_jpl_lunar_frame(&mut output, tt, flags)?;
+    if let Some(tangent) = tangent {
+        output[3..5].copy_from_slice(&tangent[3..5]);
+    }
     if flags & FLG_J2000 != 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;
     }

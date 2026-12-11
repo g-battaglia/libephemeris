@@ -485,8 +485,32 @@ impl Session {
                     });
                 }
             }
-            self.crossing_position(jd, body, sample_flags, is_ut)
-                .map(|position| position.values)
+            if let Some((lower, upper)) = bounds {
+                // Reception coverage alone is insufficient: the HELCTR
+                // apparent place may need an emission epoch outside it.
+                // Use an isolated trace scope so the check also works when
+                // the caller has tracing disabled; never admit a model root.
+                let token = crate::trace::start_tracing();
+                let result = self.crossing_position(jd, body, sample_flags, is_ut);
+                let traces = crate::trace::get_trace_results();
+                crate::trace::reset_tracing(token);
+                let position = result?;
+                if traces.get(&body).map(String::as_str) != Some("LEB") {
+                    return Err(Error::LebOutOfRange {
+                        body_id: body,
+                        jd,
+                        start: lower,
+                        end: upper,
+                    });
+                }
+                for (id, source) in traces {
+                    crate::trace::record(id, &source);
+                }
+                Ok(position.values)
+            } else {
+                self.crossing_position(jd, body, sample_flags, is_ut)
+                    .map(|position| position.values)
+            }
         };
         let verify = |time, sample: &mut dyn FnMut(f64, i32) -> Result<[f64; 6], Error>| {
             let actual = sample(time, flags | FLG_HELCTR | FLG_SPEED)?[0];

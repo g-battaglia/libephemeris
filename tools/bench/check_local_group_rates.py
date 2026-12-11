@@ -25,9 +25,8 @@ def main():
     parser.add_argument('--tier', choices=('base','medium','extended'), required=True)
     args = parser.parse_args()
     primary = args.primary.resolve(strict=True)
-    for key in list(os.environ):
-        if key.startswith('LIBEPHEMERIS_'):
-            del os.environ[key]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(primary.parent), LIBEPHEMERIS_CONFIG=str(primary.parent/'absent.toml'),
                       LIBEPHEMERIS_ENV_FILE=str(primary.parent/'absent.env'), LIBEPHEMERIS_LEB_READER='indexed')
     import libephemeris as eph

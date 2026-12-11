@@ -181,8 +181,19 @@ impl crate::engine_api::NativeMinorAssist<'_> {
         tt: f64,
         central_position: [f64; 3],
     ) -> Result<[f64; 3]> {
+        Self::main_position_tt_rate(context, EARTH, tt, central_position)
+    }
+
+    /// Differentiate the same geometric main-image position for an observer
+    /// origin (Earth or Sun), on the actual selected polynomial support.
+    pub(crate) fn main_position_tt_rate(
+        context: &crate::context::EphemerisContext,
+        body: i32,
+        tt: f64,
+        central_position: [f64; 3],
+    ) -> Result<[f64; 3]> {
         let registry = context.spk_registry();
-        let target = local_jpl_target(&JplLeg::new(registry), EARTH)?;
+        let target = local_jpl_target(&JplLeg::new(registry), body)?;
         let clock = |epoch: f64| -> Result<crate::types::TwoPartEpoch> {
             let whole = epoch.floor();
             let fraction = epoch - whole;
@@ -217,7 +228,7 @@ impl crate::engine_api::NativeMinorAssist<'_> {
                 }
                 provider
                     .nodaps_state_two_part(
-                        EARTH,
+                        body,
                         crate::types::TwoPartEpoch {
                             hi: epoch.floor(),
                             lo: epoch - epoch.floor(),

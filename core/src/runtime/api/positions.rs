@@ -1052,7 +1052,13 @@ fn stored_true_point(
             value[0] = (value[0] + nutation.0.to_degrees()).rem_euclid(360.0);
             value[3] += nutation_rate.0.to_degrees();
         }
-        return c1_node_frame(value, tt, flags, nutation.1, nutation_rate.1);
+        return positions::horizons_output::true_node_frame(
+            value,
+            tt,
+            flags,
+            nutation.1,
+            nutation_rate.1,
+        );
     }
     if provider.serving_coord_type(body) != Some(1) {
         // Custom stored ICRS point channels follow their actual channel type;
@@ -1127,7 +1133,30 @@ fn stored_true_point(
             },
         }
     }
-    lunar_point_frame(value, tt, flags, true, stack.nutation_at)
+    let tangent = if body == TRUE_NODE
+        && flags & FLG_SPEED != 0
+        && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0
+    {
+        let (deps, rate) =
+            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+                (
+                    (stack.nutation_at)(tt)?.1,
+                    stack.nutation_rates_rad_day(tt)?.1,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+        Some(positions::horizons_output::true_node_frame(
+            value, tt, flags, deps, rate,
+        )?)
+    } else {
+        None
+    };
+    let mut result = lunar_point_frame(value, tt, flags, true, stack.nutation_at)?;
+    if let Some(tangent) = tangent {
+        result[3..5].copy_from_slice(&tangent[3..5]);
+    }
+    Ok(result)
 }
 
 /// Radius in AU of the Moon's instantaneous conic at its ascending node.
@@ -1239,64 +1268,27 @@ fn fallback_true_point(
         crate::lunar::STORED_TRUE_NODE_HALF_STEP_DAYS,
     )
     .map(|(a, b, c, d, e, f)| [a, b, c, d, e, f])?;
-    lunar_point_frame(value, tt, flags, false, &nutation)
-}
-
-/// Map the tangent of the single C1 curve, keeping the actual output frame
-/// derivative separate from the body polynomial. No side-epoch data read is
-/// needed, including at the curve and nutation-record endpoints.
-fn c1_node_frame(
-    mut value: [f64; 6],
-    tt: f64,
-    flags: i32,
-    deps: f64,
-    deps_rate: f64,
-) -> Result<[f64; 6], Error> {
-    if flags & (FLG_J2000 | FLG_EQUATORIAL) == 0 {
-        return Ok(value);
-    }
-    let mapped = |offset: f64| {
-        let epoch = tt + offset;
-        let lon = value[0] + value[3] * offset;
-        let lat = value[1] + value[4] * offset;
-        let (lon, lat) = if flags & FLG_J2000 != 0 {
-            crate::hypothetical::precess_ecliptic(lon, lat, epoch, 2451545.0)?
-        } else {
-            (lon, lat)
-        };
-        if flags & FLG_EQUATORIAL != 0 {
-            let eps = if flags & FLG_J2000 != 0 {
-                84381.406 / 3600.0
+    let tangent = if body == TRUE_NODE
+        && flags & FLG_SPEED != 0
+        && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0
+    {
+        let (deps, rate) =
+            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+                (nutation(tt)?.1, crate::erfa::nut06a_obliquity_rate(tt)?)
             } else {
-                positions::vondrak_mean_obliquity_deg(epoch)?
-                    + if flags & (FLG_NONUT | FLG_SIDEREAL) == 0 {
-                        (deps + deps_rate * offset).to_degrees()
-                    } else {
-                        0.0
-                    }
+                (0.0, 0.0)
             };
-            positions::cotrans(lon, lat, -eps)
-        } else {
-            Ok((lon, lat))
-        }
+        Some(positions::horizons_output::true_node_frame(
+            value, tt, flags, deps, rate,
+        )?)
+    } else {
+        None
     };
-    let (lon, lat) = mapped(0.0)?;
-    if flags & FLG_SPEED != 0 {
-        // The central tangent is already the exact polynomial derivative.
-        // A fourth-order map of it resolves the epoch-dependent rotation
-        // without differencing neighbouring body or nutation records.
-        let h = 1.0 / 256.0;
-        let a = mapped(-2.0 * h)?;
-        let b = mapped(-h)?;
-        let c = mapped(h)?;
-        let d = mapped(2.0 * h)?;
-        let delta = |x: f64, y: f64| (x - y + 180.0).rem_euclid(360.0) - 180.0;
-        value[3] = (8.0 * delta(c.0, b.0) - delta(d.0, a.0)) / (12.0 * h);
-        value[4] = (8.0 * (c.1 - b.1) - (d.1 - a.1)) / (12.0 * h);
+    let mut result = lunar_point_frame(value, tt, flags, false, &nutation)?;
+    if let Some(tangent) = tangent {
+        result[3..5].copy_from_slice(&tangent[3..5]);
     }
-    value[0] = lon;
-    value[1] = lat;
-    Ok(value)
+    Ok(result)
 }
 
 /// Map ecliptic degrees/AU and daily rates into the requested epoch/equator.

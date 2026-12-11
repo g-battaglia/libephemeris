@@ -14,6 +14,8 @@ import resource
 import sys
 import time
 
+from common import clear_engine_environment
+
 
 def snapshot() -> dict[str, int]:
     usage = resource.getrusage(resource.RUSAGE_SELF)
@@ -35,6 +37,7 @@ def main() -> None:
     if args.samples < 1:
         parser.error("samples must be positive")
     primary = args.primary.resolve(strict=True)
+    clear_engine_environment()
     os.environ.update(
         LIBEPHEMERIS_DATA_DIR=str(primary.parent),
         LIBEPHEMERIS_CONFIG=str(primary.parent / "absent.toml"),

@@ -137,7 +137,6 @@ jobs:
           args: --release --locked --out dist
 
       - name: Test installed wheel on Python 3.12 and 3.14
-        if: github.event_name != 'pull_request'
         shell: bash
         env:
           PYTHON_312: ${{ steps.python312.outputs.python-path }}

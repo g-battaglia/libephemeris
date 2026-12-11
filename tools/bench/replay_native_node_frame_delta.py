@@ -60,9 +60,8 @@ with tempfile.TemporaryDirectory(prefix="native-node-frame-delta-") as tmp:
     actual = prepare(a.data, data, {m for m, _ in spec["matrix"]}, {t for _, t in spec["matrix"]}, companions=True)
     normalize = lambda x: {k: {n: v for n, v in value.items() if n != "path"} for k, value in x.items()}
     assert dump(normalize(actual)) == dump(normalize(spec["data"]))
-    for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_"):
-            del os.environ[k]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e
 

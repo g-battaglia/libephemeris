@@ -5,7 +5,6 @@ Run against an explicitly installed wheel, not an extension from the checkout.
 The SPK supplies the orbital solution; agreement is not an observational bound.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
@@ -14,9 +13,7 @@ DE440S = 'c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2'
 MANIFEST = Path(__file__).resolve().parents[2] / 'core/data/leb2/data-v4-manifest.json'
 
 
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
+from common import digest
 
 
 def orbit(segment, jd, fraction):
@@ -114,9 +111,8 @@ def main():
         shutil.copyfile(root / 'leb/base_core.leb2', data / 'leb/base_core.leb2')
         if digest(data / 'de440s.bsp') != DE440S or digest(data / 'leb/base_core.leb2') != expected:
             raise ValueError('unexpected orbit or core image')
-        for key in list(os.environ):
-            if key.startswith('LIBEPHEMERIS_'):
-                del os.environ[key]
+        from common import clear_engine_environment
+        clear_engine_environment()
         os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data),
                           LIBEPHEMERIS_CONFIG=str(data / 'absent.toml'),
                           LIBEPHEMERIS_ENV_FILE=str(data / 'absent.env'))

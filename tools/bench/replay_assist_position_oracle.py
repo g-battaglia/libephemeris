@@ -30,9 +30,8 @@ with tempfile.TemporaryDirectory(prefix="assist-pos-oracle-") as tmp:
     normal = lambda x: {k: {n: v for n, v in value.items() if n != "path"} for k, value in x.items()}
     assert dump(normal(actual)) == dump(normal(spec["data"]))
     assist = prepare_assist(a.data, data, spec.get('assist'))
-    for k in list(os.environ):
-        if k.startswith("LIBEPHEMERIS_") or k == 'ASSIST_DIR':
-            del os.environ[k]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ['ASSIST_DIR'] = str(data / 'assist')
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"))
     import libephemeris as e

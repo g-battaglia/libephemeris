@@ -1,9 +1,11 @@
 # Four main-belt trajectories, years 1 through 3000
 
-This opt-in experiment builds a standalone LEB2 image for Ceres, Pallas,
-Juno and Vesta. It is not a five-body `extended_asteroids.leb2` replacement.
-Do not rename it to a standard companion filename. It does not publish an
-artifact, replace a release, extend Chiron, or alter automatic data selection.
+The four-body generation step builds a standalone LEB2 image for Ceres,
+Pallas, Juno and Vesta. Do not rename that intermediate to a standard
+companion filename. The separate companion assembly preserves the original
+Chiron channel and is admitted only as part of an explicit authenticated
+[local group](../../docs/local-leb-groups.md). Neither step publishes assets,
+overwrites data-v4, or changes automatic discovery.
 
 ## Inputs and provenance
 

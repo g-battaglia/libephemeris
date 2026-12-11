@@ -43,15 +43,23 @@ impl RawWordStateKey {
 static NEXT_WORD_IMAGE: AtomicU64 = AtomicU64::new(1);
 
 fn issue_word_image_identity(next: &AtomicU64) -> Option<NonZeroU64> {
-    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        if value == 0 {
-            None
-        } else {
-            value.checked_add(1)
+    increment_identity(next, false)
+}
+
+// Preserve the non-wrapping update semantics on both the minimum supported
+// compiler and current stable (where fetch_update was renamed).
+fn increment_identity(counter: &AtomicU64, advance_zero: bool) -> Option<NonZeroU64> {
+    let mut value = counter.load(Ordering::Relaxed);
+    loop {
+        if value == 0 && !advance_zero {
+            return None;
         }
-    })
-    .ok()
-    .and_then(NonZeroU64::new)
+        let next = value.checked_add(1)?;
+        match counter.compare_exchange_weak(value, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return NonZeroU64::new(value),
+            Err(actual) => value = actual,
+        }
+    }
 }
 
 /// Allocate only when an immutable native image binds its own cache.
@@ -421,12 +429,7 @@ const RETAINED_BYTES: usize = std::mem::size_of::<PureCache>()
     + 2 * std::mem::size_of::<AtomicU64>();
 
 fn owned_apparent_identity(counter: &AtomicU64) -> Option<NonZeroU64> {
-    counter
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-            value.checked_add(1)
-        })
-        .ok()
-        .and_then(NonZeroU64::new)
+    increment_identity(counter, true)
 }
 
 /// New immutable Session producer. A clone may share it; rebuilding may not.

@@ -169,13 +169,17 @@ def test_assist_stage_pins_and_overrides_ambient_directory(tmp_path, monkeypatch
 def test_rotation_release_gate_is_narrow():
     from types import SimpleNamespace
     options = SimpleNamespace(profile='smoke', reference_wheel=None, candidate_shared_leb=False)
-    wheel = Path('libephemeris-4.2.0-cp312-abi3-macosx_11_0_arm64.whl')
-    assert wheel_check.qualifies_rotation_replay(options, wheel, 1)
-    assert wheel_check.qualifies_rotation_replay(options, wheel, 0)
-    assert not wheel_check.qualifies_rotation_replay(options, wheel, 2)
-    assert not wheel_check.qualifies_rotation_replay(options, Path('libephemeris-4.3.0-cp312-abi3.whl'), 1)
+    assert wheel_check.qualifies_rotation_replay(options, 1)
+    assert wheel_check.qualifies_rotation_replay(options, 0)
+    assert not wheel_check.qualifies_rotation_replay(options, 2)
+    options.reference_wheel = Path('custom.whl')
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
+    options.reference_wheel = None
+    options.candidate_shared_leb = True
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
+    options.candidate_shared_leb = False
     options.profile = 'full'
-    assert not wheel_check.qualifies_rotation_replay(options, wheel, 1)
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
 
 
 def test_wheel_check_reports_missing_input(tmp_path, monkeypatch):

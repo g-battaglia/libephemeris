@@ -343,8 +343,7 @@ impl Session {
             }
         }
         let main = Main::new(self);
-        let project = |state: &PropagationResult, epoch: f64| -> Result<[f64; 3]> {
-            let position = held_sample(state, epoch, flags, &main, Some((&main, body)))?;
+        let frame = |position: [f64; 3], epoch: f64| -> Result<[f64; 3]> {
             if !apply_output_frame {
                 return Ok(position);
             }
@@ -356,9 +355,31 @@ impl Session {
             )?;
             Ok([value[0], value[1], value[2]])
         };
+        let project = |state: &PropagationResult, epoch: f64| -> Result<[f64; 3]> {
+            frame(
+                held_sample(state, epoch, flags, &main, Some((&main, body)))?,
+                epoch,
+            )
+        };
         let [lon, lat, distance] = project(&central, tt)?;
         let mut rates = [0.0; 3];
-        if flags & FLG_SPEED != 0 {
+        if flags & FLG_SPEED != 0 && flags & FLG_TRUEPOS != 0 {
+            // Preserve the historical central TRUEPOS place, but differentiate
+            // the relative geometric ray directly rather than subtracting
+            // AU-scale absolute positions at each fine stencil epoch.
+            let ray = true_held_ray(&central, tt, flags, &main)?;
+            let angular = support_aware_rates([lon, lat, distance], false, |offset| {
+                let local = std::array::from_fn(|i| ray.position[i] + offset * ray.velocity[i]);
+                frame(orbital_ray_place(local, tt + offset, flags)?, tt + offset).map(Some)
+            })?;
+            rates[..2].copy_from_slice(&angular[..2]);
+            rates[2] = ray
+                .position
+                .iter()
+                .zip(ray.velocity)
+                .map(|(p, v)| p * v / magnitude(ray.position))
+                .sum();
+        } else if flags & FLG_SPEED != 0 {
             let sample = |offset| {
                 let epoch = tt + offset;
                 project(
@@ -648,6 +669,23 @@ fn support_aware_rates(
     check_range: bool,
     mut sample: impl FnMut(f64) -> Result<Option<[f64; 3]>>,
 ) -> Result<[f64; 3]> {
+    // The central place was already acquired successfully. A side-epoch
+    // coverage miss means that stencil is unavailable, not that the central
+    // request is out of range. Other calculation/I/O failures still propagate.
+    let mut sample = |offset| match sample(offset) {
+        Err(error)
+            if matches!(
+                error.primary_error(),
+                Error::EphemerisRange { .. }
+                    | Error::SpkOutOfRange { .. }
+                    | Error::EpochOutOfSegment { .. }
+                    | Error::LebOutOfRange { .. }
+            ) =>
+        {
+            Ok(None)
+        }
+        result => result,
+    };
     let h = POSITION_RATE_STEP_DAYS;
     let mut outer = (sample(-2.0 * h)?, sample(2.0 * h)?);
     let mut previous = None;
@@ -753,6 +791,57 @@ pub fn assist_minor_sample(
     ephemeris: &dyn AssistMinorEphemeris,
 ) -> Result<[f64; 3]> {
     held_sample(state, tt, flags, ephemeris, None)
+}
+
+/// Geometric held-state ray and its TT tangent in the fixed orbital axes.
+/// The central subtraction/rotation follows `held_sample` exactly.
+fn true_held_ray(
+    state: &PropagationResult,
+    tt: f64,
+    flags: i32,
+    main: &Main<'_>,
+) -> Result<CartesianState> {
+    let mut position = [state.x, state.y, state.z];
+    let mut velocity = [state.vx, state.vy, state.vz];
+    if flags & FLG_HELCTR != 0 {
+        return Ok(CartesianState { position, velocity });
+    }
+    let sun = main.sun_position(tt)?;
+    let sun_rate =
+        super::NativeMinorAssist::main_position_tt_rate(&main.session.ctx, SUN, tt, sun)?;
+    if flags & FLG_BARYCTR != 0 {
+        let shift = crate::spk::icrs_to_ecliptic_j2000(sun);
+        let rate = crate::spk::icrs_to_ecliptic_j2000(sun_rate);
+        for i in 0..3 {
+            position[i] += shift[i];
+            velocity[i] += rate[i];
+        }
+    } else {
+        let earth = main.earth_position(tt)?;
+        let earth_rate =
+            super::NativeMinorAssist::earth_position_tt_rate(&main.session.ctx, tt, earth)?;
+        let site = main.site(tt, flags)?;
+        let earth = if let Some(site) = site {
+            std::array::from_fn(|i| earth[i] + site.position[i])
+        } else {
+            earth
+        };
+        let site_rate = if site.is_some() {
+            main.site_rate(tt)?
+        } else {
+            [0.0; 3]
+        };
+        let observer =
+            crate::spk::icrs_to_ecliptic_j2000(std::array::from_fn(|i| earth[i] - sun[i]));
+        let observer_rate = crate::spk::icrs_to_ecliptic_j2000(std::array::from_fn(|i| {
+            earth_rate[i] + site_rate[i] - sun_rate[i]
+        }));
+        for i in 0..3 {
+            position[i] -= observer[i];
+            velocity[i] -= observer_rate[i];
+        }
+    }
+    Ok(CartesianState { position, velocity })
 }
 
 // The standalone low-level projection has no site or deflector directory.
@@ -2259,6 +2348,27 @@ mod tests {
             assert!((rates[0] - 2.0).abs() < 2.5e-7, "{rates:?}");
             assert!((rates[1] + 0.1).abs() < 2.5e-7, "{rates:?}");
             assert!((rates[2] - 0.01).abs() < 1e-10, "{rates:?}");
+        }
+    }
+
+    #[test]
+    fn rate_stencil_uses_available_side_at_kernel_edge() {
+        for sign in [-1.0, 1.0] {
+            let rates = support_aware_rates([10.0, 0.0, 1.0], true, |t| {
+                if t * sign < 0.0 {
+                    return Err(Error::LebOutOfRange {
+                        body_id: 17,
+                        jd: J2000 + t,
+                        start: J2000,
+                        end: J2000 + 1.0,
+                    });
+                }
+                Ok(Some([10.0 + 0.2 * t, -0.3 * t, 1.0 + 0.01 * t]))
+            })
+            .unwrap();
+            for (actual, expected) in rates.into_iter().zip([0.2, -0.3, 0.01]) {
+                assert!((actual - expected).abs() < 1e-9, "{rates:?}");
+            }
         }
     }
 

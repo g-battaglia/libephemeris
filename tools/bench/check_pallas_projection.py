@@ -71,9 +71,8 @@ def main():
         if digest(root / name) != sha:
             raise ValueError(f"unexpected input identity: {name}")
     import os
-    for key in list(os.environ):
-        if key.startswith('LIBEPHEMERIS_') or key == 'ASSIST_DIR':
-            del os.environ[key]
+    from common import clear_engine_environment
+    clear_engine_environment()
     os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), ASSIST_DIR=str(root / "assist"),
                       LIBEPHEMERIS_CONFIG=str(root / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(root / "absent.env"))
     import libephemeris as eph

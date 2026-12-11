@@ -36,6 +36,11 @@ ASSIST_PINS = {
     "linux_p1550p2650.440": "29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062",
     "sb441-n16.bsp": "919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90",
 }
+# Qualification tools deliberately use assertions as fail-closed gates.
+# Never allow optimized Python to erase them.
+if not __debug__:
+    raise RuntimeError('scientific qualification requires Python without -O')
+
 RUST_SOURCE = re.compile(rb"[/\\]rustc[/\\]([0-9a-f]{40})[/\\]")
 
 
@@ -101,6 +106,13 @@ def identity(wheel=None, commit=None, build_options=None):
         "build_options": build_options,
         "wheel": wheel_info,
     }
+
+
+def clear_engine_environment():
+    """Discard ambient provider and engine configuration before importing a wheel."""
+    for key in tuple(os.environ):
+        if key.startswith('LIBEPHEMERIS_') or key == 'ASSIST_DIR':
+            del os.environ[key]
 
 
 def environment(data):
