@@ -227,12 +227,13 @@ fn native_source_result<R>(result: Result<R>, source: &'static str) -> Result<R>
 impl StateFrame {
     /// Classify a stored `coord_type`. Any other value is
     /// [`Error::LebCorrupt`] (decode accepts any `u32`, but the
-    /// calculation path only serves the five inventoried channels).
+    /// calculation path only serves the inventoried channels).
     pub fn from_coord_type(coord_type: u32) -> Result<Self> {
         match coord_type {
             COORD_ICRS_BARY => Ok(Self::IcrsBarycentric),
             COORD_ICRS_BARY_SYSTEM => Ok(Self::IcrsSystemBarycenter),
             COORD_ECLIPTIC => Ok(Self::EclipticDirect),
+            COORD_NODE_MEAN => Ok(Self::MeanEclipticTrueNode),
             COORD_GEO_ECLIPTIC => Ok(Self::GeocentricEcliptic),
             COORD_HELIO_ECL_RETIRED => Ok(Self::HeliocentricEclipticRetired),
             other => Err(Error::LebCorrupt {
@@ -251,9 +252,10 @@ impl StateFrame {
     pub fn position_units(self) -> [&'static str; 3] {
         match self {
             Self::IcrsBarycentric | Self::IcrsSystemBarycenter => ["AU", "AU", "AU"],
-            Self::EclipticDirect | Self::GeocentricEcliptic | Self::HeliocentricEclipticRetired => {
-                ["deg", "deg", "AU"]
-            }
+            Self::EclipticDirect
+            | Self::MeanEclipticTrueNode
+            | Self::GeocentricEcliptic
+            | Self::HeliocentricEclipticRetired => ["deg", "deg", "AU"],
         }
     }
 
@@ -261,9 +263,10 @@ impl StateFrame {
     pub fn velocity_units(self) -> [&'static str; 3] {
         match self {
             Self::IcrsBarycentric | Self::IcrsSystemBarycenter => ["AU/day", "AU/day", "AU/day"],
-            Self::EclipticDirect | Self::GeocentricEcliptic | Self::HeliocentricEclipticRetired => {
-                ["deg/day", "deg/day", "AU/day"]
-            }
+            Self::EclipticDirect
+            | Self::MeanEclipticTrueNode
+            | Self::GeocentricEcliptic
+            | Self::HeliocentricEclipticRetired => ["deg/day", "deg/day", "AU/day"],
         }
     }
 }
@@ -335,6 +338,12 @@ pub(super) fn build_state(
     offset_at: impl Fn(f64) -> Option<[f64; 3]>,
 ) -> Result<GeometricState> {
     let frame = StateFrame::from_coord_type(entry.coord_type)?;
+    if frame == StateFrame::MeanEclipticTrueNode && body_id != TRUE_NODE {
+        return Err(Error::LebCorrupt {
+            what: format!("mean-ecliptic true-node channel used by body {body_id}"),
+            offset: 0,
+        });
+    }
     let ([p0, p1, p2], [v0, v1, v2]) = match (pos, vel) {
         ([p0, p1, p2], [v0, v1, v2]) => ([*p0, *p1, *p2], [*v0, *v1, *v2]),
         _ => {

@@ -62,6 +62,51 @@ def test_unrelated_body_is_rejected(tmp_path):
     assert compare(old, new, node=False, belt=True)['failures']
 
 
+@pytest.mark.parametrize('change', ['source', 'added', 'removed'])
+def test_unrelated_provider_transition_is_rejected(tmp_path, change):
+    old, new = captures(tmp_path)
+    # Keep the requested Ceres provider LEB; only an auxiliary body's
+    # trace changes. Numerical changes close to the overlay are no excuse.
+    for path, role in ((old, 'old'), (new, 'new')):
+        with gzip.open(path, 'rt') as stream:
+            lines = stream.readlines()
+        row = json.loads(lines[1])
+        if change != 'added' or role == 'new':
+            row[6]['1'] = 'Analytical' if role == 'new' and change == 'source' else 'LEB'
+        if change == 'removed' and role == 'new':
+            del row[6]['1']
+        lines[1] = json.dumps(row) + '\n'
+        with gzip.open(path, 'wt') as stream:
+            stream.writelines(lines)
+    assert compare(old, new, node=False, belt=True)['failures']
+
+
+def test_node_trace_only_change_is_rejected(tmp_path):
+    old, new = captures(tmp_path, change_body=11)
+    with gzip.open(old, 'rt') as stream:
+        header, first, _, _ = map(json.loads, stream)
+    header['input_spec']['expected_count'] = 1
+    for path, moon_source in ((old, 'LEB'), (new, 'Analytical')):
+        first[6] = {'11': 'LEB', '1': moon_source}
+        with gzip.open(path, 'wt') as stream:
+            stream.write('\n'.join(map(json.dumps, (header, first, {'count': 1}))) + '\n')
+    receipt = compare(old, new, node=True, belt=False)
+    assert receipt['changes'] == 1
+    assert receipt['failures'][0]['reason'] == 'unexpected provider transition'
+
+
+@pytest.mark.parametrize('source, accepted', [('Keplerian', True), ('Analytical', False)])
+def test_only_declared_requested_body_transition_is_allowed(tmp_path, source, accepted):
+    old, new = captures(tmp_path)
+    with gzip.open(old, 'rt') as stream:
+        header, *rows, trailer = map(json.loads, stream)
+    for row in rows:
+        row[6] = {str(row[4]['tuple'][1]): source}
+    with gzip.open(old, 'wt') as stream:
+        stream.write('\n'.join(map(json.dumps, (header, *rows, trailer))) + '\n')
+    assert (not compare(old, new, node=False, belt=True)['failures']) == accepted
+
+
 def test_flag_change_is_rejected(tmp_path):
     old, new = captures(tmp_path, changed_flag=True)
     assert compare(old, new, node=False, belt=True)['failures']

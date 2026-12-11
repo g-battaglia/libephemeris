@@ -16,7 +16,10 @@ def test_invariants_and_complete_trailer(replay):
     row = ['leb', 'base', 0, 'calc', encode((2451545., 0, 2)),
            {'value': encode((1., 2)), 'warnings': []}]
     end = {'count': 1, 'coverage': {'leb/base/calc': 1}}
-    assert replay.replay(None, iter([row, end]), iter([row, end]))['failures'] == []
+    receipt = replay.replay(None, iter([row, end]), iter([row, end]))
+    assert receipt['failures'] == []
+    assert receipt['compared_rows'] == 1
+    assert receipt['baseline_reexecuted_rows'] == receipt['candidate_reexecuted_rows'] == 0
     altered = row[:-1] + [{'value': encode((1., 3)), 'warnings': []}]
     assert len(replay.replay(None, iter([row, end]), iter([altered, end]))['failures']) == 1
     with pytest.raises(ValueError, match='trailer'):
@@ -25,6 +28,27 @@ def test_invariants_and_complete_trailer(replay):
         wrong_request = row.copy()
         wrong_request[2] = 1
         replay.replay(None, iter([row, end]), iter([wrong_request, end]))
+
+
+def test_release_replay_requires_candidate_archive(replay, monkeypatch, capsys):
+    monkeypatch.setattr('sys.argv', ['check_rotation_capture.py', '--baseline', 'missing.gz',
+                                    '--candidate', 'missing.gz', '--wheel', 'baseline.whl', '--data', '.'])
+    with pytest.raises(SystemExit) as result:
+        replay.main()
+    assert result.value.code == 2
+    assert '--candidate-wheel' in capsys.readouterr().err
+
+
+def test_candidate_archive_digest_is_mandatory_and_matches(replay, tmp_path):
+    archive = tmp_path / 'candidate.whl'
+    archive.write_bytes(b'candidate')
+    header = {'build': {'wheel': {'sha256': replay.digest(archive)}}}
+    assert replay.authenticate_candidate_archive(header, archive) == replay.digest(archive)
+    archive.write_bytes(b'other candidate')
+    with pytest.raises(ValueError, match='candidate archive differs'):
+        replay.authenticate_candidate_archive(header, archive)
+    with pytest.raises(ValueError, match='candidate archive differs'):
+        replay.authenticate_candidate_archive({'build': {'wheel': None}}, archive)
 
 
 def test_profile_and_reader_mismatch_are_rejected(replay):
@@ -132,6 +156,9 @@ def test_corrected_sidereal_delta_rejects_wrong_sign_units_or_double_application
         changed = row[:-1] + [{'value': encode(value), 'warnings': []}]
         return replay.replay(Published(), iter([row, end]), iter([changed, end]))
 
-    assert not result(before + delta)['failures']
+    receipt = result(before + delta)
+    assert not receipt['failures']
+    assert receipt['compared_rows'] == receipt['baseline_reexecuted_rows'] == 1
+    assert receipt['candidate_reexecuted_rows'] == 0
     for invalid in (before, before - delta, before + 2*delta, before + 15*delta):
         assert len(result(invalid)['failures']) == 1

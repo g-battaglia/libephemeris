@@ -116,6 +116,11 @@ fn frame_classification_pins_all_channels() {
         StateFrame::from_coord_type(COORD_HELIO_ECL_RETIRED).unwrap(),
         StateFrame::HeliocentricEclipticRetired
     );
+    let node = StateFrame::from_coord_type(crate::leb::COORD_NODE_MEAN).unwrap();
+    assert_eq!(node, StateFrame::MeanEclipticTrueNode);
+    assert!(!node.is_icrs());
+    assert_eq!(node.position_units(), ["deg", "deg", "AU"]);
+    assert_eq!(node.velocity_units(), ["deg/day", "deg/day", "AU/day"]);
     assert!(matches!(
         StateFrame::from_coord_type(LEB2_BODY_ENTRY_SIZE as u32).unwrap_err(),
         Error::LebCorrupt { .. }
@@ -135,6 +140,109 @@ fn frame_classification_pins_all_channels() {
         StateFrame::GeocentricEcliptic.velocity_units(),
         ["deg/day", "deg/day", "AU/day"]
     );
+}
+
+#[test]
+fn callback_free_lunar_reducer_accepts_mean_ecliptic_node() {
+    // The selected nutation feed is intentionally non-ERFA and varies with
+    // TT, so a missing or duplicate correction is visible in both the
+    // position and the outer SPEED stencil. No optional ephemeris is needed.
+    const TT: f64 = 2451545.0;
+    let nutation = |tt: f64| Ok(((0.25 + 0.01 * (tt - TT)).to_radians(), 0.0));
+    struct LunarProvider {
+        mean_channel: bool,
+    }
+    impl StateProvider for LunarProvider {
+        fn provider_name(&self) -> &'static str {
+            "test/lunar-node-frames"
+        }
+        fn has_body(&self, body: i32) -> bool {
+            matches!(body, SUN | EARTH | MOON | TRUE_NODE)
+        }
+        fn body_coverage(&self, body: i32) -> Option<(f64, f64)> {
+            self.has_body(body).then_some((TT - 10.0, TT + 10.0))
+        }
+        fn serving_coord_type(&self, body: i32) -> Option<u32> {
+            self.has_body(body).then_some(if body == TRUE_NODE {
+                if self.mean_channel {
+                    crate::leb::COORD_NODE_MEAN
+                } else {
+                    COORD_ECLIPTIC
+                }
+            } else {
+                COORD_ICRS_BARY
+            })
+        }
+        fn serving_entry_snapshot(&self, body: i32) -> Result<EntrySnapshot> {
+            Ok(EntrySnapshot {
+                coord_type: self
+                    .serving_coord_type(body)
+                    .ok_or(Error::LebBodyNotFound { body_id: body })?,
+            })
+        }
+        fn eval_raw(&self, body: i32, tt: f64) -> Result<(Vec<f64>, Vec<f64>)> {
+            let d = tt - TT;
+            let (p, v) = match body {
+                SUN => ([0.0; 3], [0.0; 3]),
+                EARTH => ([1.0, 0.017 * d, 0.0], [0.0, 0.017, 0.0]),
+                MOON => (
+                    [1.00257, 0.01755 * d, 0.0002 + 0.00005 * d],
+                    [0.0, 0.01755, 0.00005],
+                ),
+                TRUE_NODE => {
+                    let (shift, rate) = if self.mean_channel {
+                        (0.0, 0.0)
+                    } else {
+                        (0.25 + 0.01 * d, 0.01)
+                    };
+                    (
+                        [120.0 - 0.2 * d + shift, 0.0, 0.0025],
+                        [-0.2 + rate, 0.0, 0.0],
+                    )
+                }
+                _ => return Err(Error::LebBodyNotFound { body_id: body }),
+            };
+            Ok((p.to_vec(), v.to_vec()))
+        }
+        fn eval_raw_two_part(&self, body: i32, tt: TwoPartEpoch) -> Result<(Vec<f64>, Vec<f64>)> {
+            self.eval_raw(body, tt.value())
+        }
+    }
+    let legacy = LunarProvider {
+        mean_channel: false,
+    };
+    let c1 = LunarProvider { mean_channel: true };
+    let raw = c1.geometric_state(TRUE_NODE, TT).unwrap();
+    assert_eq!(raw.frame(), StateFrame::MeanEclipticTrueNode);
+    assert_eq!(raw.pos(), [120.0, 0.0, 0.0025]);
+    assert_eq!(raw.vel(), [-0.2, 0.0, 0.0]);
+    assert!(matches!(
+        serving_channel_gate(&c1, TRUE_NODE),
+        Err(Error::SealedChannelNotServed { .. })
+    ));
+    let dt = TT - crate::time::default_timescale_ut1_from_tt(TT).unwrap();
+    let delta = |_: f64| Ok(dt);
+    let old_serving = SealedServing::new(&legacy, &nutation);
+    let new_serving = SealedServing::new(&c1, &nutation);
+    let old = crate::orbital::SealedOrbitalServing::new(&old_serving, &delta);
+    let new = crate::orbital::SealedOrbitalServing::new(&new_serving, &delta);
+    for (flags, expected, rate) in [
+        (FLG_SPEED | FLG_NONUT, 120.0, -0.2),
+        (FLG_SPEED, 120.25, -0.19),
+    ] {
+        let legacy_state = old
+            .nod_aps_tt(MOON, TT, crate::constants::NODBIT_OSCU, flags)
+            .unwrap();
+        let c1_state = new
+            .nod_aps_tt(MOON, TT, crate::constants::NODBIT_OSCU, flags)
+            .unwrap();
+        assert!((legacy_state[0][0] - expected).abs() < 1e-10);
+        assert!((c1_state[0][0] - expected).abs() < 1e-10);
+        assert!((c1_state[0][3] - rate).abs() < 1e-5);
+        for (a, b) in legacy_state.iter().flatten().zip(c1_state.iter().flatten()) {
+            assert!((a - b).abs() < 1e-8, "legacy {a}, C1 {b}, flags {flags}");
+        }
+    }
 }
 
 #[test]

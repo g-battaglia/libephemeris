@@ -62,8 +62,8 @@ use crate::context::{EffectiveNetworkPolicy, EphemerisContext, Observer, Provide
 use crate::errors::{Error, Result};
 use crate::leb::{
     BodyEntry, COORD_ECLIPTIC, COORD_GEO_ECLIPTIC, COORD_HELIO_ECL_RETIRED, COORD_ICRS_BARY,
-    COORD_ICRS_BARY_SYSTEM, CompositeIndex, FileIndex, LebFile, LebTier, TieredIndex,
-    eval_body_center, file_tier, is_system_barycenter_channel,
+    COORD_ICRS_BARY_SYSTEM, COORD_NODE_MEAN, CompositeIndex, FileIndex, LebFile, LebTier,
+    TieredIndex, eval_body_center, file_tier, is_system_barycenter_channel,
 };
 use crate::spk::{ChebState, NaifBaseProvider, SpkRegistry};
 use crate::time::{DeltaTConfig, DeltaTModel, deltat_with_config};
@@ -87,6 +87,10 @@ pub enum StateFrame {
     /// with longitude wrapped to `[0, 360)`; rates in deg/day, deg/day,
     /// AU/day.
     EclipticDirect,
+    /// `COORD_NODE_MEAN` (5): true osculating lunar node in the mean
+    /// ecliptic of date, with the same spherical units as EclipticDirect.
+    /// This is a distinct channel; it has not had nutation applied.
+    MeanEclipticTrueNode,
     /// `COORD_GEO_ECLIPTIC` (3): geocentric ecliptic, same component
     /// layout and units as [`StateFrame::EclipticDirect`].
     GeocentricEcliptic,

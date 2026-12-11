@@ -119,9 +119,17 @@ uses the published interpreter and pinned staged inputs:
 
 ```sh
 "$PUBLISHED_PYTHON" tools/bench/check_rotation_capture.py --data "$D" \
-  --wheel "$PUBLISHED_WHEEL" --baseline baseline.jsonl.gz \
-  --candidate candidate.jsonl.gz
+  --wheel "$PUBLISHED_WHEEL" --candidate-wheel "$CANDIDATE_WHEEL" \
+  --baseline baseline.jsonl.gz --candidate candidate.jsonl.gz
 ```
+
+Both archives are mandatory. The candidate archive digest must match the
+capture header; this does not execute the candidate anew. The receipt records
+`compared_rows`, `baseline_reexecuted_rows` (distinct captured requests invoked
+on the installed published wheel), `baseline_reexecuted_by_api` and
+`candidate_reexecuted_rows` (zero here). Additional oracle evaluations are not
+counted as reexecuted corpus rows. A fresh candidate capture or the separate
+changed-route replay is needed to demonstrate actual candidate execution.
 
 This checks all aligned request indices, metadata and trailers; it predicts
 all successful rotation-sensitive corpus calls, even when the captured words
@@ -221,8 +229,13 @@ python tools/bench/check_local_group_rates.py --receipt "$OUT/qualification.json
 For the belt-only group use `--belt` instead of `--node` and omit the two
 node checks; for the combined group use both switches. Use a fresh output
 directory for each group/tier/reader/run, because captures refuse overwrite. The comparator records every changed result and
-checks that unrelated requests, flags, warnings, and serving traces are
-preserved. The numbered Ceres alias must match its named-body request in
+checks that unrelated requests, flags, warnings, and the entire serving trace
+map are preserved. The only admitted provider transitions are the requested
+belt body's `Keplerian` to `LEB`, or the requested true node's `Skyfield` to
+`LEB` in Auto, with successful outcomes on both sides. All other provider
+changes (including auxiliary trace key additions/removals) require a separate
+explicit policy and cannot pass this comparator implicitly.
+The numbered Ceres alias must match its named-body request in
 both captures. The node reference and rate-consistency tools have distinct
 scientific contracts; neither is an absolute apparent-place reference.
 

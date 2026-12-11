@@ -79,6 +79,12 @@ def qualify(root, capture, evidence):
         assert assist, 'full capture must authenticate ASSIST force data'
         assert all(packet.get('assist') == assist for packet in (*route_packets.values(), *original_packets.values(), position_packet, rate_packet))
         assert ah['build']['wheel']['sha256'] == PUBLISHED
+        for packet in (receipt, strict_rotation):
+            # A capture-only receipt cannot qualify release artifacts.
+            assert packet['baseline_wheel_sha256'] == ah['build']['wheel']['sha256']
+            assert packet['candidate_wheel_sha256'] == bh['build']['wheel']['sha256']
+            assert packet['compared_rows'] == packet['count']
+            assert packet['candidate_reexecuted_rows'] == 0
         for role, header in (('baseline', ah), ('candidate', bh)):
             assert all(route_packets[role]['build'][field] == header['build'][field]
                        for field in ('wheel', 'extension_sha256', 'platform', 'machine', 'python'))

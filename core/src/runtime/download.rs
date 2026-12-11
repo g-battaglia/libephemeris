@@ -2266,21 +2266,25 @@ mod tests {
 
     #[test]
     fn local_group_pins_and_sizes_match_construction_manifest() {
-        let manifest: serde_json::Value =
-            serde_json::from_str(include_str!("../../data/leb2/local-groups-v1.json")).unwrap();
+        // Cargo packages core/data separately. This compact fixture is
+        // included in the core crate; the repository's generator tests
+        // verify its exact projection of both authoritative manifests.
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/local-group-pins.json"))
+                .unwrap();
+        let manifest = &pins["local"];
+        let v4 = &pins["retained"];
         assert_eq!(
             manifest["groups"].as_object().unwrap().len(),
             LOCAL_LEB_GROUPS.len()
         );
-        let v4: serde_json::Value =
-            serde_json::from_str(include_str!("../../data/leb2/data-v4-manifest.json")).unwrap();
         for group in LOCAL_LEB_GROUPS {
             for (name, pin) in group.members().unwrap() {
                 let suffix = name.strip_prefix(group.prefix).unwrap();
                 if suffix == "_node.leb2" || (suffix == "_asteroids.leb2" && group.belt.is_some()) {
                     continue;
                 }
-                let original = &v4["files"][format!("{}{suffix}", group.tier)];
+                let original = &v4[format!("{}{suffix}", group.tier)];
                 assert_eq!(original["sha256"], pin);
                 let size = original["size"].as_u64().unwrap();
                 assert!(local_leb_size_may_match(&name, size));

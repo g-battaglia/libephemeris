@@ -17,8 +17,11 @@ independent fit of speed to a different position. Shared endpoints constrain
 value and tangent. See `tools/bench/node_curve_generate.py` and
 `tools/bench/node_tier_reference_trial.py`.
 
-Coordinate type 5 is specific to the mean osculating node; old readers cannot
-serve it as the previous true-ecliptic channel. The selected group's original
+Coordinate type 5 is specific to the true osculating node in the mean ecliptic;
+old readers cannot serve it as the previous true-ecliptic channel. Rust raw
+geometric states identify it as `StateFrame::MeanEclipticTrueNode`; the
+callback-free lunar node/apse reducer converts to true ecliptic only when
+requested. The selected group's original
 nutation series supplies the true-frame correction and its derivative.
 The radius is from the same C1 curve. The original data-v4 channel remains
 unchanged when no local group is selected. All accuracy statements here
@@ -71,6 +74,10 @@ verify the active file and per-body interval. New local groups admit all
 pinned members together. The node overlay is attached first and owns body 11;
 all other bodies retain their original file owner. Selecting a named member
 instead of the group's primary or mixing old and new members is rejected.
+A failure to admit the declared group is a configuration/data error, even in
+Auto: no partial group is served in its place. After successful admission,
+a single request outside the selected body's apparent support follows the
+ordinary provider and strict-precision policies described above.
 Older software does not recognize the new group as reviewed data. In the
 compatibility probe, the previous integrated runtime read the explicitly
 named belt companion as unreviewed data, but selected the original node

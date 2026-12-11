@@ -39,6 +39,16 @@ def test_local_group_pins_do_not_replace_download_manifest():
             assert local['belt']['sha256'] in rust
 
 
+def test_packaged_core_fixture_matches_both_authoritative_manifests():
+    local = json.loads(local_groups.LOCAL.read_text())
+    v4 = json.loads(local_groups.V4.read_text())['files']
+    fixture = json.loads((local_groups.ROOT / 'core/tests/fixtures/local-group-pins.json').read_text())
+    names = {f'{tier}_{kind}.leb2' for tier in ('base', 'medium', 'extended')
+             for kind in ('core', 'apogee', 'asteroids', 'exotics')}
+    retained = {name: {key: v4[name][key] for key in ('sha256', 'size')} for name in names}
+    assert fixture == {'local': local, 'retained': retained}
+
+
 def test_stage_verifies_private_bytes_and_rejects_missing_or_mixed(tmp_path, monkeypatch):
     data = tmp_path/'data'; (data/'leb').mkdir(parents=True)
     members = {}

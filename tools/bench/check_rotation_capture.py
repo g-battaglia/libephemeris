@@ -178,6 +178,7 @@ def stored_node_frame_delta(lib, source, tt, flags, before, after, *, native=Fal
 
 def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=False):
     coverage, changed, successes = Counter(), Counter(), Counter()
+    baseline_calls = Counter()
     request_counts = Counter()
     configuration = None
     node_context = None
@@ -196,7 +197,9 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
             if next(left, None) is not None or next(right, None) is not None:
                 raise ValueError('data after trailer')
             result = dict(count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
-                          configurations=dict(request_counts))
+                          configurations=dict(request_counts), compared_rows=total,
+                          baseline_reexecuted_rows=sum(baseline_calls.values()),
+                          baseline_reexecuted_by_api=dict(baseline_calls), candidate_reexecuted_rows=0)
             if node_data is not None:
                 result['stored_node_frames'] = node_rows
             if native_nodes:
@@ -241,6 +244,7 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
                     source = lib
                 tt = sum(source.get_timescale().ut1_jd(epoch)) if api.endswith('_ut') else epoch
                 name = api.removeprefix('context.')
+                baseline_calls[key] += 1
                 if dump(outcome(getattr(source, name), decode(params))) != dump(old):
                     raise ValueError(f'published node call differs: {key} #{index}')
                 try:
@@ -284,6 +288,7 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
             configuration = mode, tier
             node_context = None
         args = decode(params)
+        baseline_calls[key] += 1
         if dump(outcome(getattr(lib, api), args)) != dump(old):
             raise ValueError(f'published wheel cannot reproduce captured call: {key} #{index}')
         before = decode(old['value'])
@@ -329,12 +334,22 @@ def profile_configuration(left, right):
     return modes, ('base', 'medium', 'extended') if extended else tiers, reader
 
 
+def authenticate_candidate_archive(header, archive):
+    """Bind the candidate capture to the supplied archive; do not claim a replay."""
+    actual = digest(archive)
+    record = header['build'].get('wheel') or {}
+    if record.get('sha256') != actual:
+        raise ValueError('candidate archive differs from capture')
+    return actual
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--baseline', type=Path, required=True)
     p.add_argument('--candidate', type=Path, required=True)
     p.add_argument('--wheel', type=Path, required=True)
-    p.add_argument('--candidate-wheel', type=Path, help='authenticate the captured candidate archive')
+    p.add_argument('--candidate-wheel', type=Path, required=True,
+                   help='authenticate the captured candidate archive (not a candidate execution)')
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--stored-node-frames', action='store_true',
                    help='also qualify the legacy stored true-node frame derivative')
@@ -345,10 +360,7 @@ def main():
         left, right = json.loads(next(a)), json.loads(next(b))
         modes, tiers, reader = profile_configuration(left, right)
         spec = left['spec']
-        if args.candidate_wheel is not None:
-            record = right['build'].get('wheel') or {}
-            if record.get('sha256') != digest(args.candidate_wheel):
-                raise ValueError('candidate archive differs from capture')
+        candidate_sha = authenticate_candidate_archive(right, args.candidate_wheel)
         matrix = spec['matrix']
         data = Path(tmp)
         inv = prepare(args.data, data, modes, tiers,
@@ -382,7 +394,10 @@ def main():
         expected_configs = {f'{mode}/{tier}': spec['expected_count']//len(matrix) for mode, tier in matrix}
         if result['count'] != spec['expected_count'] or result['configurations'] != expected_configs:
             raise ValueError('incomplete corpus')
-        print(json.dumps(dict(result, baseline_sha256=digest(args.baseline), candidate_sha256=digest(args.candidate))))
+        print(json.dumps(dict(result, baseline_sha256=digest(args.baseline),
+                              candidate_sha256=digest(args.candidate),
+                              baseline_wheel_sha256=build['wheel']['sha256'],
+                              candidate_wheel_sha256=candidate_sha), allow_nan=False))
         if result['failures']:
             raise SystemExit(1)
 

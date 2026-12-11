@@ -121,12 +121,13 @@ cargo package --locked --all-features -p libephemeris-core-data -p libephemeris-
 .venv/bin/maturin sdist --out dist
 uv build --out-dir dist/offline-tools tools/leb_generation
 .venv/bin/python -m twine check --strict dist/*.whl dist/*.tar.gz dist/offline-tools/*
-.venv/bin/python tools/release/check_archives.py dist/*.whl dist/*.tar.gz target/package/*.crate
+.venv/bin/python tools/release/check_archives.py --compile-core-tests dist/*.whl dist/*.tar.gz target/package/*.crate
 ```
 
 Each compressed crate must be below 10,485,760 bytes. Do not remove data or add
 runtime downloads to fit this limit. Extract archives outside the checkout;
-build the extracted core and rebuild a wheel from the sdist. Verify licenses,
+the archive checker compiles the extracted core's unit-test target with no
+features and with all features. Rebuild a wheel from the sdist. Verify licenses,
 notices, stubs, entry points, bundled data and beginner manuals. Caches, local
 repositories and scientific comparison environments must not ship.
 

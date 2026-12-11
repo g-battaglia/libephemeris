@@ -2710,14 +2710,10 @@ where
                 nut_rate_at,
             )
         } else if body_id == constants::TRUE_NODE {
-            // Fast-path stored channel: the channel stores the
-            // true-ecliptic longitude/latitude (the distance proxy is
-            // replaced by the conic downstream, so only lon/lat travel
-            // on). Under a nutation-free frame the stored nutation in
-            // longitude is stripped with the same stored `dpsi` the
-            // frame data serves. A missing channel falls back to the
-            // live two-body geometry (the eclipse-layer precedent for
-            // tiers without the record).
+            // Fast-path stored node. The channel metadata distinguishes
+            // legacy true-ecliptic angles from the C1 mean-ecliptic curve;
+            // use the selected nutation feed only when changing frames.
+            // The downstream conic replaces the stored distance proxy.
             self.nodaps_true_node_channel(jd_kernel, source_ut1, flags, dpsi_rad_at)
         } else {
             // Slow-path osculating apogee: live two-body
@@ -2780,8 +2776,8 @@ where
     }
 
     /// Stored true-node channel read for the Moon branch: stored ecliptic-direct lon/lat
-    /// at the kernel epoch with the stored nutation stripped under a
-    /// nutation-free frame. Speeds are zero (the caller strips
+    /// at the kernel epoch, converting from the channel's actual mean or
+    /// true ecliptic with the selected nutation feed. Speeds are zero (the caller strips
     /// `FLG_SPEED`; rates come from the outer stencil). A missing
     /// channel can fall back to live two-body geometry over the sealed
     /// Moon/Earth states. A stored-channel miss first checks the active
@@ -2840,6 +2836,7 @@ where
             channel.frame(),
             crate::positions::StateFrame::EclipticDirect
                 | crate::positions::StateFrame::GeocentricEcliptic
+                | crate::positions::StateFrame::MeanEclipticTrueNode
         ) {
             return Err(Error::SealedChannelNotServed {
                 body_id: constants::TRUE_NODE,
@@ -2854,10 +2851,12 @@ where
         if !(triple[0].is_finite() && triple[1].is_finite() && triple[2].is_finite()) {
             return Err(Error::NonFiniteArgument { value: triple[0] });
         }
-        let lon = if crate::lunar::no_nutation_frame(flags) {
-            (triple[0] - dpsi_rad_at(jd_kernel)?.to_degrees()).rem_euclid(360.0)
-        } else {
-            triple[0]
+        let want_mean = crate::lunar::no_nutation_frame(flags);
+        let stored_mean = channel.frame() == crate::positions::StateFrame::MeanEclipticTrueNode;
+        let lon = match (stored_mean, want_mean) {
+            (true, false) => (triple[0] + dpsi_rad_at(jd_kernel)?.to_degrees()).rem_euclid(360.0),
+            (false, true) => (triple[0] - dpsi_rad_at(jd_kernel)?.to_degrees()).rem_euclid(360.0),
+            _ => triple[0],
         };
         Ok([lon, triple[1], triple[2], 0.0, 0.0, 0.0])
     }

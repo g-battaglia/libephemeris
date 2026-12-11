@@ -73,7 +73,22 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
                 after, new_flags = decode(y[5]['value'])
                 if len(before) != 6 or len(after) != 6 or old_flags != new_flags:
                     failures.append({'index': x[2], 'api': api, 'reason': 'unexpected result shape/flags'})
-            if 'value' in y[5] and y[6].get(str(body)) != 'LEB':
+            # A new stored channel may replace the requested body's old
+            # fallback, not the source of any auxiliary calculation. Compare
+            # presence as well as values; deleting or adding a trace key is
+            # not evidence of a legitimate provider transition.
+            key = str(body)
+            allowed_before = {'Keplerian'} if body in (17, 18, 19, 20, 10001) else set()
+            if first['mode'] == 'auto' and body == 11:
+                allowed_before.add('Skyfield')
+            allowed = ('value' in x[5] and 'value' in y[5]
+                       and x[6].get(key) in allowed_before and y[6].get(key) == 'LEB')
+            expected_trace = dict(x[6])
+            if allowed:
+                expected_trace[key] = 'LEB'
+            if expected_trace != y[6]:
+                failures.append({'index': x[2], 'api': api, 'reason': 'unexpected provider transition'})
+            if 'value' in y[5] and y[6].get(key) != 'LEB':
                 failures.append({'index': x[2], 'api': api, 'reason': 'changed success not served by LEB'})
         if not trailer or count != expected:
             raise ValueError('incomplete capture: missing trailer or rows')
