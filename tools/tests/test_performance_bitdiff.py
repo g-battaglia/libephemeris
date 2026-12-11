@@ -166,6 +166,27 @@ def test_assist_stage_pins_and_overrides_ambient_directory(tmp_path, monkeypatch
         common.prepare_assist(source, tmp_path / 'invalid')
 
 
+def test_pinned_download_retries_and_never_admits_bad_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    path = tmp_path / 'kernel.bsp'
+    payload = b'authenticated kernel'
+    outcomes = iter([OSError('interrupted'), io.BytesIO(b'truncated'), io.BytesIO(payload)])
+    def open_retry(*args, **kwargs):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+    monkeypatch.setattr(wheel_check.urllib.request, 'urlopen', open_retry)
+    expected = hashlib.sha256(payload).hexdigest()
+    wheel_check.download_pinned(path, 'https://example.invalid/kernel', expected)
+    assert path.read_bytes() == payload and not path.with_name('kernel.bsp.partial').exists()
+    monkeypatch.setattr(wheel_check.urllib.request, 'urlopen', lambda *a, **k: io.BytesIO(b'bad'))
+    with pytest.raises(wheel_check.PrerequisiteError, match='does not match'):
+        wheel_check.download_pinned(path, 'https://example.invalid/kernel', expected, attempts=2)
+    assert path.read_bytes() == payload and not path.with_name('kernel.bsp.partial').exists()
+
+
 def test_rotation_release_gate_is_narrow():
     from types import SimpleNamespace
     options = SimpleNamespace(profile='smoke', reference_wheel=None, candidate_shared_leb=False)

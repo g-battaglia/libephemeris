@@ -2,7 +2,7 @@
 //! Scratch input capture for a separate relative-trajectory projection oracle.
 use super::data_tests::authenticated_supplier;
 use super::*;
-use crate::constants::{APOPHIS, FLG_EQUATORIAL, FLG_J2000, FLG_SPEED, FLG_TOPOCTR};
+use crate::constants::{APOPHIS, FLG_EQUATORIAL, FLG_J2000, FLG_NOGDEFL, FLG_SPEED, FLG_TOPOCTR};
 use serde_json::json;
 
 #[test]
@@ -26,7 +26,14 @@ fn capture_fast_arc_projection_inputs() {
     let session = Session::from_context(
         context.with_observer(crate::context::Observer::new(site.0, site.1, site.2).unwrap()),
     );
-    let flags = FLG_TOPOCTR | FLG_EQUATORIAL | FLG_J2000;
+    let flags = FLG_TOPOCTR
+        | FLG_EQUATORIAL
+        | FLG_J2000
+        | if std::env::var_os("LIBEPHEMERIS_FAST_ARC_NOGDEFL").is_some() {
+            FLG_NOGDEFL
+        } else {
+            0
+        };
     let mut records = Vec::new();
     let mut epochs = vec![2462240.45_f64, 2462240.4534800546];
     if holdout {

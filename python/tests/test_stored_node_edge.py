@@ -18,17 +18,19 @@ def probe(path):
     coverage = ep.get_reader_body_coverage(reader, ep.TRUE_NODE)
     assert coverage is not None
     reader.close()
-    for tt, edge in [(coverage.jd_start + .01, True), (coverage.jd_start + .1, False)]:
-        token = ep.start_tracing()
-        try:
-            speed, flags = ep.calc(tt, ep.TRUE_NODE, ep.FLG_SPEED)
-            assert ep.get_trace_results().get(ep.TRUE_NODE) == 'LEB'
-            assert flags & ep.FLG_SPEED
-            plain, _ = ep.calc(tt, ep.TRUE_NODE, 0)
-            assert speed[:3] == plain[:3]
-            assert (speed[3:] == (0., 0., 0.)) == edge
-        finally:
-            token.reset()
+    for tt, edge in [(coverage.jd_start + .01, True), (coverage.jd_start + .1, False),
+                     (coverage.jd_end - .01, True), (coverage.jd_end - .1, False)]:
+        for frame in (0, ep.FLG_EQUATORIAL, ep.FLG_J2000, ep.FLG_EQUATORIAL | ep.FLG_J2000):
+            token = ep.start_tracing()
+            try:
+                speed, flags = ep.calc(tt, ep.TRUE_NODE, ep.FLG_SPEED | frame)
+                assert ep.get_trace_results().get(ep.TRUE_NODE) == 'LEB'
+                assert flags & ep.FLG_SPEED
+                plain, _ = ep.calc(tt, ep.TRUE_NODE, frame)
+                assert speed[:3] == plain[:3]
+                assert (speed[3:] == (0., 0., 0.)) == edge
+            finally:
+                token.reset()
 
 
 def test_stored_node_edge(tmp_path):

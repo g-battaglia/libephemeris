@@ -1,6 +1,7 @@
 """Provision isolated wheel environments and run the CI comparison."""
 
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,25 @@ def executables(path):
     binaries = path / ("Scripts" if windows else "bin")
     suffix = ".exe" if windows else ""
     return binaries / f"python{suffix}", binaries / f"libephemeris{suffix}"
+
+
+def download_pinned(path, url, expected, *, attempts=3):
+    """Retry interrupted transfers; never admit incomplete or unpinned bytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(path.name + '.partial')
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as src, partial.open('wb') as dest:
+                shutil.copyfileobj(src, dest, length=1024 * 1024)
+            if digest(partial) != expected:
+                raise PrerequisiteError(f'downloaded {path.name} does not match its pin')
+            partial.replace(path)
+            return
+        except (OSError, http.client.HTTPException, PrerequisiteError):
+            partial.unlink(missing_ok=True)
+            if attempt + 1 == attempts:
+                raise
+            print(f'Retrying {path.name} ({attempt + 2}/{attempts})', flush=True)
 
 
 def provision_data(options, root, data, cli, memory_mode, memory_tier):
@@ -86,12 +106,7 @@ def provision_data(options, root, data, cli, memory_mode, memory_tier):
         ))
     for file_name, url, expected in downloads:
         print(f"Downloading and verifying {file_name}", flush=True)
-        path = data / file_name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with urllib.request.urlopen(url, timeout=120) as src, path.open("wb") as dest:
-            shutil.copyfileobj(src, dest, length=1024 * 1024)
-        if digest(path) != expected:
-            raise PrerequisiteError(f"downloaded {file_name} does not match its pin")
+        download_pinned(data / file_name, url, expected)
 
 
 def qualifies_rotation_replay(options, comparison):
@@ -184,6 +199,8 @@ def main():
             strict_report = json.loads(report_path.read_text(encoding='utf-8'))
             if strict_report.get('status') not in ('identical', 'different'):
                 return 2
+            print(f"Strict bitwise result: {strict_report['status']}; "
+                  f"changed requests={strict_report['differences']}", flush=True)
             # Only a completed canonical capture can pass the independent
             # field-specific oracle. Never overwrite the strict comparison.
             replay = [
@@ -201,6 +218,7 @@ def main():
                     comparison = subprocess.run([*replay, *extra], cwd=root, stdout=stream).returncode
                 if comparison not in (0, 1) or not receipt.stat().st_size:
                     return 2
+                print(f'{name}: {"pass" if comparison == 0 else "differences outside oracle scope"}', flush=True)
         if options.profile == "auto-edge":
             control_dir = "reference-control" if options.reference_wheel else "published-control"
             control = subprocess.run([

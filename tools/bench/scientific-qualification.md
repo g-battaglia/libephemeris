@@ -21,7 +21,8 @@ python tools/bench/scientific_check.py --data "$D" --mode skyfield > native.json
 ```
 
 The default is **measurement**, not a pass/fail for the accuracy of a release.
-For a change to the ordinary lunar-node speed use `--require-improved-node`;
+For the improved native lunar-node speed use `--mode skyfield --require-improved-node`;
+`--mode leb` deliberately selects immutable data-v4 and rejects that gate.
 for the complementary apparent-time correction use `--require-complement`.
 Either gate requires at least 10,000 epochs and exits nonzero when its bounds
 fail. Every sampled node is queried with and without speed: the central
@@ -180,8 +181,14 @@ python "$B/extract_full_changed_rows.py" "$R/final-full"
   --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --role candidate > "$R/routes-candidate.json"
 "$PREVIOUS_PYTHON" "$B/replay_rate_oracle.py" --bench "$B" --data "$D" \
   --capture "$R/final-full" --kind assist > "$R/rates-assist-full.json"
+# NOGDEFL now retains the Earth-surface term. Obtain the unbent
+# topocentric anchors using an explicitly installed pre-change control wheel
+# (same numerical trajectory and observer model, no Earth term under NOGDEFL).
+"$UNBENT_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
+  --capture "$R/final-full" --wheel "$UNBENT_WHEEL" --write-unbent-control "$R/unbent.json"
 "$CANDIDATE_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" > "$R/assist-position-full.json"
+  --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --unbent-control "$R/unbent.json" \
+  > "$R/assist-position-full.json"
 python "$B/qualify_full_receipts.py" "$R" --output "$R/full-attribution-qualified.json"
 ```
 
@@ -228,7 +235,12 @@ python tools/bench/check_local_group_rates.py --receipt "$OUT/qualification.json
 
 For the belt-only group use `--belt` instead of `--node` and omit the two
 node checks; for the combined group use both switches. Use a fresh output
-directory for each group/tier/reader/run, because captures refuse overwrite. The comparator records every changed result and
+directory for each group/tier/reader/run, because captures refuse overwrite.
+The comparator verifies the exact control/candidate primary names, complete
+reviewed inventory, pinned sizes and per-body TT domains, and the actual
+selected body-owner receipts at J2000. Comparing data-v4 with itself is not
+an expanded-group qualification. Older captures without owner receipts must
+be regenerated. The comparator records every changed result and
 checks that unrelated requests, flags, warnings, and the entire serving trace
 map are preserved. The only admitted provider transitions are the requested
 belt body's `Keplerian` to `LEB`, or the requested true node's `Skyfield` to

@@ -7,14 +7,24 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bench'))
 from bitdiff import encode
-from compare_local_group_profiles import compare
+from compare_local_group_profiles import compare, expected_group
 
 
 def captures(directory, *, change_body=17, alias_delta=0, changed_flag=False):
-    header = {'tier': 'extended', 'mode': 'leb', 'reader': 'indexed',
-              'input_spec': {'expected_count': 2, 'matrix': [['leb', 'extended']]}, 'build': {'wheel': {'sha256': 'test'}}}
     paths = []
     for role in ('old', 'new'):
+        primary, members, owners = expected_group('extended', node=role == 'new' and change_body == 11,
+                                                   belt=role == 'new' and change_body != 11)
+        inventory = {'ready': True, 'precision_tier': 'extended', 'mode': 'leb',
+                     'network_policy_effective': 'sealed', 'files': [
+                         {'name': name, 'path': name, 'reviewed': True, 'size_bytes': size,
+                          'bodies': [{'body_id': int(body), 'jd_start': bounds[0], 'jd_end': bounds[1]}
+                                     for body, bounds in ranges.items()]}
+                         for name, (size, ranges) in members.items()]}
+        header = {'tier': 'extended', 'mode': 'leb', 'reader': 'indexed', 'primary': primary,
+                  'inventory': inventory, 'owners': owners,
+                  'input_spec': {'expected_count': 2, 'matrix': [['leb', 'extended']]},
+                  'build': {'wheel': {'sha256': 'test'}}}
         path = directory / f'{role}.jsonl.gz'
         paths.append(path)
         with gzip.open(path, 'wt') as stream:
@@ -28,6 +38,31 @@ def captures(directory, *, change_body=17, alias_delta=0, changed_flag=False):
                 stream.write(json.dumps(row) + '\n')
             stream.write(json.dumps({'count': 2}) + '\n')
     return paths
+
+
+def test_same_legacy_capture_cannot_qualify_expanded_group(tmp_path):
+    old, _ = captures(tmp_path)
+    with pytest.raises(ValueError, match='primary'):
+        compare(old, old, node=False, belt=True)
+
+
+@pytest.mark.parametrize('mutation', ['inventory', 'owner', 'size', 'range'])
+def test_candidate_header_must_prove_pinned_group(tmp_path, mutation):
+    old, new = captures(tmp_path)
+    with gzip.open(new, 'rt') as stream:
+        header = json.loads(next(stream)); rows = stream.readlines()
+    if mutation == 'inventory':
+        header['inventory']['files'][0]['reviewed'] = False
+    elif mutation == 'owner':
+        header['owners']['17']['name'] = 'extended_asteroids.leb2'
+    elif mutation == 'size':
+        header['inventory']['files'][0]['size_bytes'] += 1
+    else:
+        header['inventory']['files'][0]['bodies'][0]['jd_start'] += 1
+    with gzip.open(new, 'wt') as stream:
+        stream.write(json.dumps(header) + '\n'); stream.writelines(rows)
+    with pytest.raises(ValueError):
+        compare(old, new, node=False, belt=True)
 
 
 def test_ceres_alias_must_match(tmp_path):
@@ -84,9 +119,11 @@ def test_unrelated_provider_transition_is_rejected(tmp_path, change):
 def test_node_trace_only_change_is_rejected(tmp_path):
     old, new = captures(tmp_path, change_body=11)
     with gzip.open(old, 'rt') as stream:
-        header, first, _, _ = map(json.loads, stream)
-    header['input_spec']['expected_count'] = 1
+        _, first, _, _ = map(json.loads, stream)
     for path, moon_source in ((old, 'LEB'), (new, 'Analytical')):
+        with gzip.open(path, 'rt') as stream:
+            header = json.loads(next(stream))
+        header['input_spec']['expected_count'] = 1
         first[6] = {'11': 'LEB', '1': moon_source}
         with gzip.open(path, 'wt') as stream:
             stream.write('\n'.join(map(json.dumps, (header, first, {'count': 1}))) + '\n')

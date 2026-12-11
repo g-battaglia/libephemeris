@@ -71,10 +71,11 @@ def spherical(v):
     return np.array([math.degrees(math.atan2(y,x))%360, math.degrees(math.atan2(z,math.hypot(x,y))), norm(v)])
 
 
-def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log):
+def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log, *, planets=True):
     radius=norm(ray);delay=radius/C
     apparent=ray.copy()
-    for target,rmass in ((10,1.),(5,1047.3486),(6,3497.898)):
+    deflectors = ((10,1.),(5,1047.3486),(6,3497.898)) if planets else ()
+    for target,rmass in deflectors:
         p=apparent/radius
         closest=np.clip(np.dot(p,deflector_state(kernel,target,tt,offset)-observer)/C,0.,delay)
         pe=observer-deflector_state(kernel,target,tt,offset-float(closest))
@@ -120,6 +121,7 @@ def main():
     parser.add_argument('--capture',type=Path,required=True)
     parser.add_argument('--kernel',type=Path,required=True)
     parser.add_argument('--output',type=Path,required=True)
+    parser.add_argument('--nogdefl',action='store_true',help='planetary deflectors disabled, Earth-surface term retained')
     shapes=parser.add_mutually_exclusive_group()
     shapes.add_argument('--points-only',action='store_true',help='two reported epochs instead of the 81-point arc')
     shapes.add_argument('--holdout',action='store_true',help='independent 24-hour arc at a different surface site')
@@ -140,7 +142,7 @@ def main():
     with SPK.open(spk) as kernel:
         for traj, observed in zip(ivp['records'],capture['records'],strict=True):
             t=traj['tt'];assert t==observed['tt']; raw=observed['observer_inputs']
-            if observed['flags']!=34848 or len(observed['original'])!=6 or not np.isfinite(observed['original']).all():
+            if observed['flags']!=(34848 | (512 if args.nogdefl else 0)) or len(observed['original'])!=6 or not np.isfinite(observed['original']).all():
                 raise ValueError('wrong apparent frame or nonfinite capture')
             if [q['offset'] for q in raw]!=[i/8192 for i in range(-16,17)] or [q['offset'] for q in traj['samples']]!=[i/8192 for i in (-16,-8,-4,-2,-1,1,2,4,8,16)]:
                 raise ValueError('noncanonical raw input sampling grid')
@@ -179,7 +181,7 @@ def main():
                         base=((source_p-earth_anchor)-dr)-site
                         ray=base+displacement(offset)
                         for _ in range(2):ray=base+displacement(offset-norm(ray)/C)
-                        apparent=bend(kernel,ray,observer,site,t,offset,limb_branch,branch_log)
+                        apparent=bend(kernel,ray,observer,site,t,offset,limb_branch,branch_log,planets=not args.nogdefl)
                         beta=(np.array(row['earth_velocity'])+np.array(row['site_velocity']))/C
                         r=norm(apparent);p=apparent/r;u=p+beta-np.dot(p,beta)*p
                         return spherical(u/norm(u)*r)
@@ -197,11 +199,13 @@ def main():
         residuals.append(max(abs(r[i]-row['original'][i+3])*3600 for r in readings for i in range(2)))
     if any(digest(Path(path))!=sha for path,sha in before.items()):
         raise ValueError('reference input changed during evaluation')
-    result=dict(records=report,inputs=before,reference_spread_max_arcsec_day=max(spreads),candidate_residual_max_arcsec_day=max(residuals),worst_tt=report[residuals.index(max(residuals))]['tt'])
+    position_max = max(abs(v) for row in report for case in row['cases'] for v in case['position_delta_arcsec'])
+    result=dict(records=report,inputs=before,nogdefl=args.nogdefl,position_residual_max_arcsec=position_max,
+                reference_spread_max_arcsec_day=max(spreads),candidate_residual_max_arcsec_day=max(residuals),worst_tt=report[residuals.index(max(residuals))]['tt'])
     with args.output.open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in result.items() if k!='records'}))
-    if max(spreads)>.00025 or max(residuals)>.001:
+    if max(spreads)>.00025 or max(residuals)>.001 or (args.nogdefl and position_max > 2e-5):
         raise SystemExit(1)
 
 if __name__=='__main__':main()

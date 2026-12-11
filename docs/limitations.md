@@ -13,10 +13,10 @@ epoch may still be too short. Inspect the selected assets with
   parallax or barycentric origin transformations even when the corresponding
   flags are returned. Use tracing to identify the selected numerical provider;
   the ASSIST apparent/origin corrections do not extend to this legacy fallback.
-- The Rust opaque held-state HELCTR projection retains its local heliocentric
-  light-time model, without acquiring a main Sun trajectory. It does not model
-  the Sun's displacement during light travel as the owned numerical trajectory
-  does. This is distinct from the public numerical ASSIST serving path.
+- The Rust opaque held-state HELCTR projection uses the local heliocentric
+  light-time model without a main Sun trajectory. Unlike the owned trajectory,
+  it does not translate the Sun during light travel. Held and owned positions
+  are therefore not interchangeable at that precision.
 - Owned ASSIST apparent rates differentiate the finite-emission geometric
   ray and its local apparent projection. The convergence tests are model-relative;
   they do not bound the physical uncertainty of close encounters or establish
@@ -38,12 +38,14 @@ epoch may still be too short. Inspect the selected assets with
   aberration. They do not establish equality to a fully relativistic,
   frame-bias-aware ICRS/TDB apparent-place solution. Clock and frame choices
   can be significant for very close, rapidly moving targets.
-- The unchanged data-v4 angular node uses its previous finite-difference rate.
-  The explicitly selected C1 node groups instead serve a coherent geometric
-  curve of the true osculating node in the mean ecliptic and its derivative,
-  adding the selected nutation model where
-  requested. See [local LEB groups](local-leb-groups.md); do not infer the new
-  node accuracy from an installation using the old group.
+- The immutable data-v4 angular node retains its 0.05-day ordinary stencil.
+  Its rates can differ from the refined native JPL node, including the sign
+  near a reversal. Explicit native SPEED3 retains its legacy sampling and is
+  not a higher-accuracy promise than ordinary SPEED. Select an authenticated
+  [C1 node group](local-leb-groups.md) for a coherent stored position/derivative.
+  TRUE_NODE's improved frame tangent includes the moving equator; other
+  legacy lunar points and the separate `nod_aps` reducer retain their existing
+  frame/rate conventions, so their reported node rates need not be identical.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
   fallback must be refused on native JPL and explicit local-group routes.
   Legacy forced `leb` data-v4 retains its historical curated Keplerian fallback

@@ -39,7 +39,17 @@ def main():
     configure(eph, args.mode, args.tier)
     eph.set_leb_file(str(primary))
     inventory = eph.get_leb_inventory()
-    assert inventory['ready'] and all(row['reviewed'] for row in inventory['files'])
+    if not inventory['ready'] or not all(row['reviewed'] for row in inventory['files']):
+        raise ValueError('selected group inventory is not authenticated and ready')
+    # Bind the selected owner to the actual coverage API, not just a name
+    # inferred from the path supplied by the caller.
+    owners = {}
+    for body in (11, 17, 18, 19, 20):
+        coverage = eph.get_body_coverage(body, 2451545.0)
+        if not coverage.reviewed or not coverage.data_file or not coverage.contains(2451545.0):
+            raise ValueError(f'no reviewed selected LEB owner for body {body}')
+        owners[str(body)] = {'name': Path(coverage.data_file).name,
+                             'domain_tt': [coverage.jd_start, coverage.jd_end]}
     ctx = eph.EphemerisContext(ephe_path=str(primary.parent))
     ctx.set_leb_file(str(primary)); ctx.set_topo(*SITE)
     context_apis = {api:getattr(ctx, api.removeprefix('context.')) for api in POSITION if api.startswith('context.')}
@@ -48,7 +58,7 @@ def main():
         header=json.loads(next(source))
         print(dump({'scope':'same-wheel explicit local group canonical-request replay', 'tier':args.tier,
                     'mode':args.mode,'reader':args.reader,'primary':primary.name,'build':identity(args.wheel),
-                    'input_spec':header['spec'],'inventory':inventory}), file=output)
+                    'input_spec':header['spec'],'inventory':inventory,'owners':owners}), file=output)
         for line in source:
             row=json.loads(line)
             if not isinstance(row,list) or row[:2] != [args.mode,args.tier]:

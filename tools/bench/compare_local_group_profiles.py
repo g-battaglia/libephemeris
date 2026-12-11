@@ -13,6 +13,65 @@ import json
 from pathlib import Path
 
 from check_rotation_capture import decode
+from common import ROOT
+
+
+def expected_group(tier, *, node=False, belt=False):
+    """Pinned membership and body ranges, not a group inferred from results."""
+    data = ROOT / 'core/data/leb2'
+    local = json.loads((data / 'local-groups-v1.json').read_text())
+    v4 = json.loads((data / 'data-v4-manifest.json').read_text())['files']
+    prefix = tier
+    if node or belt:
+        names = [name for name, spec in local['groups'].items()
+                 if spec == {'tier': tier, 'node': node, 'belt': belt}]
+        if len(names) != 1:
+            raise ValueError('no unique pinned group for requested comparison')
+        prefix = names[0]
+    files = {}
+    if node:
+        spec = local['nodes'][tier]
+        files[f'{prefix}_node.leb2'] = (spec['bytes'], {'11': spec['domain_tt']})
+    for kind in ('core', 'apogee', 'asteroids', 'exotics'):
+        original = v4[f'{tier}_{kind}.leb2']
+        ranges = dict(original['body_ranges'])
+        size = original['size']
+        if kind == 'asteroids' and belt:
+            spec = local['belt']
+            size = spec['bytes']
+            ranges.update({str(body): spec['domain_tt'] for body in spec['bodies']})
+        files[f'{prefix}_{kind}.leb2'] = (size, ranges)
+    owners = {}
+    for name, (_, ranges) in files.items():
+        for body, domain in ranges.items():
+            if body in ('11', '17', '18', '19', '20'):
+                owners.setdefault(body, {'name': name, 'domain_tt': domain})
+    return f'{prefix}_core.leb2', files, owners
+
+
+def validate_group_header(header, *, node=False, belt=False):
+    primary, files, owners = expected_group(header['tier'], node=node, belt=belt)
+    if header.get('primary') != primary:
+        raise ValueError('capture primary is not the requested pinned group')
+    inventory = header.get('inventory') or {}
+    if (inventory.get('ready') is not True or inventory.get('precision_tier') != header['tier']
+            or inventory.get('mode') != header['mode'] or inventory.get('network_policy_effective') != 'sealed'):
+        raise ValueError('capture has no ready sealed inventory for its configuration')
+    actual = {}
+    for row in inventory['files']:
+        name = row['name']
+        if name in actual or name != Path(row['path']).name or row.get('reviewed') is not True:
+            raise ValueError('duplicate or unreviewed inventory member')
+        ranges = {str(b['body_id']): [b['jd_start'], b['jd_end']] for b in row['bodies']}
+        if len(ranges) != len(row['bodies']):
+            raise ValueError('duplicate inventory body')
+        actual[name] = (row['size_bytes'], ranges)
+    if actual != files:
+        raise ValueError('inventory does not match the pinned group members and ranges')
+    if node and next(iter(actual)) != next(iter(files)):
+        raise ValueError('C1 node overlay is not first in the serving inventory')
+    if header.get('owners') != owners:
+        raise ValueError('body-owner receipt does not match the expected group')
 
 
 def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
@@ -26,6 +85,10 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
     ceres = {}
     with gzip.open(old, 'rt') as left, gzip.open(new, 'rt') as right:
         first, second = json.loads(next(left)), json.loads(next(right))
+        if not (node or belt):
+            raise ValueError('declare the specific node and/or belt comparison')
+        validate_group_header(first)
+        validate_group_header(second, node=node, belt=belt)
         for key in ('tier', 'mode', 'reader', 'input_spec'):
             assert first[key] == second[key]
         assert first['build']['wheel'] == second['build']['wheel']

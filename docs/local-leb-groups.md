@@ -35,9 +35,8 @@ The optional extended main-belt image contains Ceres, Pallas, Juno and Vesta
 from SB441-N16 plus the corresponding DE441 Sun on TT JD 1721424.5 to
 2817154.5. Chiron's original coefficients and domain are retained. This is
 geometric coverage, not a promise of a valid apparent place or event at the
-edge. In the local sealed indexed-reader edge census, all 32 geometric
-probes per configuration used LEB; 21 of 96 apparent probes per configuration
-needed unavailable support. Forced `leb` permits the Keplerian fallback
+edge. Apparent places and rates also require emission and derivative support.
+Forced `leb` permits the Keplerian fallback
 only with strict precision disabled for explicit local groups; strict mode
 preserves the original support failure. `auto` may attempt another provider
 and report `NetworkSealedError` when no usable local support is available. Check actual trace and not only geometric coverage.
@@ -81,13 +80,10 @@ A failure to admit the declared group is a configuration/data error, even in
 Auto: no partial group is served in its place. After successful admission,
 a single request outside the selected body's apparent support follows the
 ordinary provider and strict-precision policies described above.
-Older software does not recognize the new group as reviewed data. In the
-compatibility probe, the previous integrated runtime read the explicitly
-named belt companion as unreviewed data, but selected the original node
-channel in the primary rather than the C1 overlay. The new runtime selected
-and authenticated both intended owners. Thus merely copying the group to an
-older runtime does not enable the new node accuracy. Re-selecting the original
-data-v4 core and restarting restores the original behavior.
+An older runtime does not authenticate these group identities or recognize
+the C1 overlay; copying the images to it does not enable the new node
+accuracy. Re-select the original data-v4 core and restart to restore the
+legacy group.
 
 For medium and extended, use the matching tier and group name from the local
 manifest. The main-belt-only extended group requires `--belt` with the image

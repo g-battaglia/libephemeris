@@ -139,20 +139,28 @@ impl Main<'_> {
     ) -> Result<[f64; 3]> {
         self.deflector_support
             .set([0; crate::positions::DEFLECTORS.len()]);
-        let delay = magnitude(ray) / C_LIGHT_AU_DAY;
-        if !crate::positions::wants_deflection(flags, body, delay) {
+        if flags & FLG_TRUEPOS != 0 {
             return Ok(ray);
         }
-        let ctx = &self.session.ctx;
-        let main = LocalSpkStateProvider::new(ctx.spk_registry(), ctx.mode())?;
-        let (bent, branches) = crate::positions::apply_gravitational_deflection_with_branches(
-            ray,
-            observer,
-            tt,
-            delay,
-            |id, epoch| main.nodaps_deflector_position(id, epoch),
-        )?;
-        self.deflector_support.set(branches);
+        let delay = magnitude(ray) / C_LIGHT_AU_DAY;
+        // NOGDEFL disables the external planetary deflectors, not the
+        // independent Earth-surface term on an apparent topocentric ray.
+        // Match the ordinary vector-provider correction order.
+        let bent = if crate::positions::wants_deflection(flags, body, delay) {
+            let ctx = &self.session.ctx;
+            let main = LocalSpkStateProvider::new(ctx.spk_registry(), ctx.mode())?;
+            let (bent, branches) = crate::positions::apply_gravitational_deflection_with_branches(
+                ray,
+                observer,
+                tt,
+                delay,
+                |id, epoch| main.nodaps_deflector_position(id, epoch),
+            )?;
+            self.deflector_support.set(branches);
+            bent
+        } else {
+            ray
+        };
         match site {
             Some(site) => {
                 let mut branch = self.limb_branch.get();
@@ -241,9 +249,11 @@ impl Session {
     /// uses no Earth observer or aberration. TRUEPOS suppresses light time and
     /// aberration. SIDEREAL+EQUATORIAL suppresses this nutation.
     ///
-    /// This method does not apply the final public output-frame/sidereal tail or
-    /// topocentric parallax. The
-    /// numerical state, SPK, time and frame errors propagate; no file
+    /// This primitive does not apply the final output-frame/sidereal tail,
+    /// topocentric parallax or surface bending. Center bits still resolve
+    /// TOPOCTR before BARYCTR and HELCTR; without an explicit site in this
+    /// primitive, the resolved surface option uses the geocentric observer.
+    /// Numerical state, SPK, time and frame errors propagate; no file
     /// acquisition or fallback is performed here.
     pub fn assist_minor_position_from_state(
         &self,
@@ -257,8 +267,9 @@ impl Session {
 
     /// Acquire one central numerical state and its local derivative samples.
     /// TT is JD; six output components are degrees/degrees/AU and daily rates. SPEED
-    /// uses a fourth-order centered position derivative over local kinematic
-    /// states, with a dyadic TT spacing. Native apparent samples include the
+    /// uses a bounded, converging fourth-order derivative over local kinematic
+    /// states, with dyadic TT spacing and same-branch symmetric or one-sided
+    /// samples. Native apparent samples include the
     /// acquired force acceleration in the changing velocity parameter of light
     /// time; suppliers without acceleration retain their declared linear model.
     /// Geocentric range uses the same
@@ -283,9 +294,9 @@ impl Session {
     /// ASSIST position and rates in the final equatorial output frame.
     ///
     /// Arguments and units match [`Self::assist_minor_ecliptic`], with
-    /// `FLG_EQUATORIAL` selected. One central integration is retained; four
-    /// shifted samples pass through the complete time-dependent position
-    /// transformation before the fourth-order angular derivative is formed.
+    /// `FLG_EQUATORIAL` selected. One central integration is retained; the
+    /// local same-branch samples pass through the complete time-dependent
+    /// position transformation before the angular derivative is formed.
     /// This includes the obliquity derivative, J2000 precession and the
     /// mean-obliquity choice under NONUT/SIDEREAL. Radial rates use the same
     /// rotation-invariant model as the ecliptic entry. The caller must not
@@ -687,6 +698,24 @@ fn support_aware_rates(
         result => result,
     };
     let h = POSITION_RATE_STEP_DAYS;
+    let mut best_ratio = f64::INFINITY;
+    let mut converged = |coarse: [f64; 3], fine: [f64; 3], step: f64| {
+        // Diagnostic only: the existing component-wise acceptance budget
+        // remains the decision rule. A missing stencil has no finite ratio.
+        let angular =
+            ((coarse[0] - fine[0]).abs() / 2.5e-7).max((coarse[1] - fine[1]).abs() / 2.5e-7);
+        let radial = if check_range {
+            (coarse[2] - fine[2]).abs()
+                / ((1e-7 * fine[2].abs()).max(1e-12) + 16.0 * f64::EPSILON * center[2] / step)
+        } else {
+            0.0
+        };
+        let ratio = angular.max(radial);
+        if coarse.iter().chain(fine.iter()).all(|x| x.is_finite()) && ratio.is_finite() {
+            best_ratio = best_ratio.min(ratio);
+        }
+        rates_converged(coarse, fine, check_range, center[2], step)
+    };
     let mut outer = (sample(-2.0 * h)?, sample(2.0 * h)?);
     let mut previous = None;
     for level in 0..=10 {
@@ -694,9 +723,7 @@ fn support_aware_rates(
         let inner = (sample(-step)?, sample(step)?);
         if let (Some(a), Some(b), Some(c), Some(d)) = (inner.0, inner.1, outer.0, outer.1) {
             let fine = fourth_order_position_rates_at_step(a, b, c, d, step);
-            if previous
-                .is_some_and(|coarse| rates_converged(coarse, fine, check_range, center[2], step))
-            {
+            if previous.is_some_and(|coarse| converged(coarse, fine, step)) {
                 return Ok(fine);
             }
             previous = Some(fine);
@@ -731,9 +758,7 @@ fn support_aware_rates(
                         - 3.0 * delta(e, i))
                         / (12.0 * d)
                 });
-                if previous.is_some_and(|coarse| {
-                    rates_converged(coarse, fine, check_range, center[2], step)
-                }) {
+                if previous.is_some_and(|coarse| converged(coarse, fine, step)) {
                     return Ok(fine);
                 }
                 previous = Some(fine);
@@ -742,7 +767,13 @@ fn support_aware_rates(
             }
         }
     }
-    Err(Error::MathDomain { value: h })
+    Err(Error::ConvergenceFailed {
+        algorithm: "ASSIST angular-rate stencil (normalized residual)",
+        iterations: 31,
+        max_iterations: 31,
+        tolerance: 1.0,
+        last_value: best_ratio,
+    })
 }
 
 /// Differentiate the same local position model without amplifying one-second
@@ -914,7 +945,9 @@ fn held_sample(
             }
         }
         if let Some((main, body)) = support {
-            if crate::positions::wants_deflection(flags, body, magnitude(ray) / C_LIGHT_AU_DAY) {
+            if crate::positions::wants_deflection(flags, body, magnitude(ray) / C_LIGHT_AU_DAY)
+                || (site.is_some() && flags & FLG_TRUEPOS == 0)
+            {
                 let inertial = crate::nbody::ecliptic_to_equatorial(ray);
                 ray = crate::spk::icrs_to_ecliptic_j2000(
                     main.bend(inertial, earth, site, flags, body, tt)?,
@@ -2311,6 +2344,72 @@ mod tests {
         // so d|q|/dt=q·q'/|q|=0.0001 AU/day. Keep the PLAN 1e-6
         // relative speed budget, not a norm-only substitute for this component.
         assert!((radial - 1e-4).abs() <= 1e-10, "{radial:.17e}");
+    }
+
+    #[test]
+    fn nogdefl_keeps_earth_surface_position_and_rate() {
+        use crate::constants::{FLG_NOGDEFL, FLG_TOPOCTR};
+        // No planetary kernel: an apparent NOGDEFL request must still
+        // bend the surface ray using only the supplied site. Choose a
+        // moving site on a smooth nonzero near-limb branch.
+        let session = Session::from_context(crate::context::EphemerisContext::new());
+        let main = Main::new(&session);
+        let ray = [0.0001, 0.001, 0.0002];
+        let flags = FLG_TOPOCTR | FLG_NOGDEFL;
+        let site_at = |t: f64| CartesianState {
+            position: [4.27e-5 * (6.0 * t).cos(), 4.27e-5 * (6.0 * t).sin(), 0.0],
+            velocity: [0.0; 3],
+        };
+        let sampled = |t: f64| {
+            main.bend(
+                ray,
+                [0.0; 3],
+                Some(site_at(t)),
+                flags,
+                crate::constants::CERES,
+                J2000 + t,
+            )
+            .and_then(crate::positions::cartesian_to_spherical_deg)
+        };
+        let reference = |t: f64| {
+            crate::positions::apply_earth_deflection(ray, site_at(t).position)
+                .and_then(crate::positions::cartesian_to_spherical_deg)
+                .unwrap()
+        };
+        let central = sampled(0.0).unwrap();
+        assert_eq!(central, reference(0.0));
+        assert_ne!(
+            central,
+            crate::positions::cartesian_to_spherical_deg(ray).unwrap()
+        );
+        assert_eq!(
+            main.bend(
+                ray,
+                [0.0; 3],
+                Some(site_at(0.0)),
+                flags | FLG_TRUEPOS,
+                crate::constants::CERES,
+                J2000
+            )
+            .unwrap(),
+            ray
+        );
+        let actual = support_aware_rates(central, false, |t| sampled(t).map(Some)).unwrap();
+        let h = 1.0 / 1024.0;
+        let expected = fourth_order_position_rates_at_step(
+            reference(-h),
+            reference(h),
+            reference(-2.0 * h),
+            reference(2.0 * h),
+            h,
+        );
+        assert!(expected[0].abs().max(expected[1].abs()) > 1e-8);
+        for i in 0..2 {
+            assert!(
+                (actual[i] - expected[i]).abs() < 2.5e-7,
+                "rate {actual:?} vs {expected:?}"
+            );
+        }
     }
 
     #[test]

@@ -2401,10 +2401,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires explicitly provisioned multi-tier data-v4 images"]
     fn heliocentric_crossing_uses_eligible_tier_not_first_image() {
-        let Some(root) = std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR") else {
-            return;
-        };
+        let root = std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR")
+            .expect("set LIBEPHEMERIS_TEST_DATA_DIR to the tested inventory");
         let leb = PathBuf::from(root).join("leb");
         let mut context = EphemerisContext::new()
             .with_mode(ProviderMode::SealedLeb)
@@ -2442,10 +2442,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires an explicitly generated and authenticated C1 group"]
     fn local_group_grandchild_keeps_retained_authenticated_images() {
-        let Some(root) = std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS") else {
-            return;
-        };
+        let root = std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS")
+            .expect("set LIBEPHEMERIS_TEST_LOCAL_GROUPS to the tested groups");
         let source = PathBuf::from(root).join("base_v4_node_c1_v1");
         let directory = discovery_directory("local-group-grandchild");
         let group = crate::download::local_leb_group("base_v4_node_c1_v1_core.leb2").unwrap();

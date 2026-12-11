@@ -13,6 +13,15 @@ reference = module_from_spec(spec)
 spec.loader.exec_module(reference)
 
 
+def test_legacy_measurement_cannot_request_native_node_accuracy(monkeypatch, capsys):
+    monkeypatch.setattr('sys.argv', ['scientific_check.py', '--data', 'unused', '--mode', 'leb',
+                                    '--require-improved-node'])
+    with pytest.raises(SystemExit) as exc:
+        reference.main()
+    assert exc.value.code == 2
+    assert 'requires --mode skyfield' in capsys.readouterr().err
+
+
 def test_split_polynomial_state_and_record_selection():
     # T2(x)=2x²-1; a two-day record has du/dt = 1. The second
     # record carries a different constant coefficient to expose wrong indexing.

@@ -95,6 +95,8 @@ def main():
     args = p.parse_args()
     if args.count < 1:
         p.error('count must be positive')
+    if args.require_improved_node and args.mode == 'leb':
+        p.error('--require-improved-node requires --mode skyfield; this tool selects immutable data-v4 in leb mode')
     if (args.require_improved_node or args.require_complement) and args.count < 10000:
         p.error('qualification gates require at least 10000 epochs; omit gates for exploration')
     root = args.data.resolve()

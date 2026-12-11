@@ -810,26 +810,37 @@ fn true_point_entry_with_anchors_prepared(
     let provider = stack.serving.provider();
     let source_body = crate::lunar::south_node_north_source(body).unwrap_or(body);
     let stored = provider.has_body(source_body);
+    let c1_node = stored
+        && source_body == TRUE_NODE
+        && provider.serving_coord_type(source_body) == Some(crate::leb::COORD_NODE_MEAN);
     let attempted = lunar_point_route_with_anchors_prepared(
         stack, ctx, jd, body, flags, is_ut, stored, live, prepared,
     );
     match attempted {
         Err(
-            Error::UnknownBody { .. }
+            error @ (Error::UnknownBody { .. }
             | Error::LebBodyNotFound { .. }
             | Error::LebOutOfRange { .. }
             | Error::EphemerisRange { .. }
             | Error::NonFiniteArgument { .. }
-            | Error::SealedChannelNotServed { .. },
+            | Error::SealedChannelNotServed { .. }),
         ) if stored => {
-            // Coverage belongs to the original public argument, independently
-            // of the configured fast TT that failed. An admitted UT1 request
-            // may therefore fall through when its fast TT lies outside K.
+            // An explicitly selected C1 curve owns its TT domain. Do not
+            // compare a UT1 argument with TT bounds or silently substitute
+            // the legacy geometric clock/curve under strict precision.
+            if c1_node && ctx.effective_strict_precision() {
+                return Err(error);
+            }
             if ctx.mode() == ProviderMode::SealedLeb {
+                let coverage_jd = if c1_node && is_ut {
+                    jd + crate::time::deltat_with_config(jd, stack.delta_cfg)?
+                } else {
+                    jd
+                };
                 if let Some((start, end)) = provider.body_coverage(source_body) {
-                    if jd < start || jd > end {
+                    if coverage_jd < start || coverage_jd > end {
                         return Err(Error::EphemerisRange {
-                            requested_jd: jd,
+                            requested_jd: coverage_jd,
                             start_jd: start,
                             end_jd: end,
                             body: Some(source_body),
@@ -1099,6 +1110,7 @@ fn stored_true_point(
     };
     let central = sample(tt)?;
     let mut value = [central[0], central[1], central[2], 0.0, 0.0, 0.0];
+    let mut rate_available = false;
     if flags & FLG_SPEED != 0 {
         let half = if flags & (FLG_SPEED3 | FLG_TOPOCTR) != 0 {
             crate::lunar::FINE_POINT_HALF_STEP_DAYS
@@ -1112,6 +1124,7 @@ fn stored_true_point(
         };
         match (sample(tt - half), sample(tt + half)) {
             (Ok(before), Ok(after)) => {
+                rate_available = true;
                 let mut dlon = after[0] - before[0];
                 if dlon > 180.0 {
                     dlon -= 360.0;
@@ -1133,12 +1146,11 @@ fn stored_true_point(
             },
         }
     }
-    let tangent = if body == TRUE_NODE
-        && flags & FLG_SPEED != 0
-        && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0
-    {
-        let (deps, rate) =
-            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+    let tangent =
+        if body == TRUE_NODE && rate_available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
+            let (deps, rate) = if flags & FLG_EQUATORIAL != 0
+                && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0
+            {
                 (
                     (stack.nutation_at)(tt)?.1,
                     stack.nutation_rates_rad_day(tt)?.1,
@@ -1146,15 +1158,19 @@ fn stored_true_point(
             } else {
                 (0.0, 0.0)
             };
-        Some(positions::horizons_output::true_node_frame(
-            value, tt, flags, deps, rate,
-        )?)
-    } else {
-        None
-    };
+            Some(positions::horizons_output::true_node_frame(
+                value, tt, flags, deps, rate,
+            )?)
+        } else {
+            None
+        };
     let mut result = lunar_point_frame(value, tt, flags, true, stack.nutation_at)?;
     if let Some(tangent) = tangent {
         result[3..5].copy_from_slice(&tangent[3..5]);
+    } else if body == TRUE_NODE && !rate_available {
+        // The missing-stencil sentinel is zero speed, not a stationary
+        // ray transported by a changing frame.
+        result[3..].fill(0.0);
     }
     Ok(result)
 }

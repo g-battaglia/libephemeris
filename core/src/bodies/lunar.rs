@@ -1757,8 +1757,9 @@ pub fn shape_true_point_state(
 ///
 /// The ordinary speed half step is per-point ([`TRUE_NODE_HALF_STEP_DAYS`]
 /// for the node, [`OSCULATING_APSE_HALF_STEP_DAYS`] for the apogee);
-/// `FLG_SPEED3`/`FLG_TOPOCTR` requests use the finer `0.0001`-day
-/// public sampling convention ([`select_true_point_half_step`]).
+/// Explicit `FLG_SPEED3` uses the legacy fine sampling convention.
+/// Native TRUE_NODE keeps its dyadic ordinary step for TOPOCTR alone;
+/// other true points use their established fine topocentric convention.
 /// Side samples re-derive raw positions through the same true-point
 /// geometry, so a provider miss on either side yields zero speeds
 /// while a central miss propagates fail-closed. Anything but
@@ -3190,24 +3191,51 @@ mod tests {
             ),
             Err(Error::EphemerisRange { .. })
         ));
-        // SPEED 3 selects the fine step; verify via the selector wiring
-        // (the stub is epoch-constant, so all stencils read zero).
-        for flags in [FLG_SPEED | FLG_SPEED3, FLG_SPEED | FLG_TOPOCTR] {
-            let out = true_lunar_point_state(
+        // Observe actual provider epochs; an epoch-constant state alone
+        // cannot distinguish the selected step or TOPOCTR/SPEED3 policies.
+        for (flags, ordinary, expected) in [
+            (
+                FLG_SPEED | FLG_SPEED3,
+                TRUE_NODE_HALF_STEP_DAYS,
+                FINE_POINT_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED | FLG_TOPOCTR,
+                TRUE_NODE_HALF_STEP_DAYS,
+                TRUE_NODE_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED | FLG_TOPOCTR,
+                STORED_TRUE_NODE_HALF_STEP_DAYS,
+                FINE_POINT_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED,
+                STORED_TRUE_NODE_HALF_STEP_DAYS,
+                STORED_TRUE_NODE_HALF_STEP_DAYS,
+            ),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let state = |jd| {
+                calls.borrow_mut().push(jd);
+                stub_true_state(jd)
+            };
+            let out = true_lunar_point_state_with_node_step(
                 TRUE_NODE,
                 J2000,
                 flags,
-                &stub_true_state,
+                &state,
                 &stub_dpsi_rad,
                 &stub_nut_rate,
+                ordinary,
             )
-            .expect("fine");
+            .expect("node stencil");
             assert_eq!((out.3, out.4, out.5), (0.0, 0.0, 0.0));
+            assert_eq!(
+                *calls.borrow(),
+                vec![J2000, J2000 - expected, J2000 + expected]
+            );
         }
-        assert_eq!(
-            select_true_point_half_step(true, TRUE_NODE_HALF_STEP_DAYS).expect("fine"),
-            FINE_POINT_HALF_STEP_DAYS
-        );
         // No SPEED: raw position, zeroed speeds.
         let out = true_lunar_point_state(
             TRUE_NODE,

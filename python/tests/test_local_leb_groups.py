@@ -39,6 +39,27 @@ def probe(directory, tier, kind):
     inventory = eph.get_leb_inventory()
     assert inventory['ready'] and len(inventory['files']) == 5
     assert all(row['reviewed'] for row in inventory['files'])
+    # Explicit C1 selection uses the configured TT in both entry points.
+    # An admitted UT1 scalar must not substitute a legacy geometric node
+    # once its actual TT lies outside the authenticated overlay.
+    if tier == 'base':
+        previous_delta = eph.get_delta_t_userdef()
+        previous_strict = eph.get_strict_precision()
+        try:
+            eph.set_delta_t_userdef(.003)
+            eph.set_strict_precision(True)
+            flags = eph.FLG_SWIEPH | eph.FLG_SPEED | eph.FLG_NONUT
+            for ut in (2506332.496, 2506332.498):
+                tt = ut + .003
+                if tt <= 2506332.5:
+                    assert eph.calc_ut(ut, eph.TRUE_NODE, flags) == eph.calc(tt, eph.TRUE_NODE, flags)
+                else:
+                    for calc, epoch in ((eph.calc_ut, ut), (eph.calc, tt)):
+                        with pytest.raises(eph.EphemerisRangeError):
+                            calc(epoch, eph.TRUE_NODE, flags)
+        finally:
+            eph.set_delta_t_userdef(previous_delta)
+            eph.set_strict_precision(previous_strict)
     ctx = eph.EphemerisContext(ephe_path=str(directory))
     ctx.set_leb_file(str(primary))
     flags = eph.FLG_SPEED | eph.FLG_NONUT
