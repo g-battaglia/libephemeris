@@ -69,11 +69,11 @@ use crate::spk::{ChebState, NaifBaseProvider, SpkRegistry};
 use crate::time::{DeltaTConfig, DeltaTModel, deltat_with_config};
 use crate::types::TwoPartEpoch;
 
-/// Stored coordinate frame of a geometric state.
+/// Public coordinate family of a geometric state.
 ///
-/// The channel's `coord_type` fixes the meaning and units of
-/// [`GeometricState::pos`] and [`GeometricState::vel`]. Coordinate transforms
-/// must use this metadata rather than infer a frame from component values.
+/// These five historical variants describe component layout and units.
+/// For coordinate transformations use the exact channel metadata from
+/// [`GeometricState::coord_type`], especially for direct ecliptic channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateFrame {
     /// `COORD_ICRS_BARY` (0): barycentric ICRS xyz in AU, AU/day.
@@ -83,14 +83,11 @@ pub enum StateFrame {
     /// runtime planet-center offset was applied (LEB body-composition layer) or
     /// the stored barycenter is retained as the explicit fallback.
     IcrsSystemBarycenter,
-    /// `COORD_ECLIPTIC` (1): direct ecliptic `[lon_deg, lat_deg, dist_au]`
-    /// with longitude wrapped to `[0, 360)`; rates in deg/day, deg/day,
-    /// AU/day.
+    /// Direct ecliptic `[lon_deg, lat_deg, dist_au]`, rates in deg/day,
+    /// deg/day, AU/day. This family includes the legacy `COORD_ECLIPTIC`
+    /// (1) and the mean-ecliptic true node `COORD_NODE_MEAN` (5); inspect
+    /// the exact channel before applying or removing nutation.
     EclipticDirect,
-    /// `COORD_NODE_MEAN` (5): true osculating lunar node in the mean
-    /// ecliptic of date, with the same spherical units as EclipticDirect.
-    /// This is a distinct channel; it has not had nutation applied.
-    MeanEclipticTrueNode,
     /// `COORD_GEO_ECLIPTIC` (3): geocentric ecliptic, same component
     /// layout and units as [`StateFrame::EclipticDirect`].
     GeocentricEcliptic,
@@ -98,6 +95,20 @@ pub enum StateFrame {
     /// Existing images can still decode this coordinate type; companion-file
     /// selection excludes retired channel files.
     HeliocentricEclipticRetired,
+}
+
+// Retain the exact channel in the state without extending the exhaustive
+// public StateFrame enum or storing two potentially inconsistent fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredFrame {
+    Standard(StateFrame),
+    MeanEclipticTrueNode,
+}
+
+impl From<StateFrame> for StoredFrame {
+    fn from(frame: StateFrame) -> Self {
+        Self::Standard(frame)
+    }
 }
 
 /// Geometric state of one body at one TT epoch, read from sealed LEB data.
@@ -114,7 +125,7 @@ pub struct GeometricState {
     jd_tt: f64,
     pos: [f64; 3],
     vel: [f64; 3],
-    frame: StateFrame,
+    frame: StoredFrame,
     planet_center: bool,
     tier: Option<LebTier>,
 }

@@ -904,7 +904,7 @@ mod live_anchor_toggle_tests {
                 jd_tt: tt,
                 pos: std::array::from_fn(|i| p[i] + v[i] * (tt - FRAME_J2000)),
                 vel: v,
-                frame: StateFrame::IcrsBarycentric,
+                frame: StateFrame::IcrsBarycentric.into(),
                 planet_center: false,
                 tier: None,
             })

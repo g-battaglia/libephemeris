@@ -2288,7 +2288,7 @@ mod native_orbital_context_tests {
                 jd_tt: epoch,
                 pos: [0.0; 3],
                 vel: [0.0; 3],
-                frame: crate::positions::StateFrame::IcrsBarycentric,
+                frame: crate::positions::StateFrame::IcrsBarycentric.into(),
                 planet_center: false,
                 tier: None,
             })
@@ -2300,7 +2300,7 @@ mod native_orbital_context_tests {
                 jd_tt: epoch,
                 pos: [radius, 0.0, 0.0],
                 vel: [0.0, (gm / radius).sqrt(), 0.0],
-                frame: crate::positions::StateFrame::IcrsSystemBarycenter,
+                frame: crate::positions::StateFrame::IcrsSystemBarycenter.into(),
                 planet_center: false,
                 tier: None,
             })
@@ -2380,7 +2380,7 @@ mod native_nodaps_context_tests {
             jd_tt: tt,
             pos: p,
             vel: v,
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         }
@@ -2826,7 +2826,7 @@ mod native_nodaps_site_review_tests {
             jd_tt: tt,
             pos: [1.0, 2.0, 3.0],
             vel: [0.01, 0.02, 0.03],
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         }

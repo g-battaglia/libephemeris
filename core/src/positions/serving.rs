@@ -2889,7 +2889,6 @@ pub fn serving_channel_gate<P: StateProvider>(provider: &P, body_id: i32) -> Res
     match frame {
         StateFrame::IcrsBarycentric | StateFrame::IcrsSystemBarycenter => Ok(frame),
         StateFrame::EclipticDirect
-        | StateFrame::MeanEclipticTrueNode
         | StateFrame::GeocentricEcliptic
         | StateFrame::HeliocentricEclipticRetired => Err(Error::SealedChannelNotServed {
             body_id,

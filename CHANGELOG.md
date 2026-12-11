@@ -9,7 +9,7 @@
 - Heliocentric crossings validate the actual angular residual and applicable stored trajectory support, including emission support and numbered aliases. A failed search can return a range or crossing-not-converged error rather than a substituted model event.
 - Honor the barycentric origin for ASSIST minor-body places. Retained apparent barycentric trajectories can serve without an unnecessary main observer kernel; preserve acquisition for paths that require it.
 - Add offline independent scientific qualification, reproducible four-body main-belt trajectories and explicitly pinned local group construction/selection (#102). Existing data-v4 and the bundled data crate 1.0.0 remain unchanged; no new hosted data assets or automatic download selection are implied.
-- Rust raw geometric states expose the C1 node as `StateFrame::MeanEclipticTrueNode`. The callback-free lunar node/apse reducer honors that stored frame; exhaustive `StateFrame` matches in Rust consumers must account for the new variant.
+- Rust raw geometric states expose their exact stored channel through `GeometricState::coord_type()`. The five existing `StateFrame` variants remain source-compatible; the callback-free lunar node/apse reducer distinguishes the C1 mean-ecliptic node by its channel code.
 
 ## 4.1.0 (Python) · 1.1.0 (Rust core) — 2026-12-03
 

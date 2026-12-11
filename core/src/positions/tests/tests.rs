@@ -117,10 +117,24 @@ fn frame_classification_pins_all_channels() {
         StateFrame::HeliocentricEclipticRetired
     );
     let node = StateFrame::from_coord_type(crate::leb::COORD_NODE_MEAN).unwrap();
-    assert_eq!(node, StateFrame::MeanEclipticTrueNode);
+    assert_eq!(node, StateFrame::EclipticDirect);
     assert!(!node.is_icrs());
     assert_eq!(node.position_units(), ["deg", "deg", "AU"]);
     assert_eq!(node.velocity_units(), ["deg/day", "deg/day", "AU/day"]);
+    for code in 0..=5 {
+        let exact = build_state(
+            TRUE_NODE,
+            2451545.0,
+            &EntrySnapshot { coord_type: code },
+            &[1.0, 0.0, 0.0],
+            &[0.0; 3],
+            None,
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(exact.coord_type(), code);
+        assert_eq!(exact.frame(), StateFrame::from_coord_type(code).unwrap());
+    }
     assert!(matches!(
         StateFrame::from_coord_type(LEB2_BODY_ENTRY_SIZE as u32).unwrap_err(),
         Error::LebCorrupt { .. }
@@ -213,7 +227,11 @@ fn callback_free_lunar_reducer_accepts_mean_ecliptic_node() {
     };
     let c1 = LunarProvider { mean_channel: true };
     let raw = c1.geometric_state(TRUE_NODE, TT).unwrap();
-    assert_eq!(raw.frame(), StateFrame::MeanEclipticTrueNode);
+    let legacy_raw = legacy.geometric_state(TRUE_NODE, TT).unwrap();
+    assert_eq!(raw.frame(), StateFrame::EclipticDirect);
+    assert_eq!(legacy_raw.frame(), raw.frame());
+    assert_eq!(raw.coord_type(), crate::leb::COORD_NODE_MEAN);
+    assert_eq!(legacy_raw.coord_type(), COORD_ECLIPTIC);
     assert_eq!(raw.pos(), [120.0, 0.0, 0.0025]);
     assert_eq!(raw.vel(), [-0.2, 0.0, 0.0]);
     assert!(matches!(

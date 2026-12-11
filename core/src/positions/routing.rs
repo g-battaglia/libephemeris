@@ -224,23 +224,50 @@ fn native_source_result<R>(result: Result<R>, source: &'static str) -> Result<R>
     result
 }
 
-impl StateFrame {
-    /// Classify a stored `coord_type`. Any other value is
-    /// [`Error::LebCorrupt`] (decode accepts any `u32`, but the
-    /// calculation path only serves the inventoried channels).
-    pub fn from_coord_type(coord_type: u32) -> Result<Self> {
+impl StoredFrame {
+    fn from_coord_type(coord_type: u32) -> Result<Self> {
         match coord_type {
-            COORD_ICRS_BARY => Ok(Self::IcrsBarycentric),
-            COORD_ICRS_BARY_SYSTEM => Ok(Self::IcrsSystemBarycenter),
-            COORD_ECLIPTIC => Ok(Self::EclipticDirect),
+            COORD_ICRS_BARY => Ok(StateFrame::IcrsBarycentric.into()),
+            COORD_ICRS_BARY_SYSTEM => Ok(StateFrame::IcrsSystemBarycenter.into()),
+            COORD_ECLIPTIC => Ok(StateFrame::EclipticDirect.into()),
             COORD_NODE_MEAN => Ok(Self::MeanEclipticTrueNode),
-            COORD_GEO_ECLIPTIC => Ok(Self::GeocentricEcliptic),
-            COORD_HELIO_ECL_RETIRED => Ok(Self::HeliocentricEclipticRetired),
+            COORD_GEO_ECLIPTIC => Ok(StateFrame::GeocentricEcliptic.into()),
+            COORD_HELIO_ECL_RETIRED => Ok(StateFrame::HeliocentricEclipticRetired.into()),
             other => Err(Error::LebCorrupt {
                 what: format!("LEB body channel (unknown coord_type {other})"),
                 offset: 0,
             }),
         }
+    }
+
+    fn family(self) -> StateFrame {
+        match self {
+            Self::Standard(frame) => frame,
+            Self::MeanEclipticTrueNode => StateFrame::EclipticDirect,
+        }
+    }
+
+    fn coord_type(self) -> u32 {
+        match self {
+            Self::MeanEclipticTrueNode => COORD_NODE_MEAN,
+            Self::Standard(frame) => match frame {
+                StateFrame::IcrsBarycentric => COORD_ICRS_BARY,
+                StateFrame::IcrsSystemBarycenter => COORD_ICRS_BARY_SYSTEM,
+                StateFrame::EclipticDirect => COORD_ECLIPTIC,
+                StateFrame::GeocentricEcliptic => COORD_GEO_ECLIPTIC,
+                StateFrame::HeliocentricEclipticRetired => COORD_HELIO_ECL_RETIRED,
+            },
+        }
+    }
+}
+
+impl StateFrame {
+    /// Classify a stored channel into its public coordinate family.
+    /// `COORD_NODE_MEAN` belongs to `EclipticDirect` but retains its distinct
+    /// exact code in [`GeometricState::coord_type`]. Unknown channel codes
+    /// return [`Error::LebCorrupt`].
+    pub fn from_coord_type(coord_type: u32) -> Result<Self> {
+        StoredFrame::from_coord_type(coord_type).map(StoredFrame::family)
     }
 
     /// True for the two ICRS xyz channels.
@@ -252,10 +279,9 @@ impl StateFrame {
     pub fn position_units(self) -> [&'static str; 3] {
         match self {
             Self::IcrsBarycentric | Self::IcrsSystemBarycenter => ["AU", "AU", "AU"],
-            Self::EclipticDirect
-            | Self::MeanEclipticTrueNode
-            | Self::GeocentricEcliptic
-            | Self::HeliocentricEclipticRetired => ["deg", "deg", "AU"],
+            Self::EclipticDirect | Self::GeocentricEcliptic | Self::HeliocentricEclipticRetired => {
+                ["deg", "deg", "AU"]
+            }
         }
     }
 
@@ -263,10 +289,9 @@ impl StateFrame {
     pub fn velocity_units(self) -> [&'static str; 3] {
         match self {
             Self::IcrsBarycentric | Self::IcrsSystemBarycenter => ["AU/day", "AU/day", "AU/day"],
-            Self::EclipticDirect
-            | Self::MeanEclipticTrueNode
-            | Self::GeocentricEcliptic
-            | Self::HeliocentricEclipticRetired => ["deg/day", "deg/day", "AU/day"],
+            Self::EclipticDirect | Self::GeocentricEcliptic | Self::HeliocentricEclipticRetired => {
+                ["deg/day", "deg/day", "AU/day"]
+            }
         }
     }
 }
@@ -293,9 +318,17 @@ impl GeometricState {
         self.vel
     }
 
-    /// Stored channel frame (component meaning and units).
+    /// Public coordinate family (component layout and units).
+    /// The exact ecliptic convention is distinguished by [`Self::coord_type`].
     pub fn frame(self) -> StateFrame {
-        self.frame
+        self.frame.family()
+    }
+
+    /// Exact stored channel code, including `COORD_NODE_MEAN` (5) for a
+    /// true osculating node in the mean ecliptic. Do not infer whether
+    /// nutation has already been applied from `frame()` alone.
+    pub fn coord_type(self) -> u32 {
+        self.frame.coord_type()
     }
 
     /// True only when a runtime planet-center offset was applied to a
@@ -337,8 +370,8 @@ pub(super) fn build_state(
     tier: Option<LebTier>,
     offset_at: impl Fn(f64) -> Option<[f64; 3]>,
 ) -> Result<GeometricState> {
-    let frame = StateFrame::from_coord_type(entry.coord_type)?;
-    if frame == StateFrame::MeanEclipticTrueNode && body_id != TRUE_NODE {
+    let frame = StoredFrame::from_coord_type(entry.coord_type)?;
+    if frame == StoredFrame::MeanEclipticTrueNode && body_id != TRUE_NODE {
         return Err(Error::LebCorrupt {
             what: format!("mean-ecliptic true-node channel used by body {body_id}"),
             offset: 0,
@@ -4840,7 +4873,7 @@ impl<'a> LocalSpkStateProvider<'a> {
             jd_tt: epoch.value(),
             pos,
             vel,
-            frame: StateFrame::IcrsSystemBarycenter,
+            frame: StateFrame::IcrsSystemBarycenter.into(),
             planet_center: false,
             tier: None,
         })

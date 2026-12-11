@@ -2836,7 +2836,6 @@ where
             channel.frame(),
             crate::positions::StateFrame::EclipticDirect
                 | crate::positions::StateFrame::GeocentricEcliptic
-                | crate::positions::StateFrame::MeanEclipticTrueNode
         ) {
             return Err(Error::SealedChannelNotServed {
                 body_id: constants::TRUE_NODE,
@@ -2852,7 +2851,7 @@ where
             return Err(Error::NonFiniteArgument { value: triple[0] });
         }
         let want_mean = crate::lunar::no_nutation_frame(flags);
-        let stored_mean = channel.frame() == crate::positions::StateFrame::MeanEclipticTrueNode;
+        let stored_mean = channel.coord_type() == crate::leb::COORD_NODE_MEAN;
         let lon = match (stored_mean, want_mean) {
             (true, false) => (triple[0] + dpsi_rad_at(jd_kernel)?.to_degrees()).rem_euclid(360.0),
             (false, true) => (triple[0] - dpsi_rad_at(jd_kernel)?.to_degrees()).rem_euclid(360.0),

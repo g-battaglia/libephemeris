@@ -19,9 +19,12 @@ value and tangent. See `tools/bench/node_curve_generate.py` and
 
 Coordinate type 5 is specific to the true osculating node in the mean ecliptic;
 old readers cannot serve it as the previous true-ecliptic channel. Rust raw
-geometric states identify it as `StateFrame::MeanEclipticTrueNode`; the
-callback-free lunar node/apse reducer converts to true ecliptic only when
-requested. The selected group's original
+geometric states retain the exact channel via `GeometricState::coord_type()`:
+`COORD_NODE_MEAN` (5) identifies this mean-ecliptic curve, while `frame()`
+continues to return the existing `StateFrame::EclipticDirect` coordinate
+family. Existing exhaustive matches over the five `StateFrame` variants
+remain valid. The callback-free lunar node/apse reducer converts to true
+ecliptic only when requested. The selected group's original
 nutation series supplies the true-frame correction and its derivative.
 The radius is from the same C1 curve. The original data-v4 channel remains
 unchanged when no local group is selected. All accuracy statements here
