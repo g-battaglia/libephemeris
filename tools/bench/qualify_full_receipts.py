@@ -9,10 +9,11 @@ import argparse
 from collections import Counter
 import gzip
 import json
-import math
 from pathlib import Path
 
-from check_rotation_capture import decode
+from check_rotation_capture import check_rates, position_result, verified_profile, profile_configuration
+from extract_full_changed_rows import rotation_only, changed_rows
+from horizon_rotation import APIS
 from common import digest, dump
 
 PUBLISHED = "2fa6c48ca52446d8dd9c3009d91f58faac1851efd50bd19b1ae6fd0122c02bf1"
@@ -36,6 +37,22 @@ def request_key(row):
     return dump(row['request'])
 
 
+def partition(receipt, strict):
+    rotation_only(strict)
+    if receipt.get('scope') != 'native+stored':
+        raise ValueError('combined node receipt required')
+    native = indexed(receipt['native_node_rates'], case_key)
+    stored = indexed(receipt['stored_node_frames'], case_key)
+    failed = indexed(receipt['failures'], case_key)
+    unexplained = indexed(strict['failures'], case_key)
+    if (len(unexplained) != len(native) + len(stored) + len(failed)
+            or set(unexplained) != native.keys() | stored.keys() | failed.keys()):
+        raise ValueError('incomplete or overlapping node attribution')
+    if any(row['message'] != 'unexpected result change' for row in (*unexplained.values(), *failed.values())):
+        raise ValueError('unexpected qualification failure')
+    return native, stored, failed, unexplained
+
+
 def qualify(root, capture, evidence):
     inputs = {}
 
@@ -51,17 +68,9 @@ def qualify(root, capture, evidence):
         assert receipt[f'{role}_sha256'] == strict_rotation[f'{role}_sha256'] == inputs[str(path)]
     assert receipt['count'] == strict_rotation['count'] == 2100000
     assert receipt['changes'] == strict_rotation['changes']
-    native = indexed(receipt['native_node_rates'], case_key)
-    stored = indexed(receipt['stored_node_frames'], case_key)
-    failed = indexed(receipt['failures'], case_key)
-    rotation_failed = indexed(strict_rotation['failures'], case_key)
-    assert not (set(native) & set(stored) or set(native) & set(failed) or set(stored) & set(failed))
-    assert set(failed) <= set(rotation_failed)
-    assert all(row['message'] == 'unexpected result change' for row in failed.values())
+    native, stored, failed, rotation_failed = partition(receipt, strict_rotation)
     route_packets = {role: load(root / f'routes-{role}.json') for role in ('baseline', 'candidate')}
     routes = {role: indexed(packet['rows'], request_key) for role, packet in route_packets.items()}
-    original_packets = {role: load(evidence / f'routes-{role}.json') for role in ('baseline', 'previous', 'candidate')}
-    original = {role: indexed(packet['rows'], request_key) for role, packet in original_packets.items()}
     position_packet = load(evidence / 'assist-position-full.json')
     rate_packet = load(evidence / 'rates-assist-full.json')
     assist_position = indexed(position_packet['rows'], request_key)
@@ -74,10 +83,12 @@ def qualify(root, capture, evidence):
     worst = Counter()
     with gzip.open(capture / 'baseline.jsonl.gz', 'rt') as a, gzip.open(capture / 'candidate.jsonl.gz', 'rt') as b:
         ah, bh = json.loads(next(a)), json.loads(next(b))
-        assert ah['spec'] == bh['spec'] and ah['spec']['profile'] == 'full'
+        profile_configuration(ah, bh)
+        spec = verified_profile(ah)
+        assert spec['profile'] == 'full'
         assist = ah['spec'].get('assist')
         assert assist, 'full capture must authenticate ASSIST force data'
-        assert all(packet.get('assist') == assist for packet in (*route_packets.values(), *original_packets.values(), position_packet, rate_packet))
+        assert all(packet.get('assist') == assist for packet in (*route_packets.values(), position_packet, rate_packet))
         assert ah['build']['wheel']['sha256'] == PUBLISHED
         for packet in (receipt, strict_rotation):
             # A capture-only receipt cannot qualify release artifacts.
@@ -86,20 +97,19 @@ def qualify(root, capture, evidence):
             assert packet['compared_rows'] == packet['count']
             assert packet['candidate_reexecuted_rows'] == 0
         for role, header in (('baseline', ah), ('candidate', bh)):
+            assert route_packets[role]['role'] == role
             assert all(route_packets[role]['build'][field] == header['build'][field]
-                       for field in ('wheel', 'extension_sha256', 'platform', 'machine', 'python'))
-        assert original_packets['baseline']['build']['wheel']['sha256'] == PUBLISHED
-        for left, right in zip(a, b, strict=True):
-            if left == right:
-                continue
-            x, y = map(json.loads, (left, right))
-            assert not isinstance(x, dict) and x[:5] == y[:5]
+                       for field in ('wheel', 'extension_sha256', 'platform', 'machine', 'python', 'leb_reader'))
+        for packet in (position_packet, rate_packet):
+            assert packet['build']['wheel'] == bh['build']['wheel']
+            assert packet['build']['leb_reader'] == bh['build']['leb_reader']
+        for x, y in changed_rows(a, b, spec, strict_rotation):
             request = x[:5]
             k = dump(request)
             case = (f'{x[0]}/{x[1]}/{x[3]}', x[2])
             count['changed'] += 1
             if case not in rotation_failed:
-                assert case not in failed
+                assert x[3] in APIS
                 count['rotation'] += 1
                 continue
             assert k not in seen and case not in used_cases
@@ -108,9 +118,10 @@ def qualify(root, capture, evidence):
             a0, a1 = x[-1], y[-1]
             assert set(a0) == set(a1) == {'value', 'warnings'} and a0['warnings'] == a1['warnings']
             assert routes['baseline'][k]['result'] == a0 and routes['candidate'][k]['result'] == a1
-            v0, f0 = decode(a0['value'])
-            v1, f1 = decode(a1['value'])
-            assert f0 == f1 and len(v0) == len(v1) == 6 and all(math.isfinite(v) for v in v0 + v1)
+            v0, f0 = position_result(a0)
+            v1, f1 = position_result(a1)
+            assert f0 == f1
+            assert routes['candidate'][k]['trace'] == routes['baseline'][k]['trace']
             body = request[4]['tuple'][1]
             if body == 11:
                 is_native = case in native
@@ -128,8 +139,7 @@ def qualify(root, capture, evidence):
             # No general exception for ASSIST. Every otherwise unexplained
             # row must match an independently checked numerical result.
             assert case in failed and k in assist_position
-            assert all(r[k]['trace'].get(str(body)) == 'ASSIST' for r in (*routes.values(), *original.values()))
-            assert original['baseline'][k]['result'] == a0 and original['candidate'][k]['result'] == a1
+            assert all(r[k]['trace'].get(str(body)) == 'ASSIST' for r in routes.values())
             used_assist.add(k)
             r = assist_position[k]
             assert tuple(r['actual']) == v1[:3]
@@ -137,24 +147,22 @@ def qualify(root, capture, evidence):
                 assert 0 <= r['residual'] <= 2e-5 and 0 <= r['radius_error_au'] <= 1e-12
             else:
                 assert r['metric'] == 'vector_km' and 0 <= r['residual'] <= .0001
-            if r['site_error_m'] is not None:
+            if f1 & 32768:
                 assert 0 <= r['site_error_m'] < 5.
-            if r['barycentric_origin_error_km'] is not None:
-                assert 0 <= r['barycentric_origin_error_km'] < .3
+            limit = .005 if f1 & 32768 else .0001 if body in (17, 18, 19, 20, 10001) else .3
+            assert 0 <= r['origin_error_km'] < limit
             worst[r['metric']] = max(worst[r['metric']], r['residual'])
-            prev = original['previous'][k]['result']
-            pv, pf = decode(prev['value'])
-            assert pf == f1 and prev['warnings'] == a1['warnings']
-            if k in assist_rate:
+            if f1 & (128 | 256):  # SPEED3 or SPEED
                 rr = assist_rate[k]
-                assert tuple(rr['candidate']) == v1 and tuple(rr['control']) == pv and pv[:3] == v1[:3] and pv[5] == v1[5]
-                assert all(z == 0 for z in rr['center_error'])
-                residuals = [abs(v)*3600 for ref in rr['references'] for v in ref['residual'][:2]]
-                assert residuals and all(math.isfinite(v) and v < .001 for v in residuals)
-                worst['assist_rate_arcsec_day'] = max(worst['assist_rate_arcsec_day'], max(residuals))
+                assert tuple(rr['candidate']) == v1 and tuple(rr['control']) == v0
+                assert rr['center_error'] == [0., 0., 0.]
+                assert rr["flags"] == f1 and rr["source"] == "ASSIST"
+                angular, radial = check_rates(rr)
+                worst['assist_rate_arcsec_day'] = max(worst['assist_rate_arcsec_day'], angular)
+                worst['assist_rate_km_day'] = max(worst['assist_rate_km_day'], radial)
                 count['assist_rate'] += 1
             else:
-                assert prev == a1 and v0[3:] == v1[3:]
+                assert v0[3:] == v1[3:] == (0., 0., 0.)
             count['assist_position'] += 1
     assert used_cases == set(rotation_failed)
     assert all(set(r) == seen for r in routes.values())

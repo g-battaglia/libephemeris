@@ -103,8 +103,8 @@ def test_shape_distinguishes_scalar_types_and_container_kinds(replay):
 def test_stored_node_frame_delta_rejects_frozen_equator_and_range_change(replay):
     import math
     from types import SimpleNamespace
-    erfa = pytest.importorskip('erfa')
-    np = pytest.importorskip('numpy')
+    import erfa
+    import numpy as np
     tt = 2451545.
     deps_per_day = 2e-5
     def eps(t):

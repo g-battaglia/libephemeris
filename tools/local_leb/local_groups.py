@@ -17,9 +17,10 @@ import tempfile
 
 import numpy as np
 
-from . import format as wire
-from .writer import BodyData, write_leb2
+from tools.leb_generation import format as wire
+from tools.leb_generation.writer import BodyData, write_leb2
 
+COORD_NODE_MEAN = 5
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / 'core/data/leb2/local-groups-v1.json'
 V4 = ROOT / 'core/data/leb2/data-v4-manifest.json'
@@ -41,7 +42,7 @@ def node_image(directory, tier, output):
     values = np.load(coefficients, mmap_mode='r', allow_pickle=False)
     if values.shape != (report['segments'], 3, spec['degree']+1):
         raise ValueError('unexpected coefficient layout')
-    entry = wire.BodyEntry(11, wire.COORD_NODE_MEAN, len(values), *spec['domain_tt'],
+    entry = wire.BodyEntry(11, COORD_NODE_MEAN, len(values), *spec['domain_tt'],
                            spec['interval_days'], spec['degree'], 3, 0)
     header = wire.FileHeader(wire.LEB2_MAGIC, wire.LEB2_VERSION, 2, 1,
                              *spec['domain_tt'], 2451545., 1)

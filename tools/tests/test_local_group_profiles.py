@@ -10,6 +10,15 @@ from bitdiff import encode
 from compare_local_group_profiles import compare, expected_group
 
 
+@pytest.fixture(autouse=True)
+def tiny_requests(monkeypatch):
+    # Keep wire-format and provider probes independent from the 350k profile.
+    def expected(header):
+        return iter([['leb', 'extended', i, 'calc', encode((2451545., body, 256))]
+                     for i, body in enumerate(header['input_spec']['bodies'])])
+    monkeypatch.setattr('compare_local_group_profiles.expected_requests', expected)
+
+
 def captures(directory, *, change_body=17, alias_delta=0, changed_flag=False):
     paths = []
     for role in ('old', 'new'):
@@ -23,8 +32,10 @@ def captures(directory, *, change_body=17, alias_delta=0, changed_flag=False):
                          for name, (size, ranges) in members.items()]}
         header = {'tier': 'extended', 'mode': 'leb', 'reader': 'indexed', 'primary': primary,
                   'inventory': inventory, 'owners': owners,
-                  'input_spec': {'expected_count': 2, 'matrix': [['leb', 'extended']]},
-                  'build': {'wheel': {'sha256': 'test'}}}
+                  'input_spec': {'bodies': [change_body, 10001], 'expected_count': 2, 'matrix': [['leb', 'extended']]},
+                  'source_sha256': 'a'*64,
+                  'build': dict(leb_reader='indexed', wheel={'sha256': 'test'}, extension_sha256='test',
+                                platform='test', machine='test', python='test')}
         path = directory / f'{role}.jsonl.gz'
         paths.append(path)
         with gzip.open(path, 'wt') as stream:
@@ -123,7 +134,7 @@ def test_node_trace_only_change_is_rejected(tmp_path):
     for path, moon_source in ((old, 'LEB'), (new, 'Analytical')):
         with gzip.open(path, 'rt') as stream:
             header = json.loads(next(stream))
-        header['input_spec']['expected_count'] = 1
+        header['input_spec']['bodies'] = [11]
         first[6] = {'11': 'LEB', '1': moon_source}
         with gzip.open(path, 'wt') as stream:
             stream.write('\n'.join(map(json.dumps, (header, first, {'count': 1}))) + '\n')
@@ -161,3 +172,62 @@ def test_truncated_equal_captures_are_rejected(tmp_path, keep_trailer):
                 stream.write(json.dumps({'count': 1}) + '\n')
     with pytest.raises(ValueError):
         compare(old, new, node=False, belt=True)
+
+
+@pytest.mark.parametrize('size', [0, 1])
+def test_self_consistent_short_profile_fails(tmp_path, monkeypatch, size):
+    monkeypatch.undo()  # exercise the production generator
+    from bitdiff import SEED
+    old, new = captures(tmp_path)
+    for path in (old, new):
+        with gzip.open(path, 'rt') as stream:
+            header, *rows = map(json.loads, stream)
+        header['input_spec'].update(profile='leb-extended-indexed', seed=SEED, expected_count=size, iers=None)
+        header['source_build'] = dict(leb_reader='indexed', shared_leb_medium=False, apfs_leb_medium=False)
+        with gzip.open(path, 'wt') as stream:
+            stream.write('\n'.join(map(json.dumps, [header, *rows[:size], {'count': size}])) + '\n')
+    with pytest.raises(ValueError, match='profile matrix'):
+        compare(old, new, node=False, belt=True)
+
+
+@pytest.mark.parametrize('mutation', ['nan', 'container', 'flags', 'params'])
+def test_invalid_even_when_equal(tmp_path, mutation):
+    old, new = captures(tmp_path)
+    for path in (old, new):
+        with gzip.open(path, 'rt') as stream:
+            header, row, *tail = map(json.loads, stream)
+        value = row[5]['value']['tuple']
+        if mutation == 'nan':
+            value[0]['tuple'][0] = encode(float('nan'))
+        elif mutation == 'container':
+            value[0] = {'list': value[0]['tuple']}
+        elif mutation == 'flags':
+            value[1] = encode(256.)
+        else:
+            row[4] = encode((2451546., 17, 256))
+        with gzip.open(path, 'wt') as stream:
+            stream.write('\n'.join(map(json.dumps, [header, row, *tail])) + '\n')
+    with pytest.raises(ValueError):
+        compare(old, new, node=False, belt=True)
+
+
+def test_speed3_is_never_skipped():
+    from types import SimpleNamespace
+    from check_local_group_rates import speed_requested
+    eph = SimpleNamespace(FLG_SPEED=256, FLG_SPEED3=128)
+    altered = (10., 0., .002, 1234.5, 0., 0.)
+    assert speed_requested(eph, 128, altered)
+    with pytest.raises(ValueError):
+        speed_requested(eph, 0, altered)
+
+
+def test_group_symlink_preserves_its_public_name(tmp_path, monkeypatch):
+    from common import local_primary
+    import os
+    monkeypatch.setattr(os, 'environ', os.environ.copy())
+    original = tmp_path/'base_core.leb2'
+    original.touch()
+    primary = tmp_path/'base_v4_node_c1_v1_core.leb2'
+    primary.symlink_to(original)
+    assert local_primary(primary, 'owned') == primary
+    assert os.environ['LIBEPHEMERIS_LEB_READER'] == 'owned'

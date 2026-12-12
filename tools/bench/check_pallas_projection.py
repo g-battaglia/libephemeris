@@ -59,7 +59,7 @@ def apparent(planet, segment, tt, offset):
             continue
         denominator = max(1 + np.dot(qhat, ehat), 1e-6 / max(1.0, em**2))
         ray = ray + radius * PPN / mass_ratio / em / denominator * (np.dot(direction, qhat) * ehat - dot * qhat)
-    return spherical(ray)
+    return spherical(ray * (radius / norm(ray)))
 
 
 def main():
@@ -70,11 +70,8 @@ def main():
     for name, sha in PINS.items():
         if digest(root / name) != sha:
             raise ValueError(f"unexpected input identity: {name}")
-    import os
-    from common import clear_engine_environment
-    clear_engine_environment()
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), ASSIST_DIR=str(root / "assist"),
-                      LIBEPHEMERIS_CONFIG=str(root / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(root / "absent.env"))
+    from common import select_data
+    select_data(root, assist=True)
     import libephemeris as eph
     eph.set_network_policy("sealed")
     eph.set_auto_spk_download(False)
@@ -100,11 +97,14 @@ def main():
             rates = [derive(place, h, order) for h, order in ((1/2048, 6), (1/4096, 8), (1/8192, 4))]
             spread = max(np.ptp(rates, axis=0)[:2]) * 3600
             error = max(np.max(np.abs(r[:2] - candidate[3:5])) * 3600 for r in rates)
-            report.append({"tt": tt, "candidate": list(candidate), "reference": center.tolist(),
+            radial = max(abs(r[2] - candidate[5]) for r in rates) * AU / 1000
+            assert max(abs(center[:2] - candidate[:2])) * 3600 < 2e-5
+            assert abs(center[2] - candidate[2]) < 1e-12
+            report.append({"tt": tt, "radial_km_day": radial, "candidate": list(candidate), "reference": center.tolist(),
                            "reference_rates": [r.tolist() for r in rates], "spread_arcsec_day": float(spread),
                            "residual_arcsec_day": float(error)})
     print(json.dumps({"inputs": PINS, "rows": report}, indent=2, allow_nan=False))
-    assert all(r["spread_arcsec_day"] < 0.00025 and r["residual_arcsec_day"] < 0.001 for r in report)
+    assert all(r["radial_km_day"] < .01 and r["spread_arcsec_day"] < 0.00025 and r["residual_arcsec_day"] < 0.001 for r in report)
 
 
 if __name__ == "__main__":

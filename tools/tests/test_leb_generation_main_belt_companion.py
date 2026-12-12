@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from tools.leb_generation import format as wire
-from tools.leb_generation.main_belt_companion import checked_index, coefficients
+from tools.local_leb.main_belt_companion import checked_index, coefficients
 from tools.leb_generation.writer import BodyData, write_leb2
 
 

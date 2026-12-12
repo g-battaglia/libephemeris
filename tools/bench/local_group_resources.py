@@ -8,13 +8,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 import resource
 import sys
 import time
-
-from common import clear_engine_environment
 
 
 def snapshot() -> dict[str, int]:
@@ -36,14 +33,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("samples must be positive")
-    primary = args.primary.resolve(strict=True)
-    clear_engine_environment()
-    os.environ.update(
-        LIBEPHEMERIS_DATA_DIR=str(primary.parent),
-        LIBEPHEMERIS_CONFIG=str(primary.parent / "absent.toml"),
-        LIBEPHEMERIS_ENV_FILE=str(primary.parent / "absent.env"),
-        LIBEPHEMERIS_LEB_READER=args.reader,
-    )
+    from common import local_primary
+    primary = local_primary(args.primary, args.reader)
     import libephemeris as eph
 
     eph.set_network_policy("sealed")

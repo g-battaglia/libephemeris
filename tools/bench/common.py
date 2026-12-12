@@ -92,6 +92,7 @@ def identity(wheel=None, commit=None, build_options=None):
         wheel_info = {"name": wheel.name, "sha256": digest(wheel)}
     return {
         "version": eph.__version__,
+        "leb_reader": os.environ.get("LIBEPHEMERIS_LEB_READER"),
         "extension_sha256": extension_sha,
         "python": sys.version.split()[0],
         "interpreter": sys.executable,
@@ -118,7 +119,13 @@ def clear_engine_environment():
 def environment(data):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("LIBEPHEMERIS_", "PYTHON")) and key != "ASSIST_DIR"}
+    # Preserve the installed compiler identity without initializing a new
+    # rustup toolchain under the isolated home.
+    if (Path.home() / '.rustup').is_dir():
+        env.setdefault('RUSTUP_HOME', str(Path.home() / '.rustup'))
     env.update(
+        HOME=str(data / "absent-home"),
+        USERPROFILE=str(data / "absent-home"),
         LIBEPHEMERIS_DATA_DIR=str(data),
         LIBEPHEMERIS_CONFIG=str(data / "absent.toml"),
         LIBEPHEMERIS_ENV_FILE=str(data / "absent.env"),
@@ -127,6 +134,28 @@ def environment(data):
     if (data / "assist").is_dir():
         env["ASSIST_DIR"] = str(data / "assist")
     return env
+
+
+def select_data(data, reader=None, *, assist=False):
+    """Select the staged inputs before importing the engine in a replay worker."""
+    clear_engine_environment()
+    settings = environment(data)
+    if not assist:
+        settings.pop('ASSIST_DIR', None)
+    if reader is not None:
+        if reader not in ('indexed', 'owned'):
+            raise ValueError('invalid reader policy')
+        settings['LIBEPHEMERIS_LEB_READER'] = reader
+    os.environ.update(settings)
+
+
+def local_primary(path, reader):
+    # Resolving the symlink would silently replace the selected group name.
+    primary = path.absolute()
+    if not primary.is_file():
+        raise FileNotFoundError(primary)
+    select_data(primary.parent, reader)
+    return primary
 
 
 def shared_medium_identity():

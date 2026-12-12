@@ -67,29 +67,17 @@ an exact time to a rounded zero. A zero on the initial grid stops the check.
 The optional new ledger records each pair, direction, time difference and both
 numerical bracket widths. Its SHA-256 is included in the summary.
 
-The original experiment shortened the stencil on both routes, with maximum
-station residuals of 1.546 seconds (stored) and 0.0292 seconds (direct).
-Those stored results belong to a rejected experimental implementation, not
-this release candidate. The native-only correction retains the established stored sampling interval.
-The integrated 4.2.0 candidate measured 1,609 reversals on each of the two
-finest meshes in both routes. At the three-hour mesh the stored route found
-1,607 and the direct route found 1,609; the six-hour mesh found 1,585 in both.
-Maximum station residuals were 696.365 seconds (stored) and 0.029129 seconds
-(direct), with p95 values of 144.539 and 0.006277 seconds respectively
-(rounded upwards). The direct improvement does not qualify the original stored rates.
-The separate, explicitly selected C¹ true-node overlay in the mean ecliptic
-uses a single differentiable curve; see [local LEB groups](../../docs/local-leb-groups.md).
-Report counts from the actual installed wheel rather than assuming
-the same count for every sampling grid or route. This counts
-*bracketed* sign changes, not all mathematical extrema, and does not replace
-the independent test of the instantaneous rate.
+For a local C1 curve add --c1-primary with the selected group core to the
+LEB command. This selects the corresponding pinned kernel and the long-term
+pole model. The test requires 1,609 reversals. The maximum allowed time
+residual is 0.03 s for native and C1 data, and 697 s for the legacy stored
+curve. These are regression limits for the selected models and interval.
+The census cannot exclude additional crossings between sample times.
 
 ## Apparent rotation in downstream calls
 
-For the 32 affected geometric probes of the base smoke corpus, run the two
-commands below on the **same host and Python build**, with separate environments
-for the published and candidate wheels. The control file must not already exist.
-Generate it locally; a receipt from an unverified source is not evidence.
+Run the 32 base smoke probes in separate installed-wheel environments on
+the same host and Python build. Use a fresh output file for the control.
 
 ```sh
 "$PUBLISHED_PYTHON" tools/bench/check_apparent_rotation.py --data "$D" \
@@ -98,73 +86,33 @@ Generate it locally; a receipt from an unverified source is not evidence.
   --wheel "$CANDIDATE_WHEEL" --check-control rotation.json
 ```
 
-The published archive digest must match the pinned PyPI 4.0.0 artifact and the
-installed extension must match the supplied wheel. The control uses PyERFA
-2.0.1.5 `eect00` at TT. House rates sample the moving meridian at each coarse
-and fine UT1 stencil epoch. For a shadow-center location the correction moves
-the observer before re-evaluating the disk geometry; at a fixed observer only
-the horizontal direction is rotated. Rise/set uses the correction at the event
-rather than the search start. The unchanged orbital solution, event solvers and
-refraction remain those of the published runtime: this explains frame-induced
-differences, **not absolute eclipse accuracy**.
+The control authenticates the published 4.0.0 wheel and uses ERFA eect00 at
+model TT. House rates include the moving meridian. Shadow-center calculations
+move the observer before evaluating the disk geometry. Rise/set applies the
+rotation at the event time. The orbital solution, solvers and refraction are
+shared with the baseline. This measures frame-induced changes.
 
-Unpredicted field changes, warnings, changed types and a nonfinite result
-fail the replay. Other than roundoff in angular projection and finite-difference
-rates, predicted changes must reproduce the result (including the represented
-event JD). A successful replay is **additional evidence**, not permission to
-ignore a difference elsewhere in the bitwise corpus, turn off the strict gate,
-or extrapolate to other frame or visibility conditions.
-
-For an existing `full` pair of local captures, the optional full-corpus replay
-uses the published interpreter and pinned staged inputs:
-
-```sh
-"$PUBLISHED_PYTHON" tools/bench/check_rotation_capture.py --data "$D" \
-  --wheel "$PUBLISHED_WHEEL" --candidate-wheel "$CANDIDATE_WHEEL" \
-  --baseline baseline.jsonl.gz --candidate candidate.jsonl.gz
-```
-
-Both archives are mandatory. The candidate archive digest must match the
-capture header; this does not execute the candidate anew. The receipt records
-`compared_rows`, `baseline_reexecuted_rows` (distinct captured requests invoked
-on the installed published wheel), `baseline_reexecuted_by_api` and
-`candidate_reexecuted_rows` (zero here). Additional oracle evaluations are not
-counted as reexecuted corpus rows. A fresh candidate capture or the separate
-changed-route replay is needed to demonstrate actual candidate execution.
-
-This checks all aligned request indices, metadata and trailers; it predicts
-all successful rotation-sensitive corpus calls, even when the captured words
-are equal. Native Sun upper/lower transit probes retain exact identity: their
-split-clock GAST already includes the complementary terms. Failures are
-reported and return a nonzero status. This replay accepts `smoke`, `leb-medium`, `full`, `auto-edge` and `leb-extended-indexed` without
-IERS and requires matching acquisition policies. For the stored-only smoke
-profile against the pinned published 4.0.0 wheel, `wheel_check.py` retains the
-strict `comparison.json` and `rotation-qualification.json`. The combined
-`stored-frame-qualification.json` uses the additional `--stored-node-frames`
-check: the published stored node's unframed tangent is projected by independent
-ERFA long-term poles with the selected nutation derivative, and compared with
-each changed rate. Position words, flags, range derivative and outcome metadata
-must remain invariant. This does not qualify the legacy angular curve as an
-osculating orbit. The gate is tied to the authenticated baseline and request
-scope, not the candidate version; other differences or profiles are not
-automatically accepted. It regenerates every request
-from the authenticated inventory and canonical seed, rather than relying on
-matching captures or counts alone. Exact comparisons preserve encoded types
-(including booleans versus integers). It is not a replacement for
-bitdiff or a general acceptance rule for arbitrary event inputs.
+For a capture pair, check_rotation_capture.py reconstructs the requests from
+the staged inventory and seed, verifies the archive digests and repeats the
+affected baseline calls. Its candidate results come from the capture. The
+strict comparison retains all changes. The rotation-only receipt identifies
+changes outside that model. The combined gate includes the stored node frame
+derivative from ERFA long-term poles and, when requested, native node rates.
+Positions, flags, range and outcome metadata remain exact for stored nodes.
 
 ### Combined full data-v4 differential replay
 
-The following is an additional investigation of the particular combined
-4.2.0 full capture, not a general release waiver. Preserve both compressed
-captures, the strict comparison and the rotation report (which deliberately
-fails on the non-rotation changes). Use the same authenticated inventory,
-canonical seed, host and interpreter build for the published 4.0.0 and
-candidate captures and the previous integrated control wheel. Place the
-captures and rotation report in `$R/final-full`, with receipts in `$R`.
+Keep the original 4.0.0 and candidate captures and strict comparison
+in $R/final-full. Use the same authenticated data and interpreter build
+for both roles. Both partial checks can exit 1 with unexplained changes.
+Require a valid receipt for each, then run the final attribution gate.
 
 ```sh
 B=tools/bench
+"$PUBLISHED_PYTHON" "$B/check_rotation_capture.py" --data "$D" \
+  --wheel "$PUBLISHED_WHEEL" --candidate-wheel "$CANDIDATE_WHEEL" \
+  --baseline "$R/final-full/baseline.jsonl.gz" --candidate "$R/final-full/candidate.jsonl.gz" \
+  > "$R/final-full/rotation-qualification.json"
 "$PUBLISHED_PYTHON" "$B/check_rotation_capture.py" --stored-node-frames --native-node-rates \
   --data "$D" --wheel "$PUBLISHED_WHEEL" --candidate-wheel "$CANDIDATE_WHEEL" \
   --baseline "$R/final-full/baseline.jsonl.gz" --candidate "$R/final-full/candidate.jsonl.gz" \
@@ -173,22 +121,14 @@ B=tools/bench
 # separate position/rate oracles below. Other failures remain disqualifying.
 python "$B/extract_full_changed_rows.py" "$R/final-full"
 # In each role's separate, installed wheel environment:
-"$PUBLISHED_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
+"$PUBLISHED_PYTHON" "$B/replay_changed_routes.py" --data "$D" \
   --capture "$R/final-full" --wheel "$PUBLISHED_WHEEL" --role baseline > "$R/routes-baseline.json"
-"$PREVIOUS_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" --wheel "$PREVIOUS_WHEEL" --role previous > "$R/routes-previous.json"
-"$CANDIDATE_PYTHON" "$B/replay_changed_routes.py" --bench "$B" --data "$D" \
+"$CANDIDATE_PYTHON" "$B/replay_changed_routes.py" --data "$D" \
   --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --role candidate > "$R/routes-candidate.json"
-"$PREVIOUS_PYTHON" "$B/replay_rate_oracle.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" --kind assist > "$R/rates-assist-full.json"
-# NOGDEFL now retains the Earth-surface term. Obtain the unbent
-# topocentric anchors using an explicitly installed pre-change control wheel
-# (same numerical trajectory and observer model, no Earth term under NOGDEFL).
-"$UNBENT_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" --wheel "$UNBENT_WHEEL" --write-unbent-control "$R/unbent.json"
-"$CANDIDATE_PYTHON" "$B/replay_assist_position_oracle.py" --bench "$B" --data "$D" \
-  --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --unbent-control "$R/unbent.json" \
-  > "$R/assist-position-full.json"
+"$CANDIDATE_PYTHON" "$B/replay_rate_oracle.py" --data "$D" \
+  --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" --kind assist > "$R/rates-assist-full.json"
+"$CANDIDATE_PYTHON" "$B/replay_assist_position_oracle.py" --data "$D" \
+  --capture "$R/final-full" --wheel "$CANDIDATE_WHEEL" > "$R/assist-position-full.json"
 python "$B/qualify_full_receipts.py" "$R" --output "$R/full-attribution-qualified.json"
 ```
 
@@ -196,15 +136,12 @@ This exact-corpus gate matches the encoded requests, returned words,
 flags, warnings and traced providers. The native node check reconstructs
 both the geometric stencil change and the varying-frame tangent through
 independent pole rotations. It does not qualify the absolute orbital model.
-The ASSIST position oracle
-shares the unbent finite-light-time ray and independently evaluates the
-corrections; it does not measure absolute orbit uncertainty. The additional
-rate oracle uses multiple fourth-order no-speed grids. Inputs and output
-receipts remain local; the strict bitwise report is not replaced. For an
-unchanged ASSIST result, `--assist-evidence` may point to a prior set of
-numerical receipts. The aggregator requires the exact request, full returned
-words, provider trace and authenticated force inputs to match. Run without
-Python's `-O`; the diagnostic scripts reject optimized execution.
+The ASSIST position oracle reconstructs the main-belt targets in TDB from
+SB441-N16 and the Sun. For other targets it shares the geometric barycentric
+orbit. The apparent corrections are checked relative to the uncorrected
+frame and four no-speed TT grids check angular and radial rates.
+Keep both captures and their distinct rotation-only and combined receipts.
+Optimized Python disables assertions and is rejected.
 
 ### Explicit local-group profiles
 
@@ -236,20 +173,15 @@ python tools/bench/check_local_group_rates.py --receipt "$OUT/qualification.json
 For the belt-only group use `--belt` instead of `--node` and omit the two
 node checks; for the combined group use both switches. Use a fresh output
 directory for each group/tier/reader/run, because captures refuse overwrite.
-The comparator verifies the exact control/candidate primary names, complete
-reviewed inventory, pinned sizes and per-body TT domains, and the actual
-selected body-owner receipts at J2000. Comparing data-v4 with itself is not
-an expanded-group qualification. Older captures without owner receipts must
-be regenerated. The comparator records every changed result and
-checks that unrelated requests, flags, warnings, and the entire serving trace
-map are preserved. The only admitted provider transitions are the requested
-belt body's `Keplerian` to `LEB`, or the requested true node's `Skyfield` to
-`LEB` in Auto, with successful outcomes on both sides. All other provider
-changes (including auxiliary trace key additions/removals) require a separate
-explicit policy and cannot pass this comparator implicitly.
-The numbered Ceres alias must match its named-body request in
-both captures. The node reference and rate-consistency tools have distinct
-scientific contracts; neither is an absolute apparent-place reference.
+The workers authenticate the original inventory and replay its canonical
+request stream. Both outputs must identify the same compressed source.
+The comparator regenerates all requests and checks group members, body
+owners, coverage, flags, warning lists and complete provider maps. A belt
+body may switch from Keplerian to LEB. An Auto node may switch from Skyfield
+to LEB. Auxiliary providers must remain unchanged. The Ceres alias must
+agree with the named body. Node checks use independent SPK states in the
+mean and true frames and differentiate the actual position for SPEED and
+SPEED3. Use the main-belt reader and seam tests for the asteroid channels.
 
 ### Historical geometric measurement
 

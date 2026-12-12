@@ -57,7 +57,6 @@ COORD_ECLIPTIC = 1  # Ecliptic of date (lon, lat, dist) in deg/deg/AU
 COORD_HELIO_ECL_RETIRED = 2
 COORD_GEO_ECLIPTIC = 3  # Reserved — not used (retrograde cusps; see algorithms.md §16)
 COORD_ICRS_BARY_SYSTEM = 4  # ICRS system barycenter (x, y, z) in AU — runtime COB
-COORD_NODE_MEAN = 5  # C1 osculating node, mean ecliptic (deg, deg, AU)
 
 # Section IDs
 SECTION_BODY_INDEX = 0

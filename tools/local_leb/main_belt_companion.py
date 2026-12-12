@@ -10,9 +10,9 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from . import compression, format as wire
-from .read import read_body_index
-from .writer import BodyData, write_leb2
+from tools.leb_generation import compression, format as wire
+from tools.leb_generation.read import read_body_index
+from tools.leb_generation.writer import BodyData, write_leb2
 
 RELEASED = '2c9c9f999e22857bc24c0bbfd55e95192739f4984da56a8d19156d8c03e6907c'
 

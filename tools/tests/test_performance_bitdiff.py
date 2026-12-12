@@ -329,3 +329,23 @@ def test_linux_residency_counts_only_low_bits_and_partial_final_page(tmp_path):
 
     with path.open("rb") as stream:
         assert linux_resident_bytes(stream.fileno(), mincore) == mmap.PAGESIZE
+
+
+def test_worker_does_not_discover_home_assist(tmp_path, monkeypatch):
+    from common import environment
+    import subprocess
+    outside = tmp_path/'host'
+    ambient = outside/'.libephemeris/assist'
+    ambient.mkdir(parents=True)
+    (ambient/'linux_p1550p2650.440').touch()
+    monkeypatch.setenv('HOME', str(outside))
+    monkeypatch.setenv('USERPROFILE', str(outside))
+    monkeypatch.setenv('ASSIST_DIR', str(ambient))
+    stage = tmp_path/'data'
+    stage.mkdir()
+    env = environment(stage)
+    assert 'ASSIST_DIR' not in env
+    assert env['USERPROFILE'] == env['HOME'] != str(outside)
+    subprocess.run([sys.executable, '-I', '-c',
+                    "from pathlib import Path; assert not (Path.home()/'.libephemeris/assist').exists()"],
+                   env=env, cwd=stage, check=True)

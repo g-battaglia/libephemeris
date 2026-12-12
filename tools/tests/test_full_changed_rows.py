@@ -9,6 +9,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 from extract_full_changed_rows import extract
+from qualify_full_receipts import partition
+
+
+@pytest.fixture(autouse=True)
+def single_request(monkeypatch):
+    import extract_full_changed_rows as replay
+    monkeypatch.setattr(replay, 'profile_configuration', lambda a, b: None)
+    monkeypatch.setattr(replay, 'verified_profile', lambda h: h)
+    monkeypatch.setattr(replay, 'canonical_requests', lambda h: [h['request']])
 
 
 def fixture(directory: Path, *, duplicate=False, api="calc", unmatched=False):
@@ -18,12 +27,14 @@ def fixture(directory: Path, *, duplicate=False, api="calc", unmatched=False):
     for role, row in (("baseline", old), ("candidate", new)):
         path = directory / f"{role}.jsonl.gz"
         with gzip.open(path, "wt") as stream:
-            stream.write(json.dumps({"header": role}) + "\n")
+            stream.write(json.dumps({"request": old[:5], "expected_count": 1}) + "\n")
             for _ in range(2 if duplicate else 1):
                 stream.write(json.dumps(row) + "\n")
+            changes = {f"skyfield/base/{api}": 1}
+            stream.write(json.dumps({"count": 1, "coverage": changes}) + "\n")
         hashes[f"{role}_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
     (directory / "rotation-qualification.json").write_text(
-        json.dumps({**hashes, "failures": [{"case": f"skyfield/base/{api}", "index": 2 if unmatched else 1}]})
+        json.dumps({**hashes, "scope": "rotation", "count": 1, "changes": changes, "failures": [{"case": f"skyfield/base/{api}", "index": 2 if unmatched else 1}]})
     )
     return old, new
 
@@ -46,3 +57,21 @@ def test_extract_rejects_capture_drift(tmp_path):
         stream.write(b"corrupt")
     with pytest.raises(ValueError, match="does not match"):
         extract(tmp_path)
+
+
+def test_wrong_receipt_scope_or_missing_node_is_rejected(tmp_path):
+    fixture(tmp_path)
+    path = tmp_path / 'rotation-qualification.json'
+    strict = json.loads(path.read_text())
+    row, = strict['failures']
+    row['message'] = 'unexpected result change'
+    combined = dict(strict, scope='native+stored', native_node_rates=[row], stored_node_frames=[], failures=[])
+    partition(combined, strict)
+    path.write_text(json.dumps(combined))
+    with pytest.raises(ValueError, match='rotation-only'):
+        extract(tmp_path)
+    with pytest.raises(ValueError, match='rotation-only'):
+        partition(combined, combined)
+    for mutation in (dict(native_node_rates=[]), dict(stored_node_frames=[row])):
+        with pytest.raises(ValueError, match='attribution'):
+            partition(dict(combined, **mutation), strict)

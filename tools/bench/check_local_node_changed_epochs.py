@@ -3,17 +3,41 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 
+import erfa
 import numpy as np
 from jplephem.spk import SPK
 
 from check_rotation_capture import decode
 from common import configure, identity
-from node_curve_generate import geometry
-from node_tier_reference_trial import PINS
+from node_curve_generate import check_curve
+from node_tier_reference_trial import PINS, reference, chain, clock, long_frame
 from scientific_check import digest, summary
+
+
+def node_radius(kernel, tt):
+    """Evaluate the polar conic from radial speed and argument of latitude in ICRF."""
+    whole = np.floor(tt)
+    part = tt - whole
+    fraction = part + clock(whole, part)[0]
+    r, v, _ = ((m-e) / 149597870.7 for m, e in zip(
+        chain(kernel, 301, whole, fraction), chain(kernel, 399, whole, fraction), strict=True))
+    mu = .01720209895**2 / 328900.5596
+    dot = lambda a, b: (a*b).sum(axis=1)
+    norm = lambda a: np.linalg.norm(a, axis=1)
+    h = np.cross(r, v)
+    node = np.cross(long_frame(whole, part)[:, 2], h)
+    node /= norm(node)[:, None]
+    p = dot(h, h) / mu
+    cos_u = dot(r, node) / norm(r)
+    sin_u = dot(np.cross(node, r), h) / (norm(r)*norm(h))
+    return p / (1 + (p/norm(r)-1)*cos_u + dot(r, v)*norm(h)/(mu*norm(r))*sin_u)
+
+
+def derivative(fn, t):
+    h = 1/512
+    return (8*(fn(t+h)-fn(t-h))-(fn(t+2*h)-fn(t-2*h))) / (12*h)
 
 
 def main():
@@ -24,20 +48,18 @@ def main():
     parser.add_argument('--tier', choices=PINS, required=True)
     parser.add_argument('--wheel', type=Path, required=True)
     args = parser.parse_args()
-    primary = args.primary.resolve(strict=True)
+    from common import local_primary
+    packet = json.loads(args.receipt.read_text())
+    if packet['failures'] or packet['tier'] != args.tier or packet['primary'] != args.primary.name:
+        raise ValueError('invalid receipt or selected group')
+    primary = local_primary(args.primary, packet['reader'])
     name, pin, _ = PINS[args.tier]
     kernel = args.data / name
     assert digest(kernel) == pin
-    from common import clear_engine_environment
-    clear_engine_environment()
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(primary.parent), LIBEPHEMERIS_CONFIG=str(primary.parent/'absent.toml'),
-                      LIBEPHEMERIS_ENV_FILE=str(primary.parent/'absent.env'), LIBEPHEMERIS_LEB_READER='indexed')
     import libephemeris as eph
 
-    configure(eph, 'leb', args.tier)
+    configure(eph, packet['mode'], args.tier)
     eph.set_leb_file(str(primary))
-    packet = json.loads(args.receipt.read_text())
-    assert not packet['failures']
     dates = []
     flags = eph.FLG_NONUT | eph.FLG_SPEED
     for old, new in packet['rows']:
@@ -49,8 +71,13 @@ def main():
     dates = np.array(sorted(set(dates)))
     assert len(dates)
     with SPK.open(kernel) as reader:
-        position, rate = geometry(reader, dates)
-    actual = []
+        longitude, rate = reference(reader, dates)
+        radius = node_radius(reader, dates)
+        radial = derivative(lambda t: node_radius(reader, t), dates)
+    psi = lambda t: np.rad2deg(erfa.nut06a(np.floor(t), t-np.floor(t))[0])
+    nutation = psi(dates)
+    nutation_rate = derivative(psi, dates)
+    actual, apparent = [], []
     for tt in dates:
         token = eph.start_tracing()
         try:
@@ -59,15 +86,24 @@ def main():
             owner = eph.get_body_coverage(eph.TRUE_NODE, float(tt))
             assert owner.reviewed and owner.contains(tt) and owner.group == 'node'
             actual.append(x)
+            apparent.append(eph.calc(float(tt), eph.TRUE_NODE, eph.FLG_SPEED)[0])
         finally:
             token.reset()
     actual = np.asarray(actual)
-    errors = (actual[:, 3] - rate[:, 0]) * 3600
-    report = dict(wheel=identity(args.wheel)['wheel'], count=len(dates), tier=args.tier,
-                  rate_arcsec_day=summary(errors, dates), longitude_arcsec=summary(((actual[:,0]-position[:,0]+180)%360-180)*3600, dates),
-                  radius_au=summary(actual[:,2]-position[:,2], dates), radial_rate_au_day=summary(actual[:,5]-rate[:,2], dates))
+    apparent = np.asarray(apparent)
+    build = identity(args.wheel)
+    if build['wheel'] != packet['build']['wheel'] or build['leb_reader'] != packet['reader']:
+        raise ValueError('replay build differs')
+    report = dict(wheel=build['wheel'], count=len(dates), tier=args.tier)
+    for key, values, lon, speed in (('mean', actual, longitude, rate),
+                                    ('true', apparent, longitude+nutation, rate+nutation_rate)):
+        metrics = dict(rate_arcsec_day=summary((values[:,3]-speed)*3600, dates),
+                       position_arcsec=summary(((values[:,0]-lon+180)%360-180)*3600, dates),
+                       radius_au=summary(values[:,2]-radius, dates),
+                       radial_rate_au_day=summary(values[:,5]-radial, dates))
+        check_curve(metrics)
+        report[key] = metrics
     print(json.dumps(report, allow_nan=False))
-    assert report['rate_arcsec_day']['p95'] <= 2e-5 and report['rate_arcsec_day']['max'] <= 6e-5
 
 
 if __name__ == '__main__':

@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 
 import erfa
@@ -49,10 +48,8 @@ def main():
     for name, sha in PINS.items():
         if digest(root / name) != sha:
             raise ValueError(f"unexpected input identity: {name}")
-    from common import clear_engine_environment
-    clear_engine_environment()
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), ASSIST_DIR=str(root / "assist"),
-                      LIBEPHEMERIS_CONFIG=str(root / "absent.toml"), LIBEPHEMERIS_ENV_FILE=str(root / "absent.env"))
+    from common import select_data
+    select_data(root, assist=True)
     import libephemeris as eph
 
     eph.set_network_policy("sealed")

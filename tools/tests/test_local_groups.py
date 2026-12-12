@@ -2,11 +2,10 @@
 """Hermetic explicit-local-group provenance checks."""
 import hashlib
 import json
-from pathlib import Path
 
 import pytest
 
-from tools.leb_generation import local_groups
+from tools.local_leb import local_groups
 
 
 def test_publish_directory_refuses_existing_empty_destination(tmp_path):

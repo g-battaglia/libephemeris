@@ -8,10 +8,10 @@ Unrelated results, including errors and warnings, retain exact encoded identity.
 import argparse
 from collections import Counter
 import gzip
+import hashlib
 import itertools
 import json
 import math
-import os
 from pathlib import Path
 import struct
 import tempfile
@@ -44,6 +44,39 @@ def shape(value):
             return kind, tuple(map(shape, values))
         raise ValueError('unsupported encoded replay shape')
     return type(value)
+
+
+def position_result(outcome):
+    """Enforce the public wire contract before comparing or doing arithmetic."""
+    raw = outcome['value']
+    if shape(raw) != ('tuple', (('tuple', ('f64',) * 6), int)):
+        raise ValueError('invalid position wire shape')
+    state, flags = decode(raw)
+    if not all(map(math.isfinite, state)):
+        raise ValueError('non-finite position')
+    return state, flags
+
+
+def check_rates(row):
+    """Require every independent TT stencil to reproduce the full velocity."""
+    references = row['references']
+    if [r['h'] for r in references] != [1/128, 1/256, 1/512, 1/1024]:
+        raise ValueError('incomplete rate grids')
+    actual = row['candidate']
+    angular = radial = 0.
+    for ref in references:
+        d = [abs(x-y) for x, y in zip(actual[3:], ref['rate'], strict=True)]
+        if len(d) != 3 or not all(map(math.isfinite, d)):
+            raise ValueError('invalid velocity')
+        if row['flags'] & 4096:  # Cartesian
+            angular = max(angular, math.hypot(*d)/math.hypot(*actual[:3])*206264.806247)
+            radial = max(radial, math.hypot(*d)*149597870.7)
+        else:
+            angular = max(angular, max(d[:2])*(206264.806247 if row['flags'] & 8192 else 3600.))
+            radial = max(radial, d[2]*149597870.7)
+    if angular >= .001 or radial >= .01:
+        raise ValueError(f'inconsistent velocity: {angular} arcsec/day, {radial} km/day')
+    return angular, radial
 
 
 def canonical_requests(spec):
@@ -196,7 +229,8 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
                 raise ValueError('incomplete canonical corpus')
             if next(left, None) is not None or next(right, None) is not None:
                 raise ValueError('data after trailer')
-            result = dict(count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
+            scope = 'native+stored' if native_nodes else 'stored' if node_data is not None else 'rotation'
+            result = dict(scope=scope, count=total, changes=dict(changed), replayed=dict(successes), failures=failures,
                           configurations=dict(request_counts), compared_rows=total,
                           baseline_reexecuted_rows=sum(baseline_calls.values()),
                           baseline_reexecuted_by_api=dict(baseline_calls), candidate_reexecuted_rows=0)
@@ -251,8 +285,8 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
                     if (set(old) != set(new) or dump(old['warnings']) != dump(new['warnings'])
                             or shape(old['value']) != shape(new['value'])):
                         raise ValueError('stored node outcome metadata changed')
-                    before, returned = decode(old['value'])
-                    after, actual = decode(new['value'])
+                    before, returned = position_result(old)
+                    after, actual = position_result(new)
                     if dump(encode(before[:3])) != dump(encode(after[:3])) or returned != actual:
                         raise ValueError('stored node place or flags changed')
                     residual = None
@@ -318,7 +352,7 @@ def profile_configuration(left, right):
         raise ValueError('unsupported rotation corpus or IERS configuration')
     modes, tiers, count = PROFILES[profile]
     matrix = spec['matrix']
-    if matrix != [list(pair) for pair in itertools.product(modes, tiers)] or spec['expected_count'] != count * len(matrix):
+    if type(spec['expected_count']) is not int or matrix != [list(pair) for pair in itertools.product(modes, tiers)] or spec['expected_count'] != count * len(matrix):
         raise ValueError('unexpected profile matrix')
     if type(spec.get('seed')) is not int or spec['seed'] != SEED:
         raise ValueError('unexpected corpus seed')
@@ -332,6 +366,51 @@ def profile_configuration(left, right):
         if left['build'][key] or right['build'][key]:
             raise ValueError(f'unsupported acquisition policy: {key}')
     return modes, ('base', 'medium', 'extended') if extended else tiers, reader
+
+
+# SHA-256 of common.prepare's canonical data-v4 inventory without machine paths.
+# Coverage, including every segment boundary, supplies the request generator.
+_INVENTORIES = {
+    'smoke': '1434c3686c65c2ec0eb52aa7a4d9486ff5b41a62bacb094a39aa6330077990f1',
+    'leb-medium': 'c128cf3940bc2c61d58d963f02975acee81cb67bf1dd1611d30428c65ec3f04a',
+    'leb-extended-indexed': '81651ea4b9c2ca0b41255eb19b5e0b4e4e56bdaf337c676aa7ee05f2f1ef6946',
+    'full': '759e271f542066eaa4bbbfd6d77093e6eeefe541a8a25e4a75da2028526f5f2c',
+}
+
+
+def verified_profile(header):
+    """Authenticate independently of the two local outputs being compared."""
+    profile_configuration(header, header)
+    spec = header['spec']
+    inventory = {k: {x:v for x,v in row.items() if x != 'path'} for k,row in spec['data'].items()}
+    key = 'full' if spec['profile'] == 'auto-edge' else spec['profile']
+    if hashlib.sha256(dump(inventory).encode()).hexdigest() != _INVENTORIES[key]:
+        raise ValueError('noncanonical source inventory')
+    from common import ASSIST_PINS
+    forces = {name: entry['sha256'] for name, entry in (spec.get('assist') or {}).items()}
+    if forces != (ASSIST_PINS if key == 'full' else {}):
+        raise ValueError('noncanonical force inventory')
+    return spec
+
+
+def stage_capture(left, right, source, data):
+    """Rebuild the published inventory and acquisition policy for all replays."""
+    modes, tiers, reader = profile_configuration(left, right)
+    spec = left['spec']
+    inv = prepare(source, data, modes, tiers,
+                  companions=spec['profile'] in ('full', 'auto-edge', 'leb-extended-indexed'))
+    def normalize(rows):
+        return {k: {x:v for x,v in row.items() if x != 'path'} for k,row in rows.items()}
+    if dump(normalize(inv)) != dump(normalize(spec['data'])):
+        raise ValueError('staged inventory differs from capture')
+    forces = spec.get('assist')
+    if (spec['profile'] in ('full', 'auto-edge')) != bool(forces):
+        raise ValueError('unexpected ASSIST inventory')
+    if forces:
+        prepare_assist(source, data, forces)
+    from common import select_data
+    select_data(data, reader, assist=bool(forces))
+    return spec
 
 
 def authenticate_candidate_archive(header, archive):
@@ -358,29 +437,14 @@ def main():
     args = p.parse_args()
     with gzip.open(args.baseline, 'rt') as a, gzip.open(args.candidate, 'rt') as b, tempfile.TemporaryDirectory() as tmp:
         left, right = json.loads(next(a)), json.loads(next(b))
-        modes, tiers, reader = profile_configuration(left, right)
-        spec = left['spec']
+        data = Path(tmp)
+        spec = stage_capture(left, right, args.data, data)
         candidate_sha = authenticate_candidate_archive(right, args.candidate_wheel)
         matrix = spec['matrix']
-        data = Path(tmp)
-        inv = prepare(args.data, data, modes, tiers,
-                      companions=spec['profile'] in ('full', 'auto-edge', 'leb-extended-indexed'))
-        normalize = lambda rows: {k: {x:v for x,v in row.items() if x != 'path'} for k,row in rows.items()}
-        if dump(normalize(inv)) != dump(normalize(spec['data'])):
-            raise ValueError('staged inventory differs from capture')
-        from common import clear_engine_environment
-        clear_engine_environment()
-        if spec.get('assist') is not None:
-            prepare_assist(args.data, data, spec['assist'])
-            os.environ['ASSIST_DIR'] = str(data / 'assist')
-        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
-                          LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
-        if reader is not None:
-            os.environ['LIBEPHEMERIS_LEB_READER'] = reader
         import libephemeris as lib
         import erfa
         build = identity(args.wheel)
-        if build['wheel']['sha256'] not in PUBLISHED or erfa.__version__ != '2.0.1.5':
+        if build['wheel'] != left['build']['wheel'] or build['wheel']['sha256'] not in PUBLISHED or erfa.__version__ != '2.0.1.5':
             raise ValueError('wrong published wheel or ERFA')
         for key in ('extension_sha256', 'platform', 'machine', 'python', 'release', 'cpu'):
             if build[key] != left['build'][key]:
@@ -388,7 +452,7 @@ def main():
         for key in ('platform', 'machine', 'python', 'release', 'cpu', 'libc'):
             if left['build'][key] != right['build'][key]:
                 raise ValueError(f'candidate platform mismatch: {key}')
-        result = replay(lib, map(json.loads, a), map(json.loads, b), canonical_requests(dict(spec, data=inv)),
+        result = replay(lib, map(json.loads, a), map(json.loads, b), canonical_requests(spec),
                         node_data=data if args.stored_node_frames or args.native_node_rates else None,
                         native_nodes=args.native_node_rates)
         expected_configs = {f'{mode}/{tier}': spec['expected_count']//len(matrix) for mode, tier in matrix}

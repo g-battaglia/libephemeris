@@ -35,7 +35,7 @@ def test_shift_must_have_predicted_sign_and_event_time(replay):
 
 
 def test_hour_angle_rotation_sign_and_unit(replay):
-    erfa = pytest.importorskip('erfa')
+    import erfa
     import math
     from horizon_rotation import rotate_horizon
 

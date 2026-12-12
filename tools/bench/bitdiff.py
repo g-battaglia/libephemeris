@@ -232,7 +232,6 @@ def capture(options):
     extended = profile == "leb-extended-indexed"
     iers = bool(spec["public"].get("iers"))
     build = identity(options.wheel, options.commit, options.build_options)
-    build["leb_reader"] = os.environ.get("LIBEPHEMERIS_LEB_READER")
     build["shared_leb_medium"] = "LIBEPHEMERIS_LEB_SHARED_DIR" in os.environ
     build["apfs_leb_medium"] = os.environ.get("LIBEPHEMERIS_LEB_APFS_SNAPSHOT") == "1"
     if options.role == "baseline" and build["version"] != "4.0.0":

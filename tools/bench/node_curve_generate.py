@@ -21,6 +21,13 @@ AU_KM = 149597870.7
 GM = .01720209895**2/328900.5596
 
 
+def check_curve(metrics):
+    if not (metrics['rate_arcsec_day']['p95'] <= 2e-5 and metrics['rate_arcsec_day']['max'] <= 6e-5
+            and metrics['position_arcsec']['max'] <= 3e-6 and metrics['radius_au']['max'] <= 1.3e-11
+            and metrics['radial_rate_au_day']['max'] <= 1.5e-11):
+        raise ValueError('node fit exceeds the declared position or rate budget')
+
+
 def geometry(kernel, tt):
     whole=np.floor(tt);fraction=tt-whole;offset,clock_rate=clock(whole,fraction)
     r,v,a=((m-e)/AU_KM for m,e in zip(chain(kernel,301,whole,fraction+offset),chain(kernel,399,whole,fraction+offset),strict=True))
@@ -117,6 +124,8 @@ def main():
                 res.append(np.column_stack((dp[:,0]*3600,(rate[:,0]-rv[:,0])*3600,dp[:,2],rate[:,2]-rv[:,2])))
             a=np.concatenate(res);results[label]={'count':len(dates),'position_arcsec':summary(a[:,0],dates),'rate_arcsec_day':summary(a[:,1],dates),'radius_au':summary(a[:,2],dates),'radial_rate_au_day':summary(a[:,3],dates)}
     result=dict(scope='C1 mean angle and radius fit, not runtime group admission',tier=args.tier,kernel_sha256=pin,domain=[start,end],interval=interval,segments=n,sha256=digest(file),results=results)
-    (out/'report.json').write_text(json.dumps(result,indent=2,allow_nan=False));print(json.dumps(result));assert all(v['rate_arcsec_day']['p95']<=2e-5 and v['rate_arcsec_day']['max']<=6e-5 for v in results.values())
+    (out/'report.json').write_text(json.dumps(result,indent=2,allow_nan=False));print(json.dumps(result))
+    for metrics in results.values():
+        check_curve(metrics)
 
 if __name__=='__main__': main()

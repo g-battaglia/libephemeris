@@ -7,14 +7,28 @@ separate request sequences from their different coverage inventories.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import gzip
 import json
-import os
 from pathlib import Path
 
 from bitdiff import outcome, POSITION
-from check_rotation_capture import decode
-from common import configure, dump, identity, SITE
+from check_rotation_capture import canonical_requests, decode, verified_profile
+from common import configure, dump, identity, SITE, digest
+
+
+def source_requests(source, spec, mode, tier):
+    coverage = Counter()
+    for expected in canonical_requests(spec):
+        row = json.loads(next(source, 'null'))
+        if not isinstance(row, list) or len(row) != 6 or dump(row[:5]) != dump(expected):
+            raise ValueError('request differs from canonical source corpus')
+        coverage[f'{row[0]}/{row[1]}/{row[3]}'] += 1
+        if row[:2] == [mode, tier]:
+            yield row
+    trailer = {'count': spec['expected_count'], 'coverage': dict(coverage)}
+    if dump(json.loads(next(source, 'null'))) != dump(trailer) or next(source, None) is not None:
+        raise ValueError('invalid source trailer')
 
 
 def main():
@@ -27,13 +41,8 @@ def main():
     parser.add_argument("--reader", choices=("owned", "indexed"), default="indexed")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
-    primary = args.primary.resolve(strict=True)
-    from common import clear_engine_environment
-    clear_engine_environment()
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(primary.parent),
-                      LIBEPHEMERIS_CONFIG=str(primary.parent / "absent.toml"),
-                      LIBEPHEMERIS_ENV_FILE=str(primary.parent / "absent.env"),
-                      LIBEPHEMERIS_LEB_READER=args.reader)
+    from common import local_primary
+    primary = local_primary(args.primary, args.reader)
     import libephemeris as eph
 
     configure(eph, args.mode, args.tier)
@@ -55,14 +64,15 @@ def main():
     context_apis = {api:getattr(ctx, api.removeprefix('context.')) for api in POSITION if api.startswith('context.')}
     count=0
     with gzip.open(args.requests, 'rt') as source, args.output.open('xb') as raw, gzip.open(raw, 'wt') as output:
-        header=json.loads(next(source))
+        header = json.loads(next(source))
+        spec = verified_profile(header)
+        if [args.mode, args.tier] not in spec['matrix']:
+            raise ValueError('requested configuration absent from source')
         print(dump({'scope':'same-wheel explicit local group canonical-request replay', 'tier':args.tier,
                     'mode':args.mode,'reader':args.reader,'primary':primary.name,'build':identity(args.wheel),
-                    'input_spec':header['spec'],'inventory':inventory,'owners':owners}), file=output)
-        for line in source:
-            row=json.loads(line)
-            if not isinstance(row,list) or row[:2] != [args.mode,args.tier]:
-                continue
+                    'source_sha256':digest(args.requests), 'source_build':header['build'],
+                    'input_spec':spec,'inventory':inventory,'owners':owners}), file=output)
+        for row in source_requests(source, spec, args.mode, args.tier):
             api=row[3]; params=decode(row[4]); assert row[2]==count
             fn=context_apis[api] if api.startswith('context.') else getattr(eph,api)
             token=eph.start_tracing()

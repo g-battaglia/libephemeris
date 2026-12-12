@@ -217,7 +217,7 @@ def evaluate(args, data, expected):
                                     any(abs(row['error_arcsec']) > .00030 for row in probes)):
         raise SystemExit('explicit-obliquity GAST outside the modern qualification envelope')
     if args.require_improved_node:
-        p95, maximum = (.000020, .000060) if args.mode == 'leb' else (.000004, .000005)
+        p95, maximum = .000004, .000005
         if velocity['p95'] > p95 or velocity['max'] > maximum:
             raise SystemExit('node rate outside the declared qualification envelope')
 

@@ -2,15 +2,14 @@
 """Independent 30-year census of bracketed geometric node reversals at TT."""
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
 
 import numpy as np
 
-from common import MANIFEST, configure, digest, identity
-from scientific_check import DE440S, node_reference, summary, traced_node_calls
+from common import MANIFEST, configure, digest, identity, local_primary, select_data
+from scientific_check import node_reference, summary, traced_node_calls
 
 START, END = 2447892.5, 2458849.5  # 1990-01-01 to 2020-01-01, TT
 STEP = 1/32  # TT days; audit nested 6-, 3-, 1.5- and 0.75-hour grids
@@ -83,35 +82,45 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--mode', choices=('leb', 'skyfield'), required=True)
+    p.add_argument('--c1-primary', type=Path, help='explicit node-overlay group core')
     p.add_argument('--ledger', type=Path, help='optional new JSONL file with every paired reversal')
     args = p.parse_args()
-    core_name = 'leb/base_core.leb2'
-    core_hash = json.loads(MANIFEST.read_text())['files']['base_core.leb2']['sha256']
-    with tempfile.TemporaryDirectory(prefix='node-stations-') as name:
-        data = Path(name)
-        (data/'leb').mkdir()
-        for file, pin in (('de440s.bsp', DE440S), (core_name, core_hash)):
-            shutil.copyfile(args.data/file, data/file)
-            if digest(data/file) != pin:
-                raise ValueError(f'unexpected staged input: {file}')
-        from common import clear_engine_environment
-        clear_engine_environment()
-        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
-                          LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
+    from node_tier_reference_trial import PINS, reference as long_reference
+    tier = 'base'
+    if args.c1_primary:
+        tier = args.c1_primary.name.split('_')[0]
+        if args.mode != 'leb' or tier not in PINS or not args.c1_primary.name.endswith('_core.leb2'):
+            p.error('use an explicit C1 group primary with --mode leb')
+    name, orbit_hash, _ = PINS[tier]
+    core_name = f'leb/{tier}_core.leb2'
+    core_hash = json.loads(MANIFEST.read_text())['files'][Path(core_name).name]['sha256']
+    with tempfile.TemporaryDirectory(prefix='node-stations-') as tmp:
+        data = Path(tmp)
+        kernel_path = args.data / name
+        if digest(kernel_path) != orbit_hash:
+            raise ValueError(f'unexpected orbit input: {name}')
+        if args.c1_primary:
+            primary = local_primary(args.c1_primary, 'indexed')
+        else:
+            primary = data / core_name
+            primary.parent.mkdir()
+            shutil.copyfile(args.data/core_name, primary)
+            select_data(data)
+        if digest(primary) != core_hash:
+            raise ValueError('unexpected core image')
         import erfa
         import jplephem
         import libephemeris as lib
         from jplephem.spk import SPK
-        configure(lib, args.mode, 'base')
+        configure(lib, args.mode, tier)
         if args.mode == 'leb':
-            lib.set_leb_file(str(data/core_name))
-            reader = lib.get_leb_reader()
-            if (reader is None or Path(reader.path).resolve() != (data/core_name).resolve()
-                    or not reader.has_body(lib.TRUE_NODE)):
+            lib.set_leb_file(str(primary))
+            owner = lib.get_body_coverage(lib.TRUE_NODE, 2451545.)
+            expected = primary.with_name(primary.name.replace('_core.', '_node.')) if args.c1_primary else primary
+            if not owner.reviewed or not owner.data_file or Path(owner.data_file).resolve() != expected.resolve():
                 raise ValueError('wrong stored node image')
-            reader.close()
         else:
-            lib.set_ephemeris_file(str(data/'de440s.bsp'))
+            lib.set_ephemeris_file(str(kernel_path.absolute()))
         flags = lib.FLG_TRUEPOS | lib.FLG_NONUT | lib.FLG_SPEED
         def served(times):
             result = []
@@ -121,9 +130,10 @@ def main():
                 result.append(v[3])
             return np.array(result)
         tt = np.arange(START, END+STEP/2, STEP)
-        with SPK.open(data/'de440s.bsp') as kernel:
+        model = long_reference if args.c1_primary else node_reference
+        with SPK.open(kernel_path) as kernel:
             def reference(times):
-                return np.concatenate([node_reference(kernel, times[i:i+2048])[1]
+                return np.concatenate([model(kernel, times[i:i+2048])[1]
                                        for i in range(0, len(times), 2048)])
             ref, direction, width_ref, ref_counts = census(tt, reference)
             actual, direction_actual, width_actual, served_counts = census(tt, served)
@@ -134,6 +144,9 @@ def main():
         if len(ref) < 2 or (abs(residual) >= np.minimum(np.r_[np.inf, np.diff(ref)],
                                                          np.r_[np.diff(ref), np.inf])/2).any():
             raise ValueError('station association is not unique')
+        limit = 697. if args.mode == 'leb' and not args.c1_primary else .03
+        if len(ref) != 1609 or not np.all(abs(residual) * 86400 <= limit):
+            raise ValueError(f'station times outside {limit} s model-relative budget')
         ledger_hash = None
         if args.ledger:
             with args.ledger.open('x', encoding='utf-8', newline='\n') as stream:
@@ -149,7 +162,8 @@ def main():
                               reference_counts_by_step=ref_counts, served_counts_by_step=served_counts,
                               maximum_bracket_width_seconds=float(max(width_ref.max(), width_actual.max())),
                               station_residual_seconds=summary(residual*86400, ref),
-                              orbit_sha256=DE440S, core_sha256=core_hash,
+                              orbit_sha256=orbit_hash, core_sha256=core_hash,
+                              node_sha256=digest(expected) if args.c1_primary else None,
                               extension_sha256=identity()['extension_sha256'],
                               versions=[lib.__version__, erfa.__version__, jplephem.__version__, np.__version__]),
                          allow_nan=False))

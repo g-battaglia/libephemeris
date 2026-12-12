@@ -10,10 +10,11 @@ import argparse
 from collections import Counter
 import gzip
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
+import re
 
-from check_rotation_capture import decode
-from common import ROOT
+from check_rotation_capture import canonical_requests, decode, position_result, verified_profile
+from common import ROOT, dump
 
 
 def expected_group(tier, *, node=False, belt=False):
@@ -60,7 +61,7 @@ def validate_group_header(header, *, node=False, belt=False):
     actual = {}
     for row in inventory['files']:
         name = row['name']
-        if name in actual or name != Path(row['path']).name or row.get('reviewed') is not True:
+        if name in actual or name != PureWindowsPath(row['path']).name or row.get('reviewed') is not True:
             raise ValueError('duplicate or unreviewed inventory member')
         ranges = {str(b['body_id']): [b['jd_start'], b['jd_end']] for b in row['bodies']}
         if len(ranges) != len(row['bodies']):
@@ -72,6 +73,14 @@ def validate_group_header(header, *, node=False, belt=False):
         raise ValueError('C1 node overlay is not first in the serving inventory')
     if header.get('owners') != owners:
         raise ValueError('body-owner receipt does not match the expected group')
+
+
+def expected_requests(header):
+    spec = verified_profile({'schema': 1, 'spec': header['input_spec'], 'build': header['source_build']})
+    pair = [header['mode'], header['tier']]
+    if pair not in spec['matrix'] or not re.fullmatch('[a-f0-9]{64}', header['source_sha256']):
+        raise ValueError('invalid source profile')
+    return canonical_requests(dict(spec, matrix=[pair]))
 
 
 def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
@@ -89,36 +98,42 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
             raise ValueError('declare the specific node and/or belt comparison')
         validate_group_header(first)
         validate_group_header(second, node=node, belt=belt)
-        for key in ('tier', 'mode', 'reader', 'input_spec'):
-            assert first[key] == second[key]
-        assert first['build']['wheel'] == second['build']['wheel']
-        spec = first['input_spec']
-        expected, remainder = divmod(spec['expected_count'], len(spec['matrix']))
-        if remainder or [first['mode'], first['tier']] not in spec['matrix']:
-            raise ValueError('invalid canonical input profile')
+        for key in ('tier', 'mode', 'reader', 'input_spec', 'source_sha256', 'source_build'):
+            if dump(first.get(key)) != dump(second.get(key)):
+                raise ValueError(f'incompatible group captures: {key}')
+        if first['reader'] not in ('indexed', 'owned') or any(
+                h['build'].get('leb_reader') != first['reader'] for h in (first, second)):
+            raise ValueError('reader differs from acquisition policy')
+        for key in ('wheel', 'extension_sha256', 'platform', 'machine', 'python'):
+            if not first['build'].get(key) or first['build'][key] != second['build'].get(key):
+                raise ValueError(f'different builds: {key}')
+        requests = expected_requests(first)
         trailer = False
         for a, b in zip(left, right, strict=True):
             x, y = map(json.loads, (a, b))
             if trailer:
                 raise ValueError('rows after capture trailer')
             if isinstance(x, dict):
-                if x != y or x != {'count': count} or count != expected:
+                if not count or dump(x) != dump(y) or dump(x) != dump({'count': count}) or next(requests, None) is not None:
                     raise ValueError('invalid capture trailer or count')
                 trailer = True
                 continue
-            if x[:3] != [first['mode'], first['tier'], count]:
-                raise ValueError('noncanonical row index or configuration')
+            if len(x) != 7 or len(y) != 7 or dump(x[:5]) != dump(y[:5]) or dump(x[:5]) != dump(next(requests, None)):
+                raise ValueError('noncanonical request')
             count += 1
-            assert x[:5] == y[:5]
             api = x[3]
             params = decode(x[4])
             body = params[1] if api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut') else None
+            if body is not None:
+                for row in (x, y):
+                    if 'value' in row[5]:
+                        position_result(row[5])
             if belt and body == 17:
                 ceres[(api, params[0], params[2])] = (x[5], y[5], x[6].get('17'), y[6].get('17'))
             alias = belt and body == 10001
             if alias and ceres.get((api, params[0], params[2])) != (x[5], y[5], x[6].get('10001'), y[6].get('10001')):
                 failures.append({'index': x[2], 'api': api, 'reason': 'alias differs from named Ceres'})
-            if x == y:
+            if dump(x[5:]) == dump(y[5:]):
                 continue
             changed.append((x, y))
             kinds[f'{api}:{body}'] += 1
@@ -153,9 +168,10 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
                 failures.append({'index': x[2], 'api': api, 'reason': 'unexpected provider transition'})
             if 'value' in y[5] and y[6].get(key) != 'LEB':
                 failures.append({'index': x[2], 'api': api, 'reason': 'changed success not served by LEB'})
-        if not trailer or count != expected:
+        if not trailer:
             raise ValueError('incomplete capture: missing trailer or rows')
-    return {'count': count, 'changes': len(changed), 'kinds': dict(kinds), 'failures': failures, 'rows': changed}
+    return {**{k: second[k] for k in ('reader', 'tier', 'mode', 'primary', 'build', 'source_sha256')},
+            'count': count, 'changes': len(changed), 'kinds': dict(kinds), 'failures': failures, 'rows': changed}
 
 
 def main():

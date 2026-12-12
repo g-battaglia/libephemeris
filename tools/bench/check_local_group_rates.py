@@ -9,13 +9,20 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 
 import numpy as np
 
 from check_rotation_capture import decode
-from common import configure, SITE
+from common import configure, SITE, identity
+
+
+def speed_requested(eph, ret, value):
+    if ret & (eph.FLG_SPEED | eph.FLG_SPEED3):
+        return True
+    if any(value[3:]):
+        raise ValueError('node velocity without a speed request')
+    return False
 
 
 def main():
@@ -24,19 +31,20 @@ def main():
     parser.add_argument('--primary', type=Path, required=True)
     parser.add_argument('--tier', choices=('base','medium','extended'), required=True)
     args = parser.parse_args()
-    primary = args.primary.resolve(strict=True)
-    from common import clear_engine_environment
-    clear_engine_environment()
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(primary.parent), LIBEPHEMERIS_CONFIG=str(primary.parent/'absent.toml'),
-                      LIBEPHEMERIS_ENV_FILE=str(primary.parent/'absent.env'), LIBEPHEMERIS_LEB_READER='indexed')
+    from common import local_primary
+    packet = json.loads(args.receipt.read_text())
+    if packet['failures'] or packet['tier'] != args.tier or packet['primary'] != args.primary.name:
+        raise ValueError('invalid receipt or selected group')
+    primary = local_primary(args.primary, packet['reader'])
     import libephemeris as eph
 
-    configure(eph, 'leb', args.tier)
+    build = identity()
+    if build['extension_sha256'] != packet['build']['extension_sha256'] or build['leb_reader'] != packet['reader']:
+        raise ValueError('replay build differs')
+    configure(eph, packet['mode'], args.tier)
     eph.set_leb_file(str(primary))
     context = eph.EphemerisContext(ephe_path=str(primary.parent))
     context.set_leb_file(str(primary)); context.set_topo(*SITE)
-    packet = json.loads(args.receipt.read_text())
-    assert not packet['failures']
     report=[]
     for old,new in packet['rows']:
         epoch,body,flags=decode(old[4]); value,ret=decode(new[5]['value'])
@@ -44,7 +52,7 @@ def main():
             continue
         source=context if old[3].startswith('context.') else eph
         tt=epoch+eph.deltat(epoch) if old[3].endswith('_ut') else epoch
-        if not ret&eph.FLG_SPEED:
+        if not speed_requested(eph, ret, value):
             continue
         plain=flags&~(eph.FLG_SPEED|eph.FLG_SPEED3)
         def sample(t):

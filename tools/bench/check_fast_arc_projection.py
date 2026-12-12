@@ -5,6 +5,7 @@ Uses the authenticated force-model IVP anchored at the common reception PV,
 raw Earth/site samples, and independent DE440 deflector states. No served
 angular velocity is used in construction. This is not absolute orbit truth.
 """
+from common import SITE
 import argparse
 import json
 import math
@@ -72,7 +73,7 @@ def spherical(v):
 
 
 def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log, *, planets=True):
-    radius=norm(ray);delay=radius/C
+    distance=radius=norm(ray);delay=radius/C
     apparent=ray.copy()
     deflectors = ((10,1.),(5,1047.3486),(6,3497.898)) if planets else ()
     for target,rmass in deflectors:
@@ -86,6 +87,8 @@ def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log, *, pl
         if abs(edotp)>.99999999999:continue
         scale=PPN/rmass/emag/max(1+np.dot(q,e),1e-6/max(1.,emag**2))
         apparent=apparent+radius*scale*(np.dot(p,q)*e-edotp*q)
+    if site is None:
+        return apparent * (distance/norm(apparent))
     radius=norm(apparent);p=apparent/radius
     emag=norm(site);e=site/emag;q=(apparent+site)/norm(apparent+site);edotp=np.dot(e,p)
     limb=math.asin(min(1.,6378136.6/AU/emag))
@@ -98,7 +101,7 @@ def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log, *, pl
     # jump in the limb mask. Retain the unconditioned grid separately.
     if limb_branch[0] and abs(edotp)<=.99999999999 and 1+np.dot(q,e)>0:
         apparent=apparent+radius*PPN/332946.050895/emag/(1+np.dot(q,e))*(np.dot(p,q)*e-edotp*q)
-    return apparent
+    return apparent * (distance/norm(apparent))
 
 
 def unwrap_delta(a,b):
@@ -113,6 +116,14 @@ def derive(sample,h,order):
     w=np.linalg.solve(np.vander(x,len(x),increasing=True).T,rhs)
     y=sample(0.)
     return sum(weight*unwrap_delta(sample(float(i*h)),y) for weight,i in zip(w,x,strict=True))/h
+
+
+def site_state(site, tt, ut):
+    import erfa
+    lon, lat, height = site
+    itrs = erfa.gd2gce(6378136.6, 1/298.25642, math.radians(lon), math.radians(lat), height)
+    rot = erfa.c2t06a(math.floor(tt), tt%1, math.floor(ut), ut%1, 0., 0.).T
+    return rot @ itrs / AU, rot @ np.cross([0., 0., 7.292115e-5*86400], itrs) / AU
 
 
 def main():
@@ -139,6 +150,8 @@ def main():
         raise ValueError('incomplete or noncanonical Apophis arc')
     before={str(path):digest(path) for path in (args.ivp,args.capture,spk)}
     report=[]
+    import libephemeris as eph
+    eph.set_network_policy('sealed')
     with SPK.open(spk) as kernel:
         for traj, observed in zip(ivp['records'],capture['records'],strict=True):
             t=traj['tt'];assert t==observed['tt']; raw=observed['observer_inputs']
@@ -163,6 +176,20 @@ def main():
             independent_earth=earth_decimal(kernel,t,0.)
             earth_displacements={off:np.array([float(a-b) for a,b in zip(earth_decimal(kernel,t,off),independent_earth,strict=True)]) for off in observer_inputs}
             independent_center_delta=norm(np.array([float(a) for a in independent_earth])-earth_anchor)*AU
+            # Check the reception observer separately from the derivative,
+            # which needs the unrounded site grid on the model clock.
+            center = observer_inputs[0.]
+            geo = (151.2, -33.9, 42.) if args.holdout else SITE
+            site0, velocity0 = site_state(geo, t, t-eph.deltat(t))
+            site_error = norm(site0-center['site_position'])*AU
+            whole = math.floor(t)
+            frac = t-whole+float(clock(np.array([whole]), np.array([t-whole]))[0][0])
+            velocity = sum(kernel[pair].compute_and_differentiate(whole, frac)[1]
+                           for pair in ((0,3),(3,399))) * 1000/AU
+            if not (independent_center_delta < .01 and site_error < 5.
+                    and norm(velocity-center['earth_velocity'])*AU/86400 < .001
+                    and norm(velocity0-center['site_velocity'])*AU/86400 < .001):
+                raise ValueError(f'observer mismatch at {t}: {independent_center_delta}, {site_error}')
             cases=[]
             for resolution in ('coarse','fine'):
                 for degree in (5,7):
@@ -189,7 +216,7 @@ def main():
                     for h,order in ((1/2048,6),(1/4096,8)):
                         rate=derive(place,h,order)
                         cases.append(dict(resolution=resolution,degree=degree,h=h,order=order,position=pos.tolist(),rate=rate.tolist(),position_delta_arcsec=(unwrap_delta(pos,np.array(observed['original'][:3]))[:2]*3600).tolist(),central_limb_branch=limb_branch[0],fresh_limb_branches=branch_log.copy()))
-            report.append(dict(tt=t,initial_state_disagreement_m=source_error,independent_earth_center_delta_m=independent_center_delta,original=observed['original'],cases=cases))
+            report.append(dict(tt=t,site_error_m=site_error,initial_state_disagreement_m=source_error,independent_earth_center_delta_m=independent_center_delta,original=observed['original'],cases=cases))
     spreads=[]; residuals=[]
     for row in report:
         readings=[case['rate'] for case in row['cases']]
@@ -197,6 +224,8 @@ def main():
             raise ValueError('nonfinite reference rate')
         spreads.append(max((max(r[i] for r in readings)-min(r[i] for r in readings))*3600 for i in range(2)))
         residuals.append(max(abs(r[i]-row['original'][i+3])*3600 for r in readings for i in range(2)))
+        if any(abs(r[2]-row['original'][5])*AU/1000 >= .01 for r in readings):
+            raise ValueError('radial rate mismatch')
     if any(digest(Path(path))!=sha for path,sha in before.items()):
         raise ValueError('reference input changed during evaluation')
     position_max = max(abs(v) for row in report for case in row['cases'] for v in case['position_delta_arcsec'])
@@ -205,7 +234,7 @@ def main():
     with args.output.open('x',encoding='utf-8') as stream:
         json.dump(result,stream,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in result.items() if k!='records'}))
-    if max(spreads)>.00025 or max(residuals)>.001 or (args.nogdefl and position_max > 2e-5):
+    if max(spreads)>.00025 or max(residuals)>.001 or position_max > 2e-5:
         raise SystemExit(1)
 
 if __name__=='__main__':main()
