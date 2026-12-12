@@ -96,10 +96,14 @@ pub fn stored_body_coverage(
             .position(|t| Some(*t) == *tier)
             .unwrap_or(usize::MAX)
     });
+    // An unrelated companion cannot change the trust of a single owner's
+    // interval. A union of several owners has no single digest to report.
+    let unique = owners.len() == 1;
     for (_, file, (start, end)) in owners {
         bounds = Some(bounds.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
-        if files.len() == 1 || jd.is_some_and(|jd| start <= jd && jd <= end) {
-            return Ok(crate::leb::BodyCoverage::new(
+        let label = files.len() == 1 || jd.is_some_and(|jd| start <= jd && jd <= end);
+        if label || unique && jd.is_some() {
+            let mut coverage = crate::leb::BodyCoverage::new(
                 body,
                 (start, end),
                 Some(file.path()),
@@ -110,7 +114,12 @@ pub fn stored_body_coverage(
                         crate::download::reviewed_leb_image(name, file).unwrap_or(false)
                     }),
             )
-            .map(Into::into));
+            .map(BodyCoverageRecord::from);
+            if let Some(record) = coverage.as_mut().filter(|_| !label) {
+                record.data_file = None;
+                record.group = None;
+            }
+            return Ok(coverage);
         }
     }
     Ok(bounds

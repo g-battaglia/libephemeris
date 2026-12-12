@@ -163,6 +163,18 @@ mod tests {
         );
     }
     #[test]
+    fn supplied_zero_nutation_still_uses_the_model_tt() {
+        let ut = 2451545.0;
+        let delta = |_: f64| Ok(1.0);
+        let mean = super::mean_deg_and_tt(ut, &delta).unwrap().0;
+        let correction = super::hours(ut, 23.4, 0., &delta).unwrap() * 15. - mean;
+        let expected = super::super::equinox_complementary_degrees(ut + 1.).unwrap();
+        let wrong = super::super::equinox_complementary_degrees(ut).unwrap();
+        assert!((expected - wrong).abs() > 1e-11);
+        assert!((correction - expected).abs() < 1e-12);
+    }
+
+    #[test]
     fn apparent_paths_preserve_extreme_clock_nan() {
         let ut = 2451545.0;
         let dt = super::super::SiderealDeltaT::try_new(1e100, 0.0, 0.0).unwrap();

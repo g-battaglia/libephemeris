@@ -234,17 +234,23 @@ impl Runtime {
                         !crate::download::local_leb_size_may_match(&name, metadata.len())
                     }) {
                         return Err(Error::LebCorrupt {
-                            what: format!("local LEB group size mismatch: {name}"),
+                            what: format!("group member {name} (size mismatch)"),
                             offset: 0,
                         });
                     }
-                    staging.open_leb_file(&path)?
+                    staging.open_leb_file(&path).map_err(|err| match err {
+                        Error::LebCorrupt { what, offset } => Error::LebCorrupt {
+                            what: format!("member {name} ({what})"),
+                            offset,
+                        },
+                        other => other,
+                    })?
                 };
                 if !crate::download::local_leb_size_may_match(&name, image.len() as u64)
                     || image.sha256()? != expected
                 {
                     return Err(Error::LebCorrupt {
-                        what: format!("local LEB group identity mismatch: {name}"),
+                        what: format!("group member {name} (SHA-256 mismatch)"),
                         offset: 0,
                     });
                 }
