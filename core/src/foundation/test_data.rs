@@ -1,6 +1,16 @@
 //! Read-only owner-selected ephemeris assets for native tests.
 use std::{path::PathBuf, sync::OnceLock};
 
+/// Keep exact reference words where Darwin and glibc round a transcendental
+/// function differently. The two pins come from independent platform probes.
+pub(crate) fn libm_pin<T>(original: T, glibc: T) -> T {
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        glibc
+    } else {
+        original
+    }
+}
+
 /// Explicit test file, otherwise the current production core in the user's data root.
 pub(crate) fn core_leb_path() -> PathBuf {
     std::env::var_os("LIBEPHEMERIS_TEST_LEB2")

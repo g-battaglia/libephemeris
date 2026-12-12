@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Inspect local crate/wheel/sdist delivery boundaries without extracting files.
+"""Inspect local crate/wheel/sdist delivery boundaries.
 
-This does not publish, verify numerical accuracy or establish cross-platform
-support. It rejects development debris and incomplete metadata; Cargo, Maturin
-and clean installed/source builds remain separate release checks.
+By default this does not extract files. With --compile-core-tests, build the
+unit-test target from the inspected, extracted core crate in an isolated
+directory. Neither mode publishes or establishes numerical accuracy.
 """
 
 from __future__ import annotations
@@ -11,7 +11,9 @@ from __future__ import annotations
 import argparse
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
+import subprocess
 import tarfile
+import tempfile
 import tomllib
 import zipfile
 
@@ -101,9 +103,12 @@ def check(path: Path) -> list[str]:
                     manifest = tomllib.loads(stream.read().decode("utf-8"))
                 if manifest["package"]["name"] == "libephemeris-core-data":
                     required.add("leb2/base_core.leb2")
+                elif manifest["package"]["name"] == "libephemeris-core":
+                    required.add("tests/fixtures/local-group-pins.json")
             else:
                 required |= {"pyproject.toml", "python/Cargo.toml", "core/Cargo.toml",
                              "core/src/lib.rs", "core/data/leb2/base_core.leb2",
+                             "core/tests/fixtures/local-group-pins.json",
                              "tools/release/check_minimal.py", "tools/leb_generation/pyproject.toml",
                              "docs/installation.md", "docs/conf.py", "docs/index.rst",
                              "beginners-manual/README.md", "beginners-manual/COPYING",
@@ -136,22 +141,64 @@ def check(path: Path) -> list[str]:
     return errors
 
 
+def compile_core_tests(path: Path, *, offline: bool = False) -> bool:
+    """Compile the test target of a checked core archive, not the workspace.
+
+    False identifies a non-core archive. Cargo resolves dependencies from the
+    archive's lockfile and registry, never a replacement workspace data crate.
+    """
+    if path.suffix != '.crate':
+        return False
+    with tarfile.open(path, 'r:gz') as archive:
+        names = archive.getnames()
+        roots = {PurePosixPath(name).parts[0] for name in names}
+        if len(roots) != 1:
+            raise ValueError('crate must have exactly one root directory')
+        root, = roots
+        manifest = tomllib.loads(archive.extractfile(f'{root}/Cargo.toml').read().decode('utf-8'))
+        if manifest['package']['name'] != 'libephemeris-core':
+            return False
+        if errors := check(path):
+            raise ValueError('; '.join(errors))
+        with tempfile.TemporaryDirectory(prefix='libephemeris-crate-tests-') as directory:
+            archive.extractall(directory, filter='data')
+            source = Path(directory) / root
+            command = ['cargo', 'test', '--locked', '--lib', '--no-run',
+                       '--manifest-path', str(source / 'Cargo.toml'),
+                       '--target-dir', str(Path(directory) / 'target')]
+            if offline:
+                command.append('--offline')
+            subprocess.run(command + ['--no-default-features'], cwd=source, check=True)
+            subprocess.run(command + ['--all-features'], cwd=source, check=True)
+    return True
+
+
 def main() -> int:
     """Check explicit local artifacts only; never search unrelated directories."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archives", type=Path, nargs="+")
+    parser.add_argument('--compile-core-tests', action='store_true',
+                        help='compile extracted core crate unit tests with default-disabled and all features')
+    parser.add_argument('--offline', action='store_true', help='resolve compile dependencies from the local Cargo cache')
     arguments = parser.parse_args()
     failed = False
+    compiled = False
     for path in arguments.archives:
         try:
             errors = check(path)
-        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile) as error:
+            if not errors and arguments.compile_core_tests and compile_core_tests(path, offline=arguments.offline):
+                compiled = True
+                print(f'{path}: extracted core unit-test target compiled in both feature modes')
+        except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
             errors = [str(error)]
         for error in errors:
             print(f"{path}: {error}")
         if not errors:
             print(f"{path}: delivery boundaries passed")
         failed |= bool(errors)
+    if arguments.compile_core_tests and not compiled:
+        print('no core crate unit-test target was compiled')
+        failed = True
     return int(failed)
 
 

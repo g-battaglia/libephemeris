@@ -5,7 +5,9 @@
 //! in Rust, including relativistic, harmonic and optional nongravitational
 //! accelerations. Historical REBOUND/ASSIST API names remain compatibility
 //! names. Public states are heliocentric ecliptic J2000, AU and AU/day at scalar
-//! TT Julian days; prescribed-force propagation uses TT as its TDB approximation.
+//! TT Julian days. Standalone orbit propagation retains its TT-as-TDB convention.
+//! The astronomical position supplier evaluates JPL states on the same TDB
+//! clock as the observer and returns derivatives per TT day.
 //!
 //! The optional `nbody` feature enables this engine; `native-nbody` is a
 //! compatible alias. Without the feature availability is false and integration
@@ -467,8 +469,7 @@ pub fn propagate_orbit_rebound_with_warnings(
     }
 }
 
-#[cfg(any(feature = "nbody", test))]
-fn ecliptic_to_equatorial(vector: [f64; 3]) -> [f64; 3] {
+pub(crate) fn ecliptic_to_equatorial(vector: [f64; 3]) -> [f64; 3] {
     let (sine, cosine) = ECLIPTIC_J2000_OBLIQUITY_DEG.to_radians().sin_cos();
     [
         vector[0],
@@ -818,8 +819,9 @@ impl AssistSession {
 
     /// Borrow the selected stored or integrated orbit and its force Sun.
     /// Covered Type2 targets in the selected asteroid image use their source
-    /// records; other targets and segment types retain catalogue integration. Sample offsets are TT days from reception; the native force convention
-    /// is TT-as-TDB. Keeping relative times avoids subtracting a delay from a
+    /// records; other targets and segment types retain catalogue integration.
+    /// Sample offsets are TT days from reception. Convert them to TDB before
+    /// each source read. Relative times avoid subtracting a delay from a
     /// large Julian date. The simulation, attached ephemeris and lock remain
     /// scoped together; no sampler or native pointer escapes the operation.
     pub(crate) fn with_barycentric_trajectory<T>(
@@ -858,6 +860,7 @@ impl AssistSession {
         {
             self.with_ephemeris(|owner| {
                 let ephemeris = &owner.inner;
+                let clock = PositionEpoch(jd_tt);
                 // A target already stored in the selected force image has its
                 // own precise curved trajectory. Reintegrating catalogue
                 // elements would discard that available source solution.
@@ -873,8 +876,8 @@ impl AssistSession {
                         *retained = Some(crate::spk::PositionalChebyshev::open(path)?);
                     }
                     let reader = retained.as_mut().expect("stored source initialized above");
-                    if reader.contains(target) && reader.trajectory_covers(target, jd_tt, 0.0)? {
-                        let (state, descriptor) = reader.trajectory_state(target, jd_tt, 0.0)?;
+                    if reader.contains(target) && reader.trajectory_covers(target, jd_tt, clock.offset(0.0))? {
+                        let (state, descriptor) = reader.trajectory_state(target, jd_tt, clock.offset(0.0))?;
                         if descriptor.center != crate::spk::CENTER_SUN {
                             return Err(Error::SpkAmbiguousCenter { target });
                         }
@@ -886,14 +889,15 @@ impl AssistSession {
                     // Absent targets and genuine descriptor coverage misses
                     // retain the existing numerical catalogue trajectory.
                 }
-                let (mut simulation, _initial, warnings) =
-                    assist_initial(
-                        elements,
-                        elements.epoch(),
-                        ephemeris,
-                        None,
-                        crate::constants::get_spk_body_info_from_map(body).map(|(_, target)| target),
-                    )?;
+                let initial = assist_element_state(elements, elements.epoch())?;
+                let (mut simulation, _initial, warnings) = assist_initial_at(
+                    initial,
+                    PositionEpoch(elements.epoch()).relative(ephemeris, 0.0),
+                    ephemeris,
+                    None,
+                    crate::constants::get_spk_body_info_from_map(body).map(|(_, target)| target)
+                        .or(elements.physical_spice_id()),
+                )?;
                 #[cfg(test)]
                 owned_input_observations::note(|| serde_json::json!({
                     "kind":"catalogue_initial", "name":elements.name(),
@@ -901,9 +905,9 @@ impl AssistSession {
                     "initial_orbital_pv":owned_input_observations::pv(_initial),
                     "reception_tt":jd_tt,"reference_jd":ephemeris.reference_jd(),
                     "planets_file":self.config.planets_file,"asteroids_file":self.config.asteroids_file,
-                    "source_clock":"TT-as-TDB"
+                    "source_clock":"TDB (Circular 179)"
                 }));
-                let reception_time = jd_tt - ephemeris.reference_jd();
+                let reception_time = clock.relative(ephemeris, 0.0);
                 finite(reception_time)?;
                 let mut messages = if jd_tt == elements.epoch() {
                     Vec::new()
@@ -920,12 +924,19 @@ impl AssistSession {
                     "sun_ssb_icrf":owned_input_observations::pv(central_sun)
                 }));
                 let central = PropagationResult::from_state(
-                    rotated(shifted(central_barycentric, central_sun, false), false),
+                    rotated(clock.tt_state(shifted(central_barycentric, central_sun, false), 0.0), false),
                     jd_tt,
                 )?;
                 let acceleration = if observe_acceleration {
                     match endpoint_acceleration(&mut simulation, ephemeris, reception_time) {
-                        Ok(acceleration) => Some(acceleration),
+                        Ok(acceleration) => {
+                            let scale = crate::time::source_tdb_rate(jd_tt, 0.0);
+                            let slope = (crate::time::source_tdb_rate(jd_tt, 0.01)
+                                - crate::time::source_tdb_rate(jd_tt, -0.01)) / 0.02;
+                            let velocity = [central.vx, central.vy, central.vz];
+                            Some(std::array::from_fn(|i| acceleration[i] * scale * scale
+                                + velocity[i] * slope / scale))
+                        },
                         Err(error) => {
                             return Ok(Err(OwnedTrajectoryError::Emission {
                                 error,
@@ -945,9 +956,9 @@ impl AssistSession {
                             "kind":"target_sample", "offset":offset,"relative_time":reception_time,
                             "cached_reception":true,"ssb_icrf":owned_input_observations::pv(central_barycentric)
                         }));
-                        return Ok(central_barycentric);
+                        return Ok(clock.tt_state(central_barycentric, offset));
                     }
-                    let time = reception_time + offset;
+                    let time = clock.relative(ephemeris, offset);
                     finite(time)?;
                     messages.extend(simulation.integrate(time)?);
                     let state = simulation.state(0)?.check()?;
@@ -956,7 +967,7 @@ impl AssistSession {
                         "kind":"target_sample", "offset":offset,"relative_time":time,
                         "cached_reception":false,"ssb_icrf":owned_input_observations::pv(state)
                     }));
-                    Ok(state)
+                    Ok(clock.tt_state(state, offset))
                 };
                 let sun = |offset: f64| {
                     finite(offset)?;
@@ -966,9 +977,9 @@ impl AssistSession {
                             "kind":"force_sun_sample", "offset":offset,"relative_time":reception_time,
                             "cached_reception":true,"ssb_icrf":owned_input_observations::pv(central_sun)
                         }));
-                        return Ok(central_sun);
+                        return Ok(clock.tt_state(central_sun, offset));
                     }
-                    let time = reception_time + offset;
+                    let time = clock.relative(ephemeris, offset);
                     finite(time)?;
                     let state = ephemeris.state(0, time)?.check()?;
                     #[cfg(test)]
@@ -976,7 +987,7 @@ impl AssistSession {
                         "kind":"force_sun_sample", "offset":offset,"relative_time":time,
                         "cached_reception":false,"ssb_icrf":owned_input_observations::pv(state)
                     }));
-                    Ok(state)
+                    Ok(clock.tt_state(state, offset))
                 };
                 let result = operation(&central, &mut sample, &sun, acceleration);
                 Ok(match result {
@@ -1128,9 +1139,29 @@ impl AssistSession {
     }
 }
 
-/// Apply one apparent-place operation to a covered, retained source trajectory.
-/// The Sun and target use the same TT-as-TDB epoch convention. No finite
-/// emission or speed sample is replaced with a held position/velocity.
+/// Reception TT. The full Julian date never absorbs the millisecond clock
+/// correction or the sub-day light delay before a polynomial is selected.
+#[cfg(feature = "nbody")]
+struct PositionEpoch(f64);
+
+#[cfg(feature = "nbody")]
+impl PositionEpoch {
+    fn offset(&self, dt: f64) -> f64 {
+        dt + crate::time::source_tdb_minus_tt_seconds(self.0, dt) / 86400.0
+    }
+
+    fn relative(&self, source: &backend::Ephemeris, dt: f64) -> f64 {
+        (self.0 - source.reference_jd()) + self.offset(dt)
+    }
+
+    fn tt_state(&self, mut pv: CartesianState, dt: f64) -> CartesianState {
+        let rate = crate::time::source_tdb_rate(self.0, dt);
+        pv.velocity = pv.velocity.map(|v| v * rate);
+        pv
+    }
+}
+
+/// Sample the retained SPK and Sun on the same clock, including at emission.
 #[cfg(feature = "nbody")]
 fn stored_trajectory<T>(
     ephemeris: &backend::Ephemeris,
@@ -1144,12 +1175,12 @@ fn stored_trajectory<T>(
         &SourceSunSampler<'_>,
     ) -> Result<T>,
 ) -> std::result::Result<PropagationOutcome<T>, OwnedTrajectoryError> {
-    let time = jd_tt - ephemeris.reference_jd();
+    let clock = PositionEpoch(jd_tt);
     let sun_at = |offset: f64| {
         finite(offset)?;
-        let time = time + offset;
+        let time = clock.relative(ephemeris, offset);
         finite(time)?;
-        ephemeris.state(0, time)?.check()
+        clock.tt_state(ephemeris.state(0, time)?, offset).check()
     };
     let central_sun = sun_at(0.0).map_err(OwnedTrajectoryError::Initial)?;
     let heliocentric = CartesianState {
@@ -1158,6 +1189,7 @@ fn stored_trajectory<T>(
     }
     .check()
     .map_err(OwnedTrajectoryError::Initial)?;
+    let heliocentric = clock.tt_state(heliocentric, 0.0);
     let central_barycentric = shifted(heliocentric, central_sun, true);
     let central = PropagationResult::from_state(rotated(heliocentric, false), jd_tt)
         .map_err(OwnedTrajectoryError::Initial)?;
@@ -1166,15 +1198,18 @@ fn stored_trajectory<T>(
         if offset == 0.0 {
             return Ok(central_barycentric);
         }
-        let (state, descriptor) = reader.trajectory_state(target, jd_tt, offset)?;
+        let (state, descriptor) = reader.trajectory_state(target, jd_tt, clock.offset(offset))?;
         if descriptor.center != crate::spk::CENTER_SUN {
             return Err(Error::SpkAmbiguousCenter { target });
         }
         shifted(
-            CartesianState {
-                position: state.position_au(),
-                velocity: state.velocity_au_per_day(),
-            },
+            clock.tt_state(
+                CartesianState {
+                    position: state.position_au(),
+                    velocity: state.velocity_au_per_day(),
+                },
+                offset,
+            ),
             sun_at(offset)?,
             true,
         )
@@ -1260,7 +1295,23 @@ fn assist_initial_state<'a>(
     non_gravitational: Option<NonGravitationalParameters>,
     self_target: Option<i32>,
 ) -> Result<(backend::Simulation<'a>, CartesianState, Vec<Warning>)> {
-    let initial_time = jd_start - ephemeris.reference_jd();
+    assist_initial_at(
+        initial,
+        jd_start - ephemeris.reference_jd(),
+        ephemeris,
+        non_gravitational,
+        self_target,
+    )
+}
+
+#[cfg(feature = "nbody")]
+fn assist_initial_at(
+    initial: CartesianState,
+    initial_time: f64,
+    ephemeris: &backend::Ephemeris,
+    non_gravitational: Option<NonGravitationalParameters>,
+    self_target: Option<i32>,
+) -> Result<(backend::Simulation<'_>, CartesianState, Vec<Warning>)> {
     finite(initial_time)?;
     let barycentric = shifted(
         rotated(initial, true),
@@ -2071,7 +2122,8 @@ mod tests {
                             let actual = sample(offset)?;
                             let expected = independent.inner.position(
                                 index,
-                                epoch - independent.inner.reference_jd() + offset,
+                                epoch - independent.inner.reference_jd()
+                                    + crate::time::tt_to_tdb_fraction(epoch, offset)?,
                             )?;
                             for (a, b) in actual.position.into_iter().zip(expected) {
                                 assert!(

@@ -1181,6 +1181,18 @@ where
             // path must not borrow, so the LUN-02 reconstruction over
             // the sealed geometric Moon is the sealed-pure analogue.
             match self.serving.provider().geometric_state(north, jd_tt) {
+                Ok(channel)
+                    if north == TRUE_NODE
+                        && channel.coord_type() == crate::leb::COORD_NODE_MEAN =>
+                {
+                    let [lon, lat, radius] = channel.pos();
+                    let psi = if crate::lunar::no_nutation_frame(self.calc_flags) {
+                        0.0
+                    } else {
+                        (self.serving.nutation_provider())(jd_tt)?.0.to_degrees()
+                    };
+                    ((lon + psi).rem_euclid(360.0), lat, radius)
+                }
                 Ok(channel) => {
                     let triple = channel.pos();
                     let dist = if north == TRUE_NODE {

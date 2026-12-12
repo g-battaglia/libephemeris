@@ -303,6 +303,208 @@ pub fn asset_by_name(name: &str) -> Option<&'static AssetEntry> {
     DATA_FILES.iter().find(|entry| entry.name == name)
 }
 
+/// Explicitly selected local-only groups reuse the immutable data-v4
+/// members, replacing just the declared channels. No download URL or default
+/// discovery entry is granted by these identities.
+pub(crate) struct LocalLebGroup {
+    pub(crate) prefix: &'static str,
+    pub(crate) tier: &'static str,
+    pub(crate) node: Option<&'static str>,
+    pub(crate) belt: Option<&'static str>,
+}
+
+const LOCAL_LEB_GROUPS: &[LocalLebGroup] = &[
+    LocalLebGroup {
+        prefix: "extended_v4_belt_v1",
+        tier: "extended",
+        node: None,
+        belt: Some("895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce"),
+    },
+    LocalLebGroup {
+        prefix: "base_v4_node_c1_v1",
+        tier: "base",
+        node: Some("e5d78b5aa83adf977b5dc22ce757e84298c7f160d40613e4caff5931a6914bc6"),
+        belt: None,
+    },
+    LocalLebGroup {
+        prefix: "medium_v4_node_c1_v1",
+        tier: "medium",
+        node: Some("151c91850bea5c8cdb9b5b1f1f444f6727d848c982d34e230ca8d0eb554fb8c0"),
+        belt: None,
+    },
+    LocalLebGroup {
+        prefix: "extended_v4_node_c1_v1",
+        tier: "extended",
+        node: Some("e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981"),
+        belt: None,
+    },
+    LocalLebGroup {
+        prefix: "extended_v4_node_c1_belt_v1",
+        tier: "extended",
+        node: Some("e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981"),
+        belt: Some("895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce"),
+    },
+];
+
+impl LocalLebGroup {
+    pub(crate) fn primary(&self) -> String {
+        format!("{}_core.leb2", self.prefix)
+    }
+
+    /// Verify an already retained group without reopening its source paths.
+    /// Hashes are cached on the immutable image owners, not trusted by name.
+    pub(crate) fn validate_attached(
+        &self,
+        primary: &std::path::Path,
+        images: &[crate::leb::LebFile],
+    ) -> Result<()> {
+        let members = self.members()?;
+        if images.len() != members.len() {
+            return Err(Error::LebCorrupt {
+                what: "incomplete attached local LEB group".into(),
+                offset: 0,
+            });
+        }
+        for ((name, pin), image) in members.iter().zip(images) {
+            let expected_path = primary.with_file_name(name);
+            if std::path::Path::new(image.path()) != expected_path
+                || !local_leb_size_may_match(name, image.len() as u64)
+                || image.sha256()? != *pin
+            {
+                return Err(Error::LebCorrupt {
+                    what: format!("attached local LEB group identity mismatch: {name}"),
+                    offset: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Order matters: the single-node image must own TRUE_NODE before the
+    /// retained core's older channel. Every other body keeps its original owner.
+    pub(crate) fn members(&self) -> Result<Vec<(String, &'static str)>> {
+        let mut result = Vec::new();
+        if let Some(pin) = self.node {
+            result.push((format!("{}_node.leb2", self.prefix), pin));
+        }
+        for group in ["core", "apogee", "asteroids", "exotics"] {
+            let original = format!("{}_{group}.leb2", self.tier);
+            let pin = asset_by_name(&original)
+                .ok_or_else(|| Error::DataManifestMissing {
+                    name: original.clone(),
+                })?
+                .sha256;
+            let pin = if group == "asteroids" {
+                self.belt.unwrap_or(pin)
+            } else {
+                pin
+            };
+            result.push((format!("{}_{group}.leb2", self.prefix), pin));
+        }
+        Ok(result)
+    }
+}
+
+pub(crate) fn local_leb_group(name: &str) -> Option<&'static LocalLebGroup> {
+    // Recognition is also used on hot strict routes. Never construct the
+    // manifest (or allocate names) just to distinguish a group member.
+    let (prefix, part) = name.rsplit_once('_')?;
+    LOCAL_LEB_GROUPS.iter().find(|group| {
+        group.prefix.eq_ignore_ascii_case(prefix)
+            && (["core.leb2", "apogee.leb2", "asteroids.leb2", "exotics.leb2"]
+                .iter()
+                .any(|suffix| part.eq_ignore_ascii_case(suffix))
+                || (group.node.is_some() && part.eq_ignore_ascii_case("node.leb2")))
+    })
+}
+
+/// Check both directly attached contexts and runtime-acquired sessions.
+/// Before acquisition only the primary and tier can be checked.
+pub(crate) fn validate_local_selection(context: &crate::context::EphemerisContext) -> Result<()> {
+    // Revalidate the tier even when an independent context inherited
+    // attached images and does not need to reopen them.
+    if let Some((primary, group)) = context.leb_file().and_then(|p| {
+        Some((
+            p,
+            crate::download::local_leb_group(p.file_name()?.to_str()?)?,
+        ))
+    }) {
+        if primary.file_name().and_then(|n| n.to_str()) != Some(group.primary().as_str())
+            || context.tier().as_name() != group.tier
+        {
+            return Err(Error::ConfigurationMissing {
+                missing_config: "local_leb_group_primary",
+                suggestion: "select the matching tier and the local group's core image",
+            });
+        }
+        if !context.leb_files().is_empty() {
+            group.validate_attached(primary, context.leb_files())?;
+        }
+    }
+    Ok(())
+}
+
+/// Cheap size rejection before hashing a local group member. The retained
+/// data-v4 assets use their published size envelopes; new images have exact
+/// byte counts from the independently reproduced manifest.
+pub(crate) fn local_leb_size_may_match(name: &str, bytes: u64) -> bool {
+    let Some(group) = local_leb_group(name) else {
+        return false;
+    };
+    if name.ends_with("_node.leb2") {
+        return bytes
+            == match group.tier {
+                "base" => 2918120,
+                "medium" => 10699397,
+                "extended" => 295570804,
+                _ => return false,
+            };
+    }
+    if name.ends_with("_asteroids.leb2") && group.belt.is_some() {
+        return bytes == 161621804;
+    }
+    let Some(suffix) = name.strip_prefix(group.prefix) else {
+        return false;
+    };
+    let expected = match (group.tier, suffix) {
+        ("base", "_core.leb2") => 10232271,
+        ("base", "_apogee.leb2") => 9860592,
+        ("base", "_asteroids.leb2") => 2147422,
+        ("base", "_exotics.leb2") => 28244456,
+        ("medium", "_core.leb2") => 37267685,
+        ("medium", "_apogee.leb2") => 35890238,
+        ("medium" | "extended", "_asteroids.leb2") => 6476624,
+        ("medium", "_exotics.leb2") => 92325051,
+        ("extended", "_core.leb2") => 1153119874,
+        ("extended", "_apogee.leb2") => 1481194106,
+        ("extended", "_exotics.leb2") => 234008376,
+        _ => return false,
+    };
+    bytes == expected
+}
+
+fn local_leb_pin(name: &str) -> Option<&'static str> {
+    local_leb_group(name)?
+        .members()
+        .ok()?
+        .into_iter()
+        .find(|(member, _)| member == name)
+        .map(|(_, pin)| pin)
+}
+
+/// Verify an acquired image against either a downloadable distribution pin or
+/// a declared local-only image identity. This classifies an individual file;
+/// it does not admit an incomplete group.
+pub(crate) fn reviewed_leb_image(name: &str, file: &crate::leb::LebFile) -> Result<bool> {
+    if let Some(asset) = asset_by_name(name) {
+        return asset.matches_image(file);
+    }
+    match local_leb_pin(name) {
+        Some(pin) => Ok(local_leb_size_may_match(name, file.len() as u64) && file.sha256()? == pin),
+        None => Ok(false),
+    }
+}
+
 /// Reject any tier name outside [`TIERS`]. Tiers match exactly — no normalization, matching the
 /// context tier-validation rule.
 pub fn check_tier(tier: &str) -> Result<()> {
@@ -1631,15 +1833,25 @@ pub fn leb_inventory_for_dir_with_verification(
 /// for compatible inventory. The finite buffer is not a bound on OS page cache.
 fn file_matches_manifest(name: &str, file: &mut std::fs::File) -> bool {
     use std::io::{Read, Seek, SeekFrom};
-    let Some(entry) = asset_by_name(name) else {
+    let expected = if let Some(entry) = asset_by_name(name) {
+        if file
+            .metadata()
+            .is_ok_and(|metadata| !entry.size_may_match(metadata.len()))
+        {
+            return false;
+        }
+        entry.sha256
+    } else if let Some(pin) = local_leb_pin(name) {
+        if file
+            .metadata()
+            .is_ok_and(|metadata| !local_leb_size_may_match(name, metadata.len()))
+        {
+            return false;
+        }
+        pin
+    } else {
         return false;
     };
-    if file
-        .metadata()
-        .is_ok_and(|metadata| !entry.size_may_match(metadata.len()))
-    {
-        return false;
-    }
     if file.seek(SeekFrom::Start(0)).is_err() {
         return false;
     }
@@ -1655,16 +1867,13 @@ fn file_matches_manifest(name: &str, file: &mut std::fs::File) -> bool {
             Err(_) => return false,
         }
     }
-    hex_of(&digest.finalize()) == entry.sha256
+    hex_of(&digest.finalize()) == expected
 }
 
 /// Compare a recognized asset's loaded bytes with its manifest identity.
 /// Kept behind an explicit opt-in; absent names do not trigger hashing.
 fn snapshot_matches_manifest(name: &str, file: &crate::leb::LebFile) -> bool {
-    let Some(entry) = asset_by_name(name) else {
-        return false;
-    };
-    entry.matches_image(file).unwrap_or(false)
+    reviewed_leb_image(name, file).unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -2082,6 +2291,54 @@ mod tests {
             1
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn local_group_pins_and_sizes_match_construction_manifest() {
+        // Cargo packages core/data separately. This compact fixture is
+        // included in the core crate; the repository's generator tests
+        // verify its exact projection of both authoritative manifests.
+        let pins: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/local-group-pins.json"))
+                .unwrap();
+        let manifest = &pins["local"];
+        let v4 = &pins["retained"];
+        assert_eq!(
+            manifest["groups"].as_object().unwrap().len(),
+            LOCAL_LEB_GROUPS.len()
+        );
+        for group in LOCAL_LEB_GROUPS {
+            for (name, pin) in group.members().unwrap() {
+                let suffix = name.strip_prefix(group.prefix).unwrap();
+                if suffix == "_node.leb2" || (suffix == "_asteroids.leb2" && group.belt.is_some()) {
+                    continue;
+                }
+                let original = &v4[format!("{}{suffix}", group.tier)];
+                assert_eq!(original["sha256"], pin);
+                let size = original["size"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, size));
+                assert!(!local_leb_size_may_match(&name, size + 1));
+            }
+            let spec = &manifest["groups"][group.prefix];
+            assert_eq!(spec["tier"], group.tier);
+            assert_eq!(spec["node"], group.node.is_some());
+            assert_eq!(spec["belt"], group.belt.is_some());
+            if let Some(pin) = group.node {
+                let entry = &manifest["nodes"][group.tier];
+                assert_eq!(entry["sha256"], pin);
+                let name = format!("{}_node.leb2", group.prefix);
+                let bytes = entry["bytes"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, bytes));
+                assert!(!local_leb_size_may_match(&name, bytes + 1));
+            }
+            if let Some(pin) = group.belt {
+                assert_eq!(manifest["belt"]["sha256"], pin);
+                let name = format!("{}_asteroids.leb2", group.prefix);
+                let bytes = manifest["belt"]["bytes"].as_u64().unwrap();
+                assert!(local_leb_size_may_match(&name, bytes));
+                assert!(!local_leb_size_may_match(&name, bytes + 1));
+            }
+        }
     }
 
     #[test]

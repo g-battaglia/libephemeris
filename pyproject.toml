@@ -30,9 +30,9 @@ classifiers = [
 [project.urls]
 Homepage = "https://github.com/g-battaglia/libephemeris"
 Repository = "https://github.com/g-battaglia/libephemeris"
-Documentation = "https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/docs/README.md"
+Documentation = "https://github.com/g-battaglia/libephemeris/blob/python-v4.2.0/docs/README.md"
 Issues = "https://github.com/g-battaglia/libephemeris/issues"
-Changelog = "https://github.com/g-battaglia/libephemeris/blob/python-v4.1.0/CHANGELOG.md"
+Changelog = "https://github.com/g-battaglia/libephemeris/blob/python-v4.2.0/CHANGELOG.md"
 
 [dependency-groups]
 test = ["pytest>=8", { include-group = "generate" }, { include-group = "catalog" }]
@@ -40,6 +40,7 @@ generate = ["libephemeris-leb-tools==4.0.0b1"]
 catalog = ["astroquery==0.4.11"]
 examples = ["fastapi>=0.115,<1", "uvicorn>=0.30,<1"]
 docs = ["sphinx>=8,<10", "myst-parser>=4,<6", "sphinx-rtd-theme>=3,<4"]
+qualification = ["numpy==2.5.5", "pyerfa==2.0.1.5", "jplephem==2.24", "mpmath==1.4.1"]
 release = ["maturin==1.9.4", "twine>=6,<8", "build>=1.2,<2"]
 
 [tool.uv.sources]
@@ -63,7 +64,12 @@ include = [
     { path = "tools/**/*.py", format = "sdist" },
     { path = "tools/**/*.toml", format = "sdist" },
     { path = "tools/**/*.md", format = "sdist" },
+    { path = "tools/bench/fixtures/horizons-main-belt/*.json", format = "sdist" },
+    { path = "tools/bench/fixtures/horizons-main-belt/*.url", format = "sdist" },
+    { path = "tools/bench/fixtures/horizons-main-belt/SHA256SUMS", format = "sdist" },
     { path = "tools/leb_generation/COPYING", format = "sdist" },
+    { path = "core/data/leb2/local-groups-v1.json", format = "sdist" },
+    { path = "core/tests/fixtures/local-group-pins.json", format = "sdist" },
     { path = "tools/generators/data/*", format = "sdist" },
     { path = "docs/**/*.md", format = "sdist" },
     { path = "beginners-manual/**/*.md", format = "sdist" },

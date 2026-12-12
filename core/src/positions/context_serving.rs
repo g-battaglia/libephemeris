@@ -101,6 +101,7 @@ impl LebProviderCache {
             }
             return Ok(composite);
         }
+        crate::download::validate_local_selection(ctx)?;
         // Initial construction retains file/tier validation order. A missing
         // tier label can precede a later closed handle's refusal.
         {
@@ -157,6 +158,7 @@ impl LebProviderCache {
         }
         let slot = &self.providers().date_aware;
         if slot.get().is_none() {
+            crate::download::validate_local_selection(ctx)?;
             let provider = provider_from_images(
                 ctx.leb_files().iter().map(|file| (file.path(), file)),
                 ctx.tier(),
@@ -757,6 +759,14 @@ impl StateProvider for BoundProvider<'_> {
         })
     }
 
+    fn serving_entry_snapshot_at(&self, id: i32, tt: f64) -> Result<EntrySnapshot> {
+        match self {
+            Self::Composite(index) => index.serving_entry_snapshot_at(id, tt),
+            Self::Tiered(index) => index.serving_entry_snapshot_at(id, tt),
+            Self::WithCenters(index, _) => index.serving_entry_snapshot_at(id, tt),
+        }
+    }
+
     fn serving_entry_snapshot(&self, id: i32) -> Result<EntrySnapshot> {
         match self {
             Self::Composite(index) => index.serving_entry_snapshot(id),
@@ -888,8 +898,6 @@ impl<'s, 'c> ServingStack<'s, 'c> {
                 return Ok(rate.to_degrees());
             }
         }
-        // This path also preserves the actual value error when a stored
-        // provider has no derivative capability at the requested epoch.
         (self.nutation_at)(jd_tt)?;
         let span = if self.stored_nutation_feed {
             self.serving.provider.nutation_smooth_interval_tt(jd_tt)?
@@ -903,6 +911,37 @@ impl<'s, 'c> ServingStack<'s, 'c> {
             (self.nutation_at)(jd_tt + offset).map(|(longitude, _)| [longitude.to_degrees(), 0.0])
         };
         super::derivative::angular_rates(&sample, 1.0 / 64.0, support).map(|rate| rate[0])
+    }
+
+    /// Differentiate the same selected longitude and obliquity feed as the value.
+    pub(crate) fn nutation_rates_rad_day(&self, jd_tt: f64) -> Result<(f64, f64)> {
+        if self.stored_nutation_feed {
+            if let Some((longitude, obliquity)) = self.serving.provider.nutation_rate_tt(jd_tt)? {
+                for rate in [longitude, obliquity] {
+                    if !rate.is_finite() {
+                        return Err(Error::NonFiniteArgument { value: rate });
+                    }
+                }
+                return Ok((longitude, obliquity));
+            }
+        }
+        // This path also preserves the actual value error when a stored
+        // provider has no derivative capability at the requested epoch.
+        (self.nutation_at)(jd_tt)?;
+        let span = if self.stored_nutation_feed {
+            self.serving.provider.nutation_smooth_interval_tt(jd_tt)?
+        } else {
+            None
+        };
+        let support = span.map_or((f64::NEG_INFINITY, f64::INFINITY), |(start, end)| {
+            (start - jd_tt, end - jd_tt)
+        });
+        let sample = |offset| {
+            (self.nutation_at)(jd_tt + offset)
+                .map(|(longitude, obliquity)| [longitude.to_degrees(), obliquity.to_degrees()])
+        };
+        super::derivative::angular_rates(&sample, 1.0 / 64.0, support)
+            .map(|rate| (rate[0].to_radians(), rate[1].to_radians()))
     }
 }
 
@@ -2259,7 +2298,7 @@ mod native_orbital_context_tests {
                 jd_tt: epoch,
                 pos: [0.0; 3],
                 vel: [0.0; 3],
-                frame: crate::positions::StateFrame::IcrsBarycentric,
+                frame: crate::positions::StateFrame::IcrsBarycentric.into(),
                 planet_center: false,
                 tier: None,
             })
@@ -2271,7 +2310,7 @@ mod native_orbital_context_tests {
                 jd_tt: epoch,
                 pos: [radius, 0.0, 0.0],
                 vel: [0.0, (gm / radius).sqrt(), 0.0],
-                frame: crate::positions::StateFrame::IcrsSystemBarycenter,
+                frame: crate::positions::StateFrame::IcrsSystemBarycenter.into(),
                 planet_center: false,
                 tier: None,
             })
@@ -2351,7 +2390,7 @@ mod native_nodaps_context_tests {
             jd_tt: tt,
             pos: p,
             vel: v,
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         }
@@ -2797,7 +2836,7 @@ mod native_nodaps_site_review_tests {
             jd_tt: tt,
             pos: [1.0, 2.0, 3.0],
             vel: [0.01, 0.02, 0.03],
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         }

@@ -752,6 +752,7 @@ pub(super) fn apply_gravitational_deflection_with_correction(
         light_time_days,
         |epoch, offset| Ok(*epoch - offset),
         |body, epoch| deflector_position(&deflector_pos, body, *epoch),
+        &mut [0; DEFLECTORS.len()],
     )
 }
 
@@ -804,6 +805,7 @@ pub(super) fn apply_gravitational_deflection_with_lookup_correction(
         light_time_days,
         |epoch, offset| Ok(*epoch - offset),
         |body, epoch| lookup(body, *epoch),
+        &mut [0; DEFLECTORS.len()],
     )
 }
 
@@ -827,8 +829,33 @@ pub fn apply_gravitational_deflection_with_epoch_lookup<E>(
         light_time_days,
         subtract,
         lookup,
+        &mut [0; DEFLECTORS.len()],
     )
     .map(|value| value.position)
+}
+
+/// Record each deflector's acquired support and piecewise numerical branch.
+pub(crate) fn apply_gravitational_deflection_with_branches(
+    geo: [f64; 3],
+    observer_pos: [f64; 3],
+    jd_tt: f64,
+    light_time_days: f64,
+    lookup: impl Fn(i32, f64) -> Result<Option<[f64; 3]>>,
+) -> Result<([f64; 3], [u8; DEFLECTORS.len()])> {
+    if !jd_tt.is_finite() {
+        return Err(Error::NonFiniteArgument { value: jd_tt });
+    }
+    let mut branches = [0; DEFLECTORS.len()];
+    let value = gravitational_deflection_correction_at_epoch(
+        geo,
+        observer_pos,
+        &jd_tt,
+        light_time_days,
+        |epoch, offset| Ok(*epoch - offset),
+        |body, epoch| lookup(body, *epoch),
+        &mut branches,
+    )?;
+    Ok((value.position, branches))
 }
 
 /// Shared PPN arithmetic with a separately accumulated finite-source increment.
@@ -839,6 +866,7 @@ fn gravitational_deflection_correction_at_epoch<E>(
     light_time_days: f64,
     subtract: impl Fn(&E, f64) -> Result<E>,
     lookup: impl Fn(i32, &E) -> Result<Option<[f64; 3]>>,
+    branches: &mut [u8; DEFLECTORS.len()],
 ) -> Result<PlaceCorrection> {
     check_finite_vec3(geo)?;
     check_finite_vec3(observer_pos)?;
@@ -856,10 +884,12 @@ fn gravitational_deflection_correction_at_epoch<E>(
     }
     let mut result = geo;
     let mut increment = [0.0; 3];
-    for (defl_body_id, rmass) in DEFLECTORS {
+    for (index, (defl_body_id, rmass)) in DEFLECTORS.into_iter().enumerate() {
+        let branch = &mut branches[index];
         let Some(defl_pos) = lookup(defl_body_id, jd_tt)? else {
             continue;
         };
+        *branch |= 1; // reception coverage
         check_finite_vec3(defl_pos)?;
         let gpv = [
             defl_pos[0] - observer_pos[0],
@@ -868,11 +898,19 @@ fn gravitational_deflection_correction_at_epoch<E>(
         ];
         let phat = [result[0] / pmag, result[1] / pmag, result[2] / pmag];
         let dlt = (phat[0] * gpv[0] + phat[1] * gpv[1] + phat[2] * gpv[2]) / C_LIGHT_AU_DAY;
+        *branch |= if dlt <= 0.0 {
+            2
+        } else if dlt >= light_time_days {
+            4
+        } else {
+            0
+        };
         let tclose_offset = dlt.max(0.0).min(light_time_days);
         let tclose_jd = subtract(jd_tt, tclose_offset)?;
         let Some(defl_close) = lookup(defl_body_id, &tclose_jd)? else {
             continue;
         };
+        *branch |= 8; // closest-approach coverage
         check_finite_vec3(defl_close)?;
         let pe = [
             observer_pos[0] - defl_close[0],
@@ -885,6 +923,7 @@ fn gravitational_deflection_correction_at_epoch<E>(
         if qmag == 0.0 || emag < DEFLECTION_EMAG_FLOOR_AU {
             continue;
         }
+        *branch |= 16; // nondegenerate geometry
         let qhat = [pq[0] / qmag, pq[1] / qmag, pq[2] / qmag];
         let ehat = [pe[0] / emag, pe[1] / emag, pe[2] / emag];
         let pdotq = phat[0] * qhat[0] + phat[1] * qhat[1] + phat[2] * qhat[2];
@@ -893,11 +932,17 @@ fn gravitational_deflection_correction_at_epoch<E>(
         if edotp.abs() > DEFLECTION_EDOTP_LIMIT {
             continue;
         }
+        *branch |= 32; // noncollinear geometry
         let fac1 =
             2.0 * GRAV_GS / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_IN_M * rmass);
         let dlim = DEFLECTION_DLIM_SCALE / (if emag * emag > 1.0 { emag * emag } else { 1.0 });
         let mut fac2 = 1.0 + qdote;
         if fac2 < dlim {
+            *branch |= 128; // denominator floor
+            // The distance regime matters only when the floor is active.
+            if emag * emag > 1.0 {
+                *branch |= 64;
+            }
             fac2 = dlim;
         }
         let coeff = fac1 / fac2 * pmag;
@@ -911,6 +956,16 @@ fn gravitational_deflection_correction_at_epoch<E>(
         position: result,
         increment,
     })
+}
+
+/// A multi-sample derivative retains its central limb decision. Position-only
+/// calls start afresh; the direction and magnitude are still evaluated at each sample.
+pub(crate) fn apply_earth_deflection_on_branch(
+    ray: [f64; 3],
+    site: [f64; 3],
+    branch: &mut Option<bool>,
+) -> Result<[f64; 3]> {
+    earth_deflection_on_branch(ray, site, branch).map(|p| p.position)
 }
 
 /// Apply Earth's finite-source PPN deflection for a surface observer.
@@ -928,6 +983,16 @@ pub fn apply_earth_deflection(target_au: [f64; 3], observer_gcrs_au: [f64; 3]) -
 fn apply_earth_deflection_with_correction(
     target_au: [f64; 3],
     observer_gcrs_au: [f64; 3],
+) -> Result<PlaceCorrection> {
+    earth_deflection_on_branch(target_au, observer_gcrs_au, &mut None)
+}
+
+/// Differentiate the local smooth branch, not a jump in the Earth-limb mask.
+/// A fresh selector evaluates exactly the ordinary Earth deflection policy.
+fn earth_deflection_on_branch(
+    target_au: [f64; 3],
+    observer_gcrs_au: [f64; 3],
+    limb_branch: &mut Option<bool>,
 ) -> Result<PlaceCorrection> {
     check_finite_vec3(target_au)?;
     check_finite_vec3(observer_gcrs_au)?;
@@ -974,17 +1039,21 @@ fn apply_earth_deflection_with_correction(
         (target_au[0] * pe[0] + target_au[1] * pe[1] + target_au[2] * pe[2]) / (pmag * emag);
     let zdobj = coszd.clamp(-1.0, 1.0).acos();
     let nadir_angle = (std::f64::consts::PI - zdobj) / aprad;
-    if nadir_angle < EARTH_DEFLECTION_LIMB_GATE {
+    if !*limb_branch.get_or_insert(nadir_angle >= EARTH_DEFLECTION_LIMB_GATE) {
         return Ok(PlaceCorrection {
             position: target_au,
             increment: [0.0; 3],
         });
     }
-    let flag = if edotp.abs() <= DEFLECTION_EDOTP_LIMIT {
-        1.0
-    } else {
-        0.0
-    };
+    // The central limb decision may be retained across rate samples, but
+    // the collinear singularity must still be excluded at each sample.
+    if edotp.abs() > DEFLECTION_EDOTP_LIMIT || 1.0 + qdote <= 0.0 {
+        return Ok(PlaceCorrection {
+            position: target_au,
+            increment: [0.0; 3],
+        });
+    }
+    let flag = 1.0;
     let fac1 = 2.0 * GRAV_GS
         / (SPEED_OF_LIGHT_M_S * SPEED_OF_LIGHT_M_S * emag * AU_IN_M * EARTH_DEFLECTION_RMASS);
     let fac2 = 1.0 + qdote;
@@ -1200,6 +1269,15 @@ mod correction_increment_tests;
 
 #[cfg(test)]
 mod deflection_frame_tests {
+    #[test]
+    fn retained_earth_limb_branch_rejects_exact_antizenith_singularity() {
+        let site = [4.3e-5, 0.0, 0.0];
+        let ray = [-1.0, 0.0, 0.0];
+        let correction = super::earth_deflection_on_branch(ray, site, &mut Some(true)).unwrap();
+        assert_eq!(correction.position, ray);
+        assert_eq!(correction.increment, [0.0; 3]);
+    }
+
     use super::*;
     use std::cell::{Cell, RefCell};
 

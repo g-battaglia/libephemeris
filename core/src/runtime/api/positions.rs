@@ -815,21 +815,34 @@ fn true_point_entry_with_anchors_prepared(
     );
     match attempted {
         Err(
-            Error::UnknownBody { .. }
+            error @ (Error::UnknownBody { .. }
             | Error::LebBodyNotFound { .. }
             | Error::LebOutOfRange { .. }
             | Error::EphemerisRange { .. }
             | Error::NonFiniteArgument { .. }
-            | Error::SealedChannelNotServed { .. },
+            | Error::SealedChannelNotServed { .. }),
         ) if stored => {
-            // Coverage belongs to the original public argument, independently
-            // of the configured fast TT that failed. An admitted UT1 request
-            // may therefore fall through when its fast TT lies outside K.
+            // An explicitly selected C1 curve owns its TT domain. Do not
+            // compare a UT1 argument with TT bounds or silently substitute
+            // the legacy geometric clock/curve under strict precision.
+            let coverage_jd = if is_ut && source_body == TRUE_NODE {
+                jd + crate::time::deltat_with_config(jd, stack.delta_cfg)?
+            } else {
+                jd
+            };
+            let c1_node = source_body == TRUE_NODE
+                && provider
+                    .serving_entry_snapshot_at(source_body, coverage_jd)?
+                    .coord_type
+                    == crate::leb::COORD_NODE_MEAN;
+            if c1_node && ctx.effective_strict_precision() {
+                return Err(error);
+            }
             if ctx.mode() == ProviderMode::SealedLeb {
                 if let Some((start, end)) = provider.body_coverage(source_body) {
-                    if jd < start || jd > end {
+                    if coverage_jd < start || coverage_jd > end {
                         return Err(Error::EphemerisRange {
-                            requested_jd: jd,
+                            requested_jd: coverage_jd,
                             start_jd: start,
                             end_jd: end,
                             body: Some(source_body),
@@ -903,12 +916,12 @@ fn lunar_point_route_with_anchors_prepared(
             },
             jpl_fallback_active: false,
         };
-        let source = if fast {
+        let source = if fast || !is_model {
+            // The geometric fallback in this stack consumes retained LEB
+            // Moon/Earth vectors; the native JPL route is a separate entry.
             "LEB"
-        } else if is_model {
-            "Analytical"
         } else {
-            "Skyfield"
+            "Analytical"
         };
         positions::with_serving_trace_source(body, source, fast, || {
             prepared_engine_entry(&engine, jd, body, flags, is_ut, prepared)
@@ -1016,19 +1029,71 @@ fn stored_true_point(
 ) -> Result<[f64; 6], Error> {
     use crate::positions::StateProvider;
     let provider = stack.serving.provider();
-    if provider.serving_coord_type(body) != Some(1) {
+    let channel = provider.serving_entry_snapshot_at(body, tt)?.coord_type;
+    if body == TRUE_NODE && channel == crate::leb::COORD_NODE_MEAN {
+        // This channel represents one C1 mean-ecliptic curve. Its exact
+        // polynomial derivative is the rate of the position actually served;
+        // the older true-angle proxy and 0.05-day stencil remain unchanged.
+        let (p, v) = provider.eval_raw(body, tt).map_err(|e| {
+            positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, tt, e)
+        })?;
+        if p.len() != 3
+            || v.len() != 3
+            || p[2] <= 0.0
+            || !p.iter().chain(v.iter()).all(|x| x.is_finite())
+        {
+            return Err(Error::LebCorrupt {
+                what: "invalid mean osculating-node state".into(),
+                offset: 0,
+            });
+        }
+        let mut value = [p[0], p[1], p[2], 0.0, 0.0, 0.0];
+        if flags & FLG_SPEED != 0 {
+            value[3..].copy_from_slice(&v);
+        }
+        let uses_nutation = !crate::lunar::no_nutation_frame(flags);
+        let nutation = if uses_nutation {
+            (stack.nutation_at)(tt)?
+        } else {
+            (0.0, 0.0)
+        };
+        let nutation_rate = if uses_nutation && flags & FLG_SPEED != 0 {
+            stack.nutation_rates_rad_day(tt)?
+        } else {
+            (0.0, 0.0)
+        };
+        if uses_nutation {
+            value[0] = (value[0] + nutation.0.to_degrees()).rem_euclid(360.0);
+            value[3] += nutation_rate.0.to_degrees();
+        }
+        return positions::horizons_output::true_node_frame(
+            value,
+            tt,
+            flags,
+            nutation.1,
+            nutation_rate.1,
+        );
+    }
+    if channel != crate::leb::COORD_ECLIPTIC {
         // Custom stored ICRS point channels follow their actual channel type;
         // their component zero must never be interpreted as a longitude.
         return stored_state(stack, ctx, tt, body, flags, false).map(|(value, _)| value);
     }
     let sample = |jd| {
+        // A legacy stencil cannot read the adjoining C1 mean channel as true.
+        if provider.selected_tier(body, jd) != provider.selected_tier(body, tt) {
+            return Err(Error::SealedChannelNotServed {
+                body_id: body,
+                coord_type: channel,
+            });
+        }
         let (p, _) = provider.eval_raw(body, jd).map_err(|e| {
             positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, jd, e)
         })?;
         if p.len() != 3 {
             return Err(Error::SealedChannelNotServed {
                 body_id: body,
-                coord_type: provider.serving_coord_type(body).unwrap_or(u32::MAX),
+                coord_type: channel,
             });
         }
         let mut position = [p[0], p[1], p[2]];
@@ -1055,16 +1120,21 @@ fn stored_true_point(
     };
     let central = sample(tt)?;
     let mut value = [central[0], central[1], central[2], 0.0, 0.0, 0.0];
+    let mut rate_available = false;
     if flags & FLG_SPEED != 0 {
         let half = if flags & (FLG_SPEED3 | FLG_TOPOCTR) != 0 {
-            0.0001
+            crate::lunar::FINE_POINT_HALF_STEP_DAYS
         } else if body == OSCU_APOG {
-            0.002
+            crate::lunar::OSCULATING_APSE_HALF_STEP_DAYS
         } else {
-            0.05
+            // Stored angular polynomials retain the established sampling
+            // interval. The shorter geometric-orbit stencil is qualified
+            // only for the native Moon/Earth state path, not stored longitude.
+            crate::lunar::STORED_TRUE_NODE_HALF_STEP_DAYS
         };
         match (sample(tt - half), sample(tt + half)) {
             (Ok(before), Ok(after)) => {
+                rate_available = true;
                 let mut dlon = after[0] - before[0];
                 if dlon > 180.0 {
                     dlon -= 360.0;
@@ -1086,7 +1156,33 @@ fn stored_true_point(
             },
         }
     }
-    lunar_point_frame(value, tt, flags, true, stack.nutation_at)
+    let tangent =
+        if body == TRUE_NODE && rate_available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
+            let (deps, rate) = if flags & FLG_EQUATORIAL != 0
+                && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0
+            {
+                (
+                    (stack.nutation_at)(tt)?.1,
+                    stack.nutation_rates_rad_day(tt)?.1,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            Some(positions::horizons_output::true_node_frame(
+                value, tt, flags, deps, rate,
+            )?)
+        } else {
+            None
+        };
+    let mut result = lunar_point_frame(value, tt, flags, true, stack.nutation_at)?;
+    if let Some(tangent) = tangent {
+        result[3..5].copy_from_slice(&tangent[3..5]);
+    } else if body == TRUE_NODE && !rate_available {
+        // The missing-stencil sentinel is zero speed, not a stationary
+        // ray transported by a changing frame.
+        result[3..].fill(0.0);
+    }
+    Ok(result)
 }
 
 /// Radius in AU of the Moon's instantaneous conic at its ascending node.
@@ -1188,9 +1284,36 @@ fn fallback_true_point(
     let dpsi = |jd| nutation(jd).map(|(psi, _)| psi);
     let rate =
         |jd: f64, half: f64| Ok((dpsi(jd + half)? - dpsi(jd - half)?).to_degrees() / (2.0 * half));
-    let value =
-        crate::lunar::true_lunar_state_with_providers(body, tt, flags, &state_at, &dpsi, &rate)?;
-    lunar_point_frame(value, tt, flags, false, &nutation)
+    let ((a, b, c, d, e, f), available) = crate::lunar::true_point_with_rates(
+        body,
+        tt,
+        flags,
+        &state_at,
+        &dpsi,
+        &rate,
+        crate::lunar::NodeSource::StoredVectors,
+    )?;
+    let value = [a, b, c, d, e, f];
+    let tangent = if body == TRUE_NODE && available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
+        let (deps, rate) =
+            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+                (nutation(tt)?.1, crate::erfa::nut06a_obliquity_rate(tt)?)
+            } else {
+                (0.0, 0.0)
+            };
+        Some(positions::horizons_output::true_node_frame(
+            value, tt, flags, deps, rate,
+        )?)
+    } else {
+        None
+    };
+    let mut result = lunar_point_frame(value, tt, flags, false, &nutation)?;
+    if let Some(tangent) = tangent {
+        result[3..5].copy_from_slice(&tangent[3..5]);
+    } else if body == TRUE_NODE && !available {
+        result[3..].fill(0.0);
+    }
+    Ok(result)
 }
 
 /// Map ecliptic degrees/AU and daily rates into the requested epoch/equator.
@@ -1344,7 +1467,7 @@ fn curated_entry_with_anchors_prepared(
 
 /// Shared curated attempt with either the original typed or actual-error catch.
 #[allow(clippy::too_many_arguments)]
-fn curated_entry_core_prepared(
+pub(super) fn curated_entry_core_prepared(
     stack: &ServingStack<'_, '_>,
     ctx: &EphemerisContext,
     jd: f64,
@@ -1459,7 +1582,19 @@ fn curated_entry_core_prepared(
             }
         }
     });
-    if !retry_inside {
+    if !retry_inside
+        || (attempted.is_err()
+            && ctx.mode() == ProviderMode::SealedLeb
+            && ctx.effective_strict_precision()
+            && ctx
+                .leb_file()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some())
+    {
+        // Strict explicit reviewed groups must not silently leave their
+        // qualified trajectory when apparent support is unavailable.
         return attempted;
     }
     match attempted {

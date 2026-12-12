@@ -302,7 +302,7 @@ impl StateProvider for OpaqueProvider {
             jd_tt: epoch.value(),
             pos: [1.0, 2.0, 3.0],
             vel: [0.0; 3],
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         })

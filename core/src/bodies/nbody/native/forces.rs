@@ -96,6 +96,16 @@ impl Zonals {
         Self::new(self.body, self.reference_radius, pole, self.coefficients)
     }
 
+    #[cfg(all(test, feature = "nbody"))]
+    pub(super) fn diagnostic_parameters(self) -> (i32, f64, [f64; 3], [f64; 3]) {
+        (
+            self.body,
+            self.reference_radius,
+            self.pole,
+            self.coefficients,
+        )
+    }
+
     fn acceleration(self, position: [f64; 3], source: Source) -> Result<[f64; 3], NumericalError> {
         let displacement = subtract(position, source.point.position);
         let radius = distance(displacement, self.body)?;

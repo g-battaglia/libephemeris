@@ -188,7 +188,11 @@ fn pheno_kernels_match_banked_pin_words() {
     // Sæmundsson refraction (probe `refr` rows).
     assert_eq!(
         saemundsson_refraction_deg(10.0).to_bits(),
-        word("4acef125a112b73f").to_bits()
+        word(crate::test_data::libm_pin(
+            "4acef125a112b73f",
+            "49cef125a112b73f"
+        ))
+        .to_bits()
     );
     assert_eq!(
         saemundsson_refraction_deg(45.0).to_bits(),

@@ -25,10 +25,10 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 
 ## 1. Prepare the release commit
 
-1. This preparation targets Python `4.1.0` and Rust core `1.1.0`. The
+1. This preparation targets Python `4.2.0` and Rust core `1.2.0`. The
    bundled data crate stays at `1.0.0`. Keep the internal dependency pins
    and workspace records in `Cargo.lock` aligned with the manifests.
-2. Pin the new Python and Rust core source links to `python-v4.1.0`.
+2. Pin the new Python and Rust core source links to `python-v4.2.0`.
    The data crate and optional tools keep their respective source tags.
    The script and Sphinx read the source tag from the `Documentation` URL in
    `pyproject.toml`; release-link tests must agree.
@@ -38,6 +38,14 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
    Never substitute a local dirty build for the committed release candidate.
 
 ## 2. Prepare the files
+
+Set LIBEPHEMERIS_TEST_DATA_DIR to the absolute directory with the released
+LEB base set, de440.bsp, de440s.bsp and the two [ASSIST inputs](../tools/bench/scientific-qualification.md)
+under assist/. Set LIBEPHEMERIS_TEST_LOCAL_GROUPS to the parent of the
+[base node and combined extended groups](local-leb-groups.md), each staged
+in its own group-named directory. The macOS and rebuilt wheels must execute
+the numerical regressions, including both reader policies. Missing cases
+and skips block preparation.
 
 ```bash
 .venv/bin/python tools/release/prepare_pypi_release.py
@@ -51,7 +59,7 @@ The installed wheel and archive checks apply on either branch.
 The script stops at the first problem. It:
 
 1. requires a clean, pushed HEAD and a source tag that does not identify another commit;
-2. builds macOS/sdist, provisions the same pinned public inputs as CI, runs
+2. builds macOS/sdist, checks the staged numerical fixtures and runs
    `python/tests` on Python 3.12/3.14 and on a locked, offline sdist rebuild;
 3. waits for the CI run of HEAD and accepts each CI wheel only if its report has
    the same commit, version and checksum, and passing tests;
@@ -83,7 +91,7 @@ them after any file is published. Verify the installed release separately:
 
 ```bash
 uv run --isolated --no-project --refresh --python 3.12 \
-  --with libephemeris==4.1.0 python -I -c 'import libephemeris; print(libephemeris.__version__)'
+  --with libephemeris==4.2.0 python -I -c 'import libephemeris; print(libephemeris.__version__)'
 ```
 
 Do not claim that a source preparation, tag or local wheel establishes registry
@@ -96,7 +104,7 @@ The steps are the same; only the branch changes.
 | | From `main` | From a dedicated branch |
 |---|---|---|
 | Use for | regular releases | preparation before merging or an older release line |
-| Start | merge the qualified release PR, then `git switch main && git pull --ff-only` | create and push `release/4.1.0` from the commit to release |
+| Start | merge the qualified release PR, then `git switch main && git pull --ff-only` | create and push `release/4.2.0` from the commit to release |
 | Afterwards | nothing | merge the qualified branch into `main` if its changes belong there |
 
 Do not rebuild already published files after a merge. The immutable source tag

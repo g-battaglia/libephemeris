@@ -62,18 +62,18 @@ use crate::context::{EffectiveNetworkPolicy, EphemerisContext, Observer, Provide
 use crate::errors::{Error, Result};
 use crate::leb::{
     BodyEntry, COORD_ECLIPTIC, COORD_GEO_ECLIPTIC, COORD_HELIO_ECL_RETIRED, COORD_ICRS_BARY,
-    COORD_ICRS_BARY_SYSTEM, CompositeIndex, FileIndex, LebFile, LebTier, TieredIndex,
-    eval_body_center, file_tier, is_system_barycenter_channel,
+    COORD_ICRS_BARY_SYSTEM, COORD_NODE_MEAN, CompositeIndex, FileIndex, LebFile, LebTier,
+    TieredIndex, eval_body_center, file_tier, is_system_barycenter_channel,
 };
 use crate::spk::{ChebState, NaifBaseProvider, SpkRegistry};
 use crate::time::{DeltaTConfig, DeltaTModel, deltat_with_config};
 use crate::types::TwoPartEpoch;
 
-/// Stored coordinate frame of a geometric state.
+/// Public coordinate family of a geometric state.
 ///
-/// The channel's `coord_type` fixes the meaning and units of
-/// [`GeometricState::pos`] and [`GeometricState::vel`]. Coordinate transforms
-/// must use this metadata rather than infer a frame from component values.
+/// These five historical variants describe component layout and units.
+/// For coordinate transformations use the exact channel metadata from
+/// [`GeometricState::coord_type`], especially for direct ecliptic channels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateFrame {
     /// `COORD_ICRS_BARY` (0): barycentric ICRS xyz in AU, AU/day.
@@ -83,9 +83,10 @@ pub enum StateFrame {
     /// runtime planet-center offset was applied (LEB body-composition layer) or
     /// the stored barycenter is retained as the explicit fallback.
     IcrsSystemBarycenter,
-    /// `COORD_ECLIPTIC` (1): direct ecliptic `[lon_deg, lat_deg, dist_au]`
-    /// with longitude wrapped to `[0, 360)`; rates in deg/day, deg/day,
-    /// AU/day.
+    /// Direct ecliptic `[lon_deg, lat_deg, dist_au]`, rates in deg/day,
+    /// deg/day, AU/day. This family includes the legacy `COORD_ECLIPTIC`
+    /// (1) and the mean-ecliptic true node `COORD_NODE_MEAN` (5); inspect
+    /// the exact channel before applying or removing nutation.
     EclipticDirect,
     /// `COORD_GEO_ECLIPTIC` (3): geocentric ecliptic, same component
     /// layout and units as [`StateFrame::EclipticDirect`].
@@ -94,6 +95,20 @@ pub enum StateFrame {
     /// Existing images can still decode this coordinate type; companion-file
     /// selection excludes retired channel files.
     HeliocentricEclipticRetired,
+}
+
+// Retain the exact channel in the state without extending the exhaustive
+// public StateFrame enum or storing two potentially inconsistent fields.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredFrame {
+    Standard(StateFrame),
+    MeanEclipticTrueNode,
+}
+
+impl From<StateFrame> for StoredFrame {
+    fn from(frame: StateFrame) -> Self {
+        Self::Standard(frame)
+    }
 }
 
 /// Geometric state of one body at one TT epoch, read from sealed LEB data.
@@ -110,7 +125,7 @@ pub struct GeometricState {
     jd_tt: f64,
     pos: [f64; 3],
     vel: [f64; 3],
-    frame: StateFrame,
+    frame: StoredFrame,
     planet_center: bool,
     tier: Option<LebTier>,
 }
@@ -461,7 +476,7 @@ pub trait StateProvider {
         jd_tt: f64,
         offset_at: impl Fn(f64) -> Option<[f64; 3]>,
     ) -> Result<GeometricState> {
-        let entry = self.serving_entry_snapshot(body_id)?;
+        let entry = self.serving_entry_snapshot_at(body_id, jd_tt)?;
         let values = match self.eval_raw_inline(body_id, jd_tt)? {
             Some((pos, vel)) => StoredStateValues::Inline(pos, vel),
             None => {
@@ -610,6 +625,12 @@ pub trait StateProvider {
     /// also borrows it; copying the two small fields keeps the trait
     /// object-safe-friendly and the call sites borrow-clean.
     fn serving_entry_snapshot(&self, body_id: i32) -> Result<EntrySnapshot>;
+
+    /// Channel of the same image selected for evaluation at this TT epoch.
+    /// Single-image and external providers retain their existing dispatch.
+    fn serving_entry_snapshot_at(&self, body_id: i32, _jd_tt: f64) -> Result<EntrySnapshot> {
+        self.serving_entry_snapshot(body_id)
+    }
 }
 
 /// Result storage only: numeric evaluation and state assembly share one route.
@@ -658,7 +679,7 @@ fn with_two_part_state_values_from<P: StateProvider + ?Sized, R>(
     read_inline: impl FnOnce() -> Result<Option<crate::leb::CartesianState>>,
     consume: impl FnOnce(GeometricState, &StoredStateValues) -> R,
 ) -> Result<R> {
-    let entry = provider.serving_entry_snapshot(body)?;
+    let entry = provider.serving_entry_snapshot_at(body, epoch.value())?;
     let values = match read_inline()? {
         Some((pos, vel)) => StoredStateValues::Inline(pos, vel),
         None => {
@@ -682,7 +703,7 @@ fn with_two_part_state_values_from<P: StateProvider + ?Sized, R>(
 /// Channel metadata copied out of the serving [`BodyEntry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntrySnapshot {
-    coord_type: u32,
+    pub(crate) coord_type: u32,
 }
 
 /// Sealed state provider over one decoded LEB image.
@@ -1747,7 +1768,6 @@ pub use routing::is_leb_stored_state_body;
 pub use routing::is_recognized_de_kernel;
 pub use routing::leb_miss_fallthrough;
 pub use routing::leb_miss_outcome;
-pub(crate) use routing::local_jpl_topo;
 pub use routing::plan_route;
 pub use routing::registered_spk_heliocentric;
 pub use routing::registered_spk_heliocentric_probe;
@@ -1769,6 +1789,7 @@ pub use routing::{
     calc_native_jpl_entry_with_main_image, calc_native_jpl_entry_with_minor_assist,
     calc_native_jpl_entry_with_models,
 };
+pub(crate) use routing::{local_jpl_topo, local_jpl_topo_velocity_tt};
 pub use routing::{serving_model_position, serving_model_position_with_models};
 pub(crate) use site_clock::configured_site_ut1_partner_with_table;
 mod frames;
@@ -1776,7 +1797,9 @@ pub use frames::apply_aberration;
 pub use frames::apply_aberration_with_c;
 pub use frames::apply_deflection_and_aberration;
 pub use frames::apply_earth_deflection;
+pub(crate) use frames::apply_earth_deflection_on_branch;
 pub use frames::apply_gravitational_deflection;
+pub(crate) use frames::apply_gravitational_deflection_with_branches;
 pub use frames::apply_gravitational_deflection_with_epoch_lookup;
 pub use frames::apply_gravitational_deflection_with_lookup;
 use frames::check_finite_vec3;

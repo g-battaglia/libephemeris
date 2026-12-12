@@ -202,8 +202,9 @@ impl BodyEntry {
     ///
     /// Truncation, zero segments or components, non-finite JD bounds, a
     /// non-finite or nonpositive interval, or a data offset at or beyond
-    /// `file_len` return [`Error::LebCorrupt`]. Coordinate codes are retained
-    /// without checking calculation-route support. Payload extents and
+    /// `file_len` return [`Error::LebCorrupt`]. The mean-node coordinate
+    /// channel specifically requires body TRUE_NODE and three components.
+    /// Other coordinate codes are retained without checking calculation-route support. Payload extents and
     /// coefficients are validated by their readers.
     pub fn decode(bytes: &[u8], offset: usize, file_len: usize, format: LebFormat) -> Result<Self> {
         let what = match format {
@@ -252,6 +253,8 @@ impl BodyEntry {
             || !self.jd_start.is_finite()
             || !self.jd_end.is_finite()
             || self.components == 0
+            || (self.coord_type == COORD_NODE_MEAN
+                && (self.body_id != crate::constants::TRUE_NODE || self.components != 3))
             || self.data_offset >= file_len as u64
         {
             return Err(Error::LebCorrupt {
@@ -352,11 +355,13 @@ impl BodyEntry {
 
 /// True for coordinate types whose longitude channel wraps to `[0, 360)`
 /// on evaluation: ecliptic (1), retired heliocentric-ecliptic (2), and
-/// reserved geo-ecliptic (3). ICRS types (0, 4) pass through untouched.
+/// reserved geo-ecliptic (3), and mean osculating-node (5).
+/// ICRS types (0, 4) pass through untouched.
 pub(super) fn is_ecliptic_coord(coord_type: u32) -> bool {
     coord_type == COORD_ECLIPTIC
         || coord_type == COORD_HELIO_ECL_RETIRED
         || coord_type == COORD_GEO_ECLIPTIC
+        || coord_type == COORD_NODE_MEAN
 }
 
 /// Decode little-endian binary64 words from segment-major bytes.

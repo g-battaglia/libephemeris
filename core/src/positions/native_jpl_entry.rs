@@ -181,8 +181,19 @@ impl crate::engine_api::NativeMinorAssist<'_> {
         tt: f64,
         central_position: [f64; 3],
     ) -> Result<[f64; 3]> {
+        Self::main_position_tt_rate(context, EARTH, tt, central_position)
+    }
+
+    /// Differentiate the same geometric main-image position for an observer
+    /// origin (Earth or Sun), on the actual selected polynomial support.
+    pub(crate) fn main_position_tt_rate(
+        context: &crate::context::EphemerisContext,
+        body: i32,
+        tt: f64,
+        central_position: [f64; 3],
+    ) -> Result<[f64; 3]> {
         let registry = context.spk_registry();
-        let target = local_jpl_target(&JplLeg::new(registry), EARTH)?;
+        let target = local_jpl_target(&JplLeg::new(registry), body)?;
         let clock = |epoch: f64| -> Result<crate::types::TwoPartEpoch> {
             let whole = epoch.floor();
             let fraction = epoch - whole;
@@ -194,11 +205,10 @@ impl crate::engine_api::NativeMinorAssist<'_> {
         };
         let anchor = clock(tt)?;
         let bounds = registry.geometric_ssb_record_offsets(target, anchor.hi, anchor.lo)?;
-        let anchor_value = anchor.hi + anchor.lo;
-        let (start, end) = crate::time::tt_interval_from_tdb(
-            (anchor_value + bounds.0).next_up(),
-            (anchor_value + bounds.1).next_down(),
-        )?;
+        // Bounds guide stencil direction only. Rounding a full TDB date
+        // inwards can exclude the already admitted centre at a record join.
+        // Check every side sample against the actual split TDB bounds below.
+        let scale = crate::time::source_tdb_rate(tt, 0.0);
         let provider = LocalSpkStateProvider::new(registry, context.mode())?;
         crate::positions::derivative::cartesian_rates_on_owned_domain(
             &|offset| {
@@ -217,7 +227,7 @@ impl crate::engine_api::NativeMinorAssist<'_> {
                 }
                 provider
                     .nodaps_state_two_part(
-                        EARTH,
+                        body,
                         crate::types::TwoPartEpoch {
                             hi: epoch.floor(),
                             lo: epoch - epoch.floor(),
@@ -226,7 +236,7 @@ impl crate::engine_api::NativeMinorAssist<'_> {
                     .map(|state| Some(state.pos()))
             },
             1.0 / 64.0,
-            (start - tt, end - tt),
+            (bounds.0.min(0.0) / scale, bounds.1.max(0.0) / scale),
         )
     }
 }
@@ -284,13 +294,28 @@ fn calc_native_jpl_entry_with_owned_minor(
         ctx: refreshed_context.as_ref().unwrap_or(req.ctx),
         ..req
     };
+    // A retained apparent barycentric trajectory requires no main Sun or
+    // Earth. Defer only the absent, recognized main kernel: existing local
+    // images and configured filename fallback keep their acquisition policy.
+    let mut deferred_main = false;
     let needs_minor_observer = if minor_assist.is_some() && local_jpl_minor_body_candidate(body) {
         let tt = if ut_entry {
             crate::smh2016::source_timescale_tt_from_ut1(epoch)?
         } else {
             epoch
         };
-        minor_requires_main_image(&JplLeg::new(req.ctx.spk_registry()), body, tt, flags)?
+        let leg = JplLeg::new(req.ctx.spk_registry());
+        let resolved = crate::positions::resolve_center_flags(flags);
+        deferred_main = req.ctx.mode() == ProviderMode::NativeJpl
+            && owned_minor.is_some()
+            && resolved & FLG_BARYCTR != 0
+            && resolved & (crate::constants::FLG_TRUEPOS | crate::constants::FLG_SIDEREAL) == 0
+            && !local_jpl_minor_body_servable(&leg, body, tt, resolved)
+            && local_jpl_target(&leg, SUN).is_err()
+            && !super::main_image::selected_main_file_present(req.ctx)
+            && !super::main_image::configured_jpl_fallback_active(req.ctx)
+            && !main_image.is_some_and(|owner| owner.has_current(req.ctx));
+        !deferred_main && minor_requires_main_image(&leg, body, tt, flags)?
     } else {
         false
     };
@@ -341,6 +366,7 @@ fn calc_native_jpl_entry_with_owned_minor(
             fallback_active,
             public_entry: true,
             owned_minor,
+            deferred_main: deferred_main.then_some(main_image),
         },
         |engine, cartesian| {
             if ut_entry && (CUPIDO..=WALDEMATH).contains(&body) {
@@ -370,6 +396,8 @@ struct LocalJplEntry<'a> {
     fallback_active: bool,
     public_entry: bool,
     owned_minor: Option<&'a crate::engine_api::NativeMinorAssist<'a>>,
+    // Some means the otherwise-required main has not been acquired yet.
+    deferred_main: Option<Option<&'a dyn super::MainImageAcquisition>>,
 }
 
 /// Per-call model-acquisition variant retaining the corresponding static
@@ -390,6 +418,7 @@ fn with_local_jpl_entry_outputs_and_fallback_and_models<R>(
         fallback_active,
         public_entry,
         owned_minor,
+        deferred_main,
     } = entry;
     forbid_jpl_in_sealed_mode(req.ctx.mode())?;
     let leg = JplLeg::new(req.ctx.spk_registry());
@@ -469,8 +498,10 @@ fn with_local_jpl_entry_outputs_and_fallback_and_models<R>(
             return minor_fallback::MinorBodyFallback {
                 leg: &leg,
                 context: req.ctx,
+                observer: req.observer,
                 minor_assist,
                 owned_minor,
+                deferred_main,
                 original_ut,
                 ayanamsha_at: &|ut| {
                     crate::planetary_moons::moon_spk_ayanamsha(ut, flags, &ayanamsha)
@@ -1078,6 +1109,7 @@ pub(super) fn with_local_jpl_entry_outputs_and_fallback_and_range<R>(
             fallback_active,
             public_entry,
             owned_minor: None,
+            deferred_main: None,
         },
         f,
     )

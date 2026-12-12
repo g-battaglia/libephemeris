@@ -145,6 +145,64 @@ def test_staging_keeps_each_run_on_an_independent_inode(tmp_path):
     assert digest(first) == digest(second) == inventory["leb/base_core.leb2"]["sha256"]
 
 
+def test_assist_stage_pins_and_overrides_ambient_directory(tmp_path, monkeypatch):
+    import hashlib
+    import common
+    source = tmp_path / 'source'
+    (source / 'assist').mkdir(parents=True)
+    pins = {}
+    for name in ('planet', 'asteroid'):
+        payload = name.encode()
+        (source / 'assist' / name).write_bytes(payload)
+        pins[name] = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(common, 'ASSIST_PINS', pins)
+    monkeypatch.setenv('ASSIST_DIR', '/ambient/force-data')
+    data = tmp_path / 'data'
+    inv = common.prepare_assist(source, data)
+    assert common.environment(data)['ASSIST_DIR'] == str(data / 'assist')
+    assert set(inv) == set(pins)
+    (source / 'assist' / 'planet').write_bytes(b'wrong')
+    with pytest.raises(common.PrerequisiteError, match='SHA-256 mismatch'):
+        common.prepare_assist(source, tmp_path / 'invalid')
+
+
+def test_pinned_download_retries_and_never_admits_bad_bytes(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    path = tmp_path / 'kernel.bsp'
+    payload = b'authenticated kernel'
+    outcomes = iter([OSError('interrupted'), io.BytesIO(b'truncated'), io.BytesIO(payload)])
+    def open_retry(*args, **kwargs):
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+    monkeypatch.setattr(wheel_check.urllib.request, 'urlopen', open_retry)
+    expected = hashlib.sha256(payload).hexdigest()
+    wheel_check.download_pinned(path, 'https://example.invalid/kernel', expected)
+    assert path.read_bytes() == payload and not path.with_name('kernel.bsp.partial').exists()
+    monkeypatch.setattr(wheel_check.urllib.request, 'urlopen', lambda *a, **k: io.BytesIO(b'bad'))
+    with pytest.raises(wheel_check.PrerequisiteError, match='does not match'):
+        wheel_check.download_pinned(path, 'https://example.invalid/kernel', expected, attempts=2)
+    assert path.read_bytes() == payload and not path.with_name('kernel.bsp.partial').exists()
+
+
+def test_rotation_release_gate_is_narrow():
+    from types import SimpleNamespace
+    options = SimpleNamespace(profile='smoke', reference_wheel=None, candidate_shared_leb=False)
+    assert wheel_check.qualifies_rotation_replay(options, 1)
+    assert wheel_check.qualifies_rotation_replay(options, 0)
+    assert not wheel_check.qualifies_rotation_replay(options, 2)
+    options.reference_wheel = Path('custom.whl')
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
+    options.reference_wheel = None
+    options.candidate_shared_leb = True
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
+    options.candidate_shared_leb = False
+    options.profile = 'full'
+    assert not wheel_check.qualifies_rotation_replay(options, 1)
+
+
 def test_wheel_check_reports_missing_input(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     dist.mkdir()
@@ -164,6 +222,30 @@ def test_wheel_check_reports_missing_input(tmp_path, monkeypatch):
     report = json.loads((output / "comparison.json").read_text())
     assert report["status"] == "missing_prerequisite"
     assert "base_core.leb2" in report["error"]
+
+
+def test_missing_rotation_oracle_is_reported_as_prerequisite(tmp_path, monkeypatch):
+    from subprocess import CalledProcessError
+    dist = tmp_path / 'dist'
+    dist.mkdir()
+    (dist / 'libephemeris-4.2.0-cp312-abi3.whl').touch()
+    output = tmp_path / 'reports'
+    monkeypatch.setattr(wheel_check, 'ROOT', tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['wheel_check.py', '--output', str(output)])
+    monkeypatch.setattr(wheel_check.venv, 'create', lambda *_args, **_kwargs: None)
+
+    def pip(args, *, cwd, check):
+        assert check and args[1:3] == ['-m', 'pip']
+        if args[3] == 'download':
+            (cwd / 'published.whl').touch()
+        if 'pyerfa==2.0.1.5' in args:
+            raise CalledProcessError(1, args)
+
+    monkeypatch.setattr(wheel_check.subprocess, 'run', pip)
+    assert wheel_check.main() == 2
+    report = json.loads((output / 'comparison.json').read_text())
+    assert report['status'] == 'missing_prerequisite'
+    assert 'pyerfa==2.0.1.5' in report['error']
 
 
 @pytest.mark.parametrize("workload, flags, actual_flags", (
@@ -247,3 +329,23 @@ def test_linux_residency_counts_only_low_bits_and_partial_final_page(tmp_path):
 
     with path.open("rb") as stream:
         assert linux_resident_bytes(stream.fileno(), mincore) == mmap.PAGESIZE
+
+
+def test_worker_does_not_discover_home_assist(tmp_path, monkeypatch):
+    from common import environment
+    import subprocess
+    outside = tmp_path/'host'
+    ambient = outside/'.libephemeris/assist'
+    ambient.mkdir(parents=True)
+    (ambient/'linux_p1550p2650.440').touch()
+    monkeypatch.setenv('HOME', str(outside))
+    monkeypatch.setenv('USERPROFILE', str(outside))
+    monkeypatch.setenv('ASSIST_DIR', str(ambient))
+    stage = tmp_path/'data'
+    stage.mkdir()
+    env = environment(stage)
+    assert 'ASSIST_DIR' not in env
+    assert env['USERPROFILE'] == env['HOME'] != str(outside)
+    subprocess.run([sys.executable, '-I', '-c',
+                    "from pathlib import Path; assert not (Path.home()/'.libephemeris/assist').exists()"],
+                   env=env, cwd=stage, check=True)

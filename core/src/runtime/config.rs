@@ -179,7 +179,55 @@ impl Runtime {
         let state = base.lock();
         let sources = state.reloaded_sources.as_ref().unwrap_or(&base.sources);
         let selected = sources.leb_paths(&context);
-        if context.leb_files().is_empty() {
+        let local_group = context
+            .leb_file()
+            .and_then(|p| p.file_name())
+            .and_then(|name| name.to_str())
+            .and_then(crate::download::local_leb_group);
+        if let Some(group) = local_group {
+            // A Context may share only the entire already authenticated
+            // group, in declared attach order. A cached subset would bypass
+            // reader acquisition and lose the node overlay.
+            let correct_primary = context
+                .leb_file()
+                .and_then(|p| p.file_name())
+                .and_then(|name| name.to_str())
+                == Some(group.primary().as_str());
+            if correct_primary
+                && context.tier().as_name() == group.tier
+                && !context.leb_files().is_empty()
+            {
+                // A child may already hold the authenticated group even if
+                // its source directory has been moved. Validate the retained
+                // image owners and preserve them in the next copy.
+                group.validate_attached(context.leb_file().unwrap(), context.leb_files())?;
+            } else if correct_primary
+                && context.tier().as_name() == group.tier
+                && state.reader_policy == Some(context.leb_read_policy())
+                && selected.len() == group.members()?.len()
+                && selected
+                    .iter()
+                    .all(|path| state.reader_manifest_matches.get(path) == Some(&true))
+            {
+                let images: Option<Vec<_>> = selected
+                    .iter()
+                    .map(|path| {
+                        state
+                            .reader
+                            .iter()
+                            .find(|(loaded, _)| loaded == path)
+                            .map(|(_, image)| image.clone())
+                    })
+                    .collect();
+                if let Some(images) = images {
+                    group.validate_attached(context.leb_file().unwrap(), &images)?;
+                    context.release_leb_images();
+                    for image in images {
+                        context.attach_leb_file(image);
+                    }
+                }
+            }
+        } else if context.leb_files().is_empty() {
             for (path, image) in &state.reader {
                 if selected.contains(path) && state.reader_policy == Some(context.leb_read_policy())
                 {
@@ -684,6 +732,22 @@ impl Runtime {
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;
+        // Internal attach order is overlay-first for body ownership. The
+        // public raw reader still represents the explicitly selected primary.
+        if let Some(primary) = context.leb_file() {
+            if primary
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(crate::download::local_leb_group)
+                .is_some()
+            {
+                return Ok(context
+                    .leb_files()
+                    .iter()
+                    .find(|image| std::path::Path::new(image.path()) == primary)
+                    .cloned());
+            }
+        }
         Ok(context.leb_files().first().cloned())
     }
 
@@ -2334,6 +2398,174 @@ mod tests {
             missing.to_string_lossy()
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires explicitly provisioned multi-tier data-v4 images"]
+    fn heliocentric_crossing_uses_eligible_tier_not_first_image() {
+        let root = std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR")
+            .expect("set LIBEPHEMERIS_TEST_DATA_DIR to the tested inventory");
+        let leb = PathBuf::from(root).join("leb");
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Medium);
+        for name in [
+            "base_asteroids.leb2",
+            "base_core.leb2",
+            "medium_asteroids.leb2",
+            "medium_core.leb2",
+        ] {
+            context.attach_leb_file(crate::leb::LebFile::open(&leb.join(name)).unwrap());
+        }
+        let runtime = Runtime::from_context(context);
+        let session = runtime.session().unwrap();
+        let tt = 2350000.5;
+        let flags = crate::constants::FLG_HELCTR | crate::constants::FLG_SPEED;
+        let target = session.calc(tt, 17, flags).unwrap().values[0];
+        assert_eq!(
+            session.helio_cross(17, target, tt, flags, 1).unwrap().time,
+            tt
+        );
+    }
+
+    #[test]
+    #[ignore = "requires base C1 and medium data-v4"]
+    fn mixed_tiers_keep_node_channel_and_event_frame() {
+        use crate::constants::{FLG_EQUATORIAL, FLG_SPEED, FLG_SWIEPH, TRUE_NODE};
+        use crate::positions::{StateProvider, context_serving::with_sealed_serving_stack};
+        let root = PathBuf::from(std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS").unwrap());
+        let base = root.join("base_v4_node_c1_v1");
+        let medium = PathBuf::from(std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR").unwrap())
+            .join("leb/medium_core.leb2");
+        let files = [
+            base.join("base_v4_node_c1_v1_node.leb2"),
+            base.join("base_v4_node_c1_v1_core.leb2"),
+            medium,
+        ];
+        let context = |indices: &[usize]| {
+            let mut ctx = EphemerisContext::new()
+                .with_mode(ProviderMode::SealedLeb)
+                .with_tier(crate::context::Tier::Medium);
+            for &i in indices {
+                ctx.attach_leb_file(crate::leb::LebFile::open(&files[i]).unwrap());
+            }
+            ctx
+        };
+        for ids in [[0, 1, 2], [2, 0, 1]] {
+            let ctx = context(&ids);
+            let runtime = Runtime::from_context(ctx.clone());
+            let session = runtime.session().unwrap();
+            for tt in [2300000., 2341972.5, 2451545., 2524593.5, 2600000.] {
+                let c1 = tt == 2451545.;
+                let single = context(if c1 { &[0, 1] } else { &[2] })
+                    .primary_session_builder()
+                    .build()
+                    .unwrap();
+                for flags in [FLG_SPEED, FLG_SPEED | FLG_EQUATORIAL] {
+                    assert_eq!(
+                        session.calc(tt, TRUE_NODE, flags).unwrap().values,
+                        single.calc(tt, TRUE_NODE, flags).unwrap().values
+                    );
+                }
+                let coverage = runtime.body_coverage(TRUE_NODE, Some(tt)).unwrap().unwrap();
+                assert_eq!(
+                    PathBuf::from(coverage.data_file.unwrap()),
+                    files[if c1 { 0 } else { 2 }]
+                );
+                with_sealed_serving_stack(
+                    &ctx,
+                    crate::time::DeltaTModel::EspenakMeeus,
+                    false,
+                    false,
+                    |stack| {
+                        let raw = stack.serving.provider().geometric_state(TRUE_NODE, tt)?;
+                        assert_eq!(raw.coord_type(), if c1 { 5 } else { 1 });
+                        let event = crate::events::SealedLunarEventServing::try_new(
+                            stack.serving,
+                            &|_| Ok(0.),
+                            TRUE_NODE,
+                            FLG_SWIEPH,
+                        )?;
+                        let (lon, _, r) = event.lunar_ecliptic_at_tt(tt)?;
+                        let value = session.calc(tt, TRUE_NODE, FLG_SWIEPH)?.values;
+                        assert!((lon - value[0]).abs() < 1e-10);
+                        if c1 {
+                            assert_eq!(r, value[2]);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn manually_attached_incomplete_local_group_is_rejected() {
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some("base_v4_node_c1_v1_core.leb2".into()));
+        context.attach_leb_file(
+            crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
+        );
+        let direct = context.clone().primary_session_builder().build().unwrap();
+        assert!(direct.calc(2451545., 11, 256).is_err());
+        let runtime = Runtime::from_context(context);
+        assert!(matches!(runtime.session(), Err(Error::LebCorrupt { .. })));
+    }
+
+    #[test]
+    #[ignore = "requires an explicitly generated and authenticated C1 group"]
+    fn local_group_grandchild_keeps_retained_authenticated_images() {
+        let root = std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS")
+            .expect("set LIBEPHEMERIS_TEST_LOCAL_GROUPS to the tested groups");
+        let source = PathBuf::from(root).join("base_v4_node_c1_v1");
+        let directory = discovery_directory("local-group-grandchild");
+        let group = crate::download::local_leb_group("base_v4_node_c1_v1_core.leb2").unwrap();
+        for (name, _) in group.members().unwrap() {
+            std::fs::copy(source.join(&name), directory.join(&name)).unwrap();
+        }
+        let context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some(directory.join(group.primary())));
+        let runtime = Runtime::from_context(context);
+        let initial = runtime.session().unwrap().calc(2451545.0, 11, 256).unwrap();
+        let child = Runtime::independent_context(&runtime, None, "de440.bsp").unwrap();
+        let moved = directory.with_extension("moved");
+        std::fs::rename(&directory, &moved).unwrap();
+        let grandchild = Runtime::independent_context(&child, None, "de440.bsp").unwrap();
+        let result = grandchild
+            .session()
+            .unwrap()
+            .calc(2451545.0, 11, 256)
+            .unwrap();
+        assert_eq!(initial.values, result.values);
+        std::fs::remove_dir_all(moved).unwrap();
+    }
+
+    #[test]
+    fn inherited_local_group_images_cannot_survive_a_tier_change() {
+        let mut context = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(crate::context::Tier::Base)
+            .with_leb_file(Some("base_v4_node_c1_v1_core.leb2".into()));
+        // A retained image models a previously acquired group; no generated
+        // coefficients are required to exercise the invalidation contract.
+        context.attach_leb_file(
+            crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
+        );
+        let runtime = Runtime::from_context(context);
+        runtime.set_precision_tier("medium").unwrap();
+        assert!(runtime.lock().context.leb_files().is_empty());
+        assert!(matches!(
+            runtime.session(),
+            Err(Error::ConfigurationMissing {
+                missing_config: "local_leb_group_primary",
+                ..
+            })
+        ));
     }
 
     #[test]

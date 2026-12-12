@@ -1,6 +1,14 @@
 # Changelog
 
-## 4.1.0 (Python) · 1.1.0 (Rust core) — Unreleased
+## 4.2.0 (Python) · 1.2.0 (Rust core) — Unreleased
+
+- Include the IERS complementary terms at model TT in apparent sidereal time, even for supplied angles. This affects sidtime, sidtime0, sidereal_longterm, houses and Gauquelin sectors, horizontal transforms, rise/set, stored transits, local eclipses and occultations, sol_eclipse_where, lun_occult_where, visibility, time_equ and LMT/LAT conversions. Native transits already included the series. Rust time, Session and horizon calculations share the correction. Mean time is unchanged.
+- Differentiate the true lunar node in its moving output frame. Native rates use a 1/4096-day half-step with boundary-aware sampling. The legacy data-v4 node retains its 0.05-day stencil and returns zero nonsidereal rates when the stencil is unavailable. Sidereal output can still include the ayanamsha rate.
+- Align ASSIST target and observer clocks in TDB. Correct light-time range and its TT derivative, barycentric origin, site parallax and apparent deflection. Topocentric calculations require a configured observer. NOGDEFL retains the Earth-surface correction. TRUEPOS suppresses both deflections. A failed rate refinement can leave a valid position-only request.
+- Heliocentric crossings respect stored emission support for named bodies and aliases, validate the angular residual and propagate observer errors. An unsupported root can raise a range or convergence error.
+- Add [optional authenticated LEB groups](docs/local-leb-groups.md) for C1 true-node curves and extended main-belt coverage. The C1 curve stores the osculating node in the mean ecliptic. Rust GeometricState::coord_type() reports the channel selected for the requested epoch. Strict requests outside an explicit C1 curve cannot substitute the legacy node. Published data-v4 and bundled data 1.0.0 are unchanged.
+
+## 4.1.0 (Python) · 1.1.0 (Rust core) — 2026-12-03
 
 - Reduce memory used by SPK records and improve LEB2 coefficient decoding on existing files. Resource usage depends on the reader, cache budget and workload.
 - Preserve automatic SPK planet-center registrations when a kernel image is replaced. This corrects process-dependent results in `auto` for bodies with automatic center offsets.

@@ -471,7 +471,8 @@ fn mean_sidereal_time_deg(py: Python<'_>, jd_ut1: f64) -> PyResult<f64> {
 /// jd_ut1 is UT1 JD; longitude is east geographic degrees, default 0
 /// (Greenwich). Required keyword-only dpsi_deg and eps_true_deg are nutation
 /// in longitude and true obliquity in DEGREES, supplied by the caller. Adds
-/// their equation of equinoxes to the configured mean sidereal model.
+/// their principal equation-of-the-equinoxes term and the complementary
+/// series at the configured TT observation to the mean sidereal model.
 /// Consumed nonfinite values or clock/configuration failures raise exceptions;
 /// no observed nutation or site is acquired implicitly.
 #[pyfunction(signature=(jd_ut1,longitude=0.0,*,dpsi_deg,eps_true_deg))]

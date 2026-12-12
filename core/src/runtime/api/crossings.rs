@@ -444,11 +444,116 @@ impl Session {
             SearchDirection::Forward
         };
         let (target, flags) = cross_target(target, flags);
-        let mut sample = |jd, sample_flags| {
-            self.crossing_position(jd, body, sample_flags, is_ut)
-                .map(|position| position.values)
+        // Use the canonical body for both speed seeds and stored coverage,
+        // but retain the requested spelling for public calculation/tracing.
+        let canonical = crate::positions::remap_ast_offset(body);
+        // Use the bound provider's union of eligible coverage, not the first
+        // image's interval. Individual samples still use date-selected serving.
+        // Auto may continue on another provider; remote/native modes ignore LEB.
+        let bounds = if self.ctx.mode() == ProviderMode::SealedLeb
+            && crate::minor_bodies::minor_body_elements(canonical).is_some()
+            && !self.ctx.leb_files().is_empty()
+        {
+            use crate::positions::StateProvider;
+            self.ctx.leb_provider(false)?.body_coverage(canonical)
+        } else {
+            None
         };
-        let time = native::helio(&mut sample, body, target, start, flags, direction)?;
+        let delta_cfg = self
+            .ctx
+            .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
+        let mut sample = |jd, sample_flags| {
+            if bounds.is_some() {
+                // Request the stored route directly. Its emission read can
+                // fail even for a covered reception. Preserve the actual TT
+                // failure and deliver each trace event to the sink just once.
+                self.with_serving_stack(|stack| {
+                    super::positions::curated_entry_core_prepared(
+                        stack,
+                        &self.ctx,
+                        jd,
+                        body,
+                        sample_flags,
+                        is_ut,
+                        None,
+                        false,
+                        None,
+                    )
+                    .map(|(value, _)| value)
+                })
+            } else {
+                self.crossing_position(jd, body, sample_flags, is_ut)
+                    .map(|position| position.values)
+            }
+        };
+        let verify = |time, sample: &mut dyn FnMut(f64, i32) -> Result<[f64; 6], Error>| {
+            let actual = sample(time, flags | FLG_HELCTR | FLG_SPEED)?[0];
+            let residual = (actual - target + 180.0).rem_euclid(360.0) - 180.0;
+            if !residual.is_finite() || residual.abs() > native::TOLERANCE {
+                return Err(Error::CrossingNotConverged {
+                    best: time,
+                    residual,
+                });
+            }
+            Ok(time)
+        };
+        let attempt = native::helio(&mut sample, canonical, target, start, flags, direction)
+            .and_then(|time| verify(time, &mut sample))
+            .map_err(|error| match error {
+                Error::PublicCrossing {
+                    cause: Some(cause), ..
+                } if bounds.is_some() => *cause,
+                other => other,
+            });
+        let time = match (attempt, bounds) {
+            (Ok(time), _) => time,
+            (Err(error), Some((lower, upper)))
+                if native::is_range_error(&error)
+                    || matches!(error.primary_error(), Error::CrossingNotConverged { .. }) =>
+            {
+                // Convert the actual TT edges to the request's time scale.
+                // Iterate the same configured clock as the sampler, then
+                // round inwards to avoid an outside-domain endpoint read.
+                let edge = |tt: f64, is_lower: bool| -> Result<f64, Error> {
+                    if !is_ut {
+                        return Ok(tt);
+                    }
+                    let mut ut = tt;
+                    for _ in 0..12 {
+                        ut = tt - crate::time::deltat_with_config(ut, &delta_cfg)?;
+                    }
+                    for _ in 0..8 {
+                        let mapped = ut + crate::time::deltat_with_config(ut, &delta_cfg)?;
+                        if (is_lower && mapped >= tt) || (!is_lower && mapped <= tt) {
+                            return Ok(ut);
+                        }
+                        ut = if is_lower {
+                            ut.next_up()
+                        } else {
+                            ut.next_down()
+                        };
+                    }
+                    Err(Error::MathDomain { value: ut })
+                };
+                let available = (edge(lower, true)?, edge(upper, false)?);
+                if !(available.0..=available.1).contains(&start) {
+                    return Err(error);
+                }
+                match native::helio_within(
+                    &mut sample,
+                    canonical,
+                    target,
+                    start,
+                    flags,
+                    direction,
+                    available,
+                )? {
+                    Some(time) => verify(time, &mut sample)?,
+                    None => return Err(error),
+                }
+            }
+            (Err(error), _) => return Err(error),
+        };
         Ok(LongitudeCrossing {
             time,
             diagnostic: self.diagnostics.join("; "),
@@ -464,6 +569,57 @@ mod native_public_crossing_routes {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    #[ignore = "requires data-v4 base asteroid and core images"]
+    fn stored_crossing_forwards_each_observer_call_once() {
+        use crate::constants::{CERES, FLG_HELCTR, FLG_SPEED, J2000};
+        use crate::trace;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let root = PathBuf::from(std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR").unwrap());
+        let mut ctx = EphemerisContext::new().with_mode(ProviderMode::SealedLeb);
+        for name in ["base_core.leb2", "base_asteroids.leb2"] {
+            ctx.attach_leb_file(crate::leb::LebFile::open(&root.join("leb").join(name)).unwrap());
+        }
+        let session = Session::from_context(ctx);
+        let flags = FLG_HELCTR | FLG_SPEED;
+        let target = session.calc(J2000, CERES, flags).unwrap().values[0];
+        let search = || session.helio_cross(CERES, target, J2000, flags, 1);
+        let token = trace::start_session();
+        trace::record(1, "parent");
+        let (hit, events) = trace::capture_events(search);
+        assert_eq!(hit.unwrap().time, J2000);
+        // Compare against the solver's actual number of acquisitions.
+        let mut calls = 0;
+        let mut sample = |jd, f| {
+            calls += 1;
+            session.calc(jd, CERES, f).map(|p| p.values)
+        };
+        super::native::helio(
+            &mut sample,
+            CERES,
+            target,
+            J2000,
+            flags,
+            crate::events::SearchDirection::Forward,
+        )
+        .unwrap();
+        assert_eq!(events.len(), calls + 1); // includes final residual check
+        assert_eq!(trace::get_trace_results()[&1], "parent");
+        assert!(token.reset());
+        let seen = AtomicUsize::new(0);
+        let (failure, _) = trace::capture_events_with_fallible_sink(
+            search,
+            std::sync::Arc::new(move |_, _| {
+                if seen.fetch_add(1, Ordering::Relaxed) == 1 {
+                    Err(Error::MathDomain { value: 123. })
+                } else {
+                    Ok(())
+                }
+            }),
+        );
+        assert!(matches!(failure, Err(Error::MathDomain { value: 123. })));
+    }
 
     struct OwnedRootFile(PathBuf);
 
