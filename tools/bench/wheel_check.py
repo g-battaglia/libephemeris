@@ -218,7 +218,10 @@ def main():
                     comparison = subprocess.run([*replay, *extra], cwd=root, stdout=stream).returncode
                 if comparison not in (0, 1) or not receipt.stat().st_size:
                     return 2
-                print(f'{name}: {"pass" if comparison == 0 else "differences outside oracle scope"}', flush=True)
+                if extra:
+                    print(f'Required rotation and stored-node replay exit {comparison}', flush=True)
+                else:
+                    print(f'Rotation diagnostic left {len(json.loads(receipt.read_text())["failures"])} rows for the combined check', flush=True)
         if options.profile == "auto-edge":
             control_dir = "reference-control" if options.reference_wheel else "published-control"
             control = subprocess.run([

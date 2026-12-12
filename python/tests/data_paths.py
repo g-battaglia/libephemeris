@@ -54,3 +54,30 @@ ADMITTED_CORE_HASHES = frozenset((
     '5d708bdbe3e799e0802ba575984e57a3c5e44720dbfa1b4a01cf826640e0cb82',
     CURRENT_CORE_SHA256,
 ))
+
+
+ASSIST_INPUTS = {
+    'de440.bsp': 'a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5',
+    'assist/linux_p1550p2650.440': '29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062',
+    'assist/sb441-n16.bsp': '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90',
+}
+
+
+def assist_environment(tmp_path):
+    """Give each installed-wheel test private copies of the pinned inputs."""
+    import shutil
+    import pytest
+    for name, sha in ASSIST_INPUTS.items():
+        source = DATA_ROOT/name
+        if not source.is_file():
+            pytest.skip(f'missing optional numerical input: {name}')
+        target = tmp_path/name
+        target.parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(source, target)
+        with target.open('rb') as stream:
+            assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
+    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
+    env.update(ASSIST_DIR=str(tmp_path/'assist'), LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
+               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
+    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
+    return env

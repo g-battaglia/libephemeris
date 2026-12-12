@@ -1,8 +1,5 @@
 """Finite-observer and finite-source regressions on the installed numerical provider."""
 import math
-import hashlib
-import shutil
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -196,23 +193,8 @@ def probe():
 
 
 def test_assist_observer_offline(tmp_path):
-    from data_paths import DATA_ROOT
-    import pytest
-    (tmp_path/'assist').mkdir()
-    pins = {
-        'de440.bsp': 'a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5',
-        'assist/linux_p1550p2650.440': '29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062',
-        'assist/sb441-n16.bsp': '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90',
-    }
-    for name, sha in pins.items():
-        if not (DATA_ROOT/name).is_file():
-            pytest.skip(f'missing optional numerical input: {name}')
-        shutil.copyfile(DATA_ROOT/name, tmp_path/name)
-        with (tmp_path/name).open('rb') as stream:
-            assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
-    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(ASSIST_DIR=str(tmp_path/'assist'), LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
+    from data_paths import assist_environment
+    env = assist_environment(tmp_path)
     subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())], env=env, check=True)
 
 

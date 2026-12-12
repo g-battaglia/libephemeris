@@ -37,7 +37,6 @@ TARGETS = {
 }
 PYTHONS = ("3.12", "3.14")
 VENV = ROOT / ".venv/bin"
-DE440_SHA256 = "a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5"
 SMOKE = (
     "import sys; from pathlib import Path; from importlib import metadata; import libephemeris as e; "
     "assert e.__version__ == metadata.version('libephemeris') == sys.argv[1]; "
@@ -186,7 +185,18 @@ def report_problems(report: dict, wheel: Path, sha: str, version: str) -> list[s
     return problems
 
 
-def junit_summary(path: Path) -> dict:
+REQUIRED_NUMERICAL_TESTS = {
+    "test_assist_origin_offline", "test_assist_observer_offline",
+    "test_stored_node_edge", "test_native_node_edges",
+    "test_legacy_belt_crossing_does_not_substitute_keplerian_root",
+    *(f"test_local_group_serving[{tier}-{group}-{reader}]"
+      for tier, group in (("base", "base_v4_node_c1_v1"), ("extended", "extended_v4_node_c1_belt_v1"))
+      for reader in ("owned", "indexed")),
+    *(f"test_local_group_missing_corrupt_or_wrong_primary[{r}]" for r in ("owned", "indexed")),
+}
+
+
+def junit_summary(path: Path, *, numerical=False) -> dict:
     """Require executed tests with no failures; retain every optional-data skip."""
     cases = list(ET.parse(path).getroot().iter("testcase"))
     failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
@@ -194,6 +204,10 @@ def junit_summary(path: Path) -> dict:
                 "reason": case.find("skipped").get("message", "")}
                for case in cases if case.find("skipped") is not None]
     passed = len(cases) - len(failed) - len(skipped)
+    if numerical:
+        missing = REQUIRED_NUMERICAL_TESTS - {case.get("name") for case in cases if case.find("skipped") is None}
+        if missing:
+            raise ReleaseError(f"{path}: required numerical tests absent or skipped: {sorted(missing)}")
     if failed or passed == 0:
         raise ReleaseError(f"{path}: failed, empty, or entirely skipped test suite")
     return {"passed": passed, "failed": 0, "skipped": skipped}
@@ -231,20 +245,13 @@ def new_venv(path: Path, python: str) -> Path:
     return path / "bin/python"
 
 
-def provision_test_data(interpreter: Path, data: Path) -> None:
-    """Use the same authenticated public inputs as CI, never a private harness."""
-    run([interpreter.with_name("libephemeris"), "download", "leb2-base", "--data-dir", data, "--no-progress"])
-    kernel = data / "de440.bsp"
-    if not kernel.exists():
-        partial = kernel.with_suffix(".part")
-        with urllib.request.urlopen("https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de440.bsp", timeout=120) as source:
-            with partial.open("wb") as destination:
-                shutil.copyfileobj(source, destination, length=1024 * 1024)
-        if partial.stat().st_size != 119799808 or sha256(partial) != DE440_SHA256:
-            raise ReleaseError("downloaded DE440 does not match the pinned CI input")
-        partial.replace(kernel)
-    if kernel.stat().st_size != 119799808 or sha256(kernel) != DE440_SHA256:
-        raise ReleaseError("cached DE440 does not match the pinned CI input")
+def numerical_environment() -> dict:
+    env = dict(os.environ, LIBEPHEMERIS_TEST_LEB2=str(ROOT / "core/data/leb2/base_core.leb2"))
+    for key in ("LIBEPHEMERIS_TEST_DATA_DIR", "LIBEPHEMERIS_TEST_LOCAL_GROUPS"):
+        if not env.get(key) or not Path(env[key]).is_dir():
+            raise ReleaseError(f"stage the numerical release fixtures and set {key}")
+        env[key] = str(Path(env[key]).absolute())
+    return env
 
 
 def installed_tests(interpreter: Path, work: Path, environment: dict, label: str, version: str) -> dict:
@@ -252,7 +259,7 @@ def installed_tests(interpreter: Path, work: Path, environment: dict, label: str
     report = work / "reports" / f"pytest-{label}.xml"
     run([interpreter, "-m", "pytest", "-q", "-ra", ROOT / "python/tests",
          f"--junitxml={report}"], cwd=work, env=environment)
-    return junit_summary(report)
+    return junit_summary(report, numerical=True)
 
 
 def write_publisher(work: Path, sha: str, tag: str) -> None:
@@ -313,15 +320,11 @@ def prepare(ci_run: int | None = None) -> None:
     version = wheel.name.split("-")[1]
     if on_pypi(version):
         raise ReleaseError(f"libephemeris {version} already exists on PyPI: choose a new version")
-    data = ROOT / "target/pypi-release-inputs"
-    environment = dict(os.environ, LIBEPHEMERIS_TEST_DATA_DIR=str(data),
-                       LIBEPHEMERIS_TEST_LEB2=str(ROOT / "core/data/leb2/base_core.leb2"))
+    environment = numerical_environment()
     tests = {}
     for python in PYTHONS:
         interpreter = new_venv(work / f"venv-{python}", python)
-        run(["uv", "pip", "install", "--quiet", "--python", interpreter, "pytest", wheel])
-        if python == PYTHONS[0]:
-            provision_test_data(interpreter, data)
+        run(["uv", "pip", "install", "--quiet", "--python", interpreter, "pytest==9.2.0", wheel])
         tests[f"macos-{python}"] = installed_tests(interpreter, work, environment, f"macos-{python}", version)
 
     # Extract outside the checkout and build with locked, cached Rust inputs.
@@ -336,7 +339,7 @@ def prepare(ci_run: int | None = None) -> None:
         run([VENV / "maturin", "build", "--release", "--locked", "--offline", "--out", rebuilt],
             cwd=extracted, env=build_env)
     interpreter = new_venv(work / "venv-sdist", PYTHONS[0])
-    run(["uv", "pip", "install", "--quiet", "--python", interpreter, "pytest",
+    run(["uv", "pip", "install", "--quiet", "--python", interpreter, "pytest==9.2.0",
          one(list(rebuilt.glob("*.whl")), "rebuilt sdist wheel")])
     tests["sdist-3.12"] = installed_tests(interpreter, work, environment, "sdist-3.12", version)
 
@@ -354,7 +357,7 @@ def prepare(ci_run: int | None = None) -> None:
     run([VENV / "python", ROOT / "tools/release/check_archives.py", *files])
     record = {"version": version, "sha": sha, "tag": tag, "ci_run": run_id,
               "files": {path.name: sha256(path) for path in files}, "local_tests": tests,
-              "de440_sha256": DE440_SHA256}
+              "de440_sha256": sha256(Path(environment["LIBEPHEMERIS_TEST_DATA_DIR"]) / "de440.bsp")}
     (work / "release.json").write_text(json.dumps(record, indent=2) + "\n")
     sums = "".join(f"{sha256(path)}  upload/{path.name}\n" for path in files)
     (work / "SHA256SUMS").write_text(sums)
