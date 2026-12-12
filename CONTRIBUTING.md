@@ -34,6 +34,7 @@ cargo test --locked --workspace --all-features --release --no-fail-fast
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --all-features --no-deps
 .venv/bin/python -m pytest -q -ra python/tests python/examples/tests
+uv pip install --python .venv/bin/python --group qualification zstandard==0.25.0
 .venv/bin/python -m pytest -q -ra tools/tests \
   --ignore-glob='*/test_leb_generation*.py' \
   --ignore=tools/tests/test_leb_source_generation.py
@@ -41,6 +42,8 @@ RUSTDOCFLAGS='-D warnings' cargo doc --locked --workspace --all-features --no-de
 .venv/bin/python tools/release/package_licenses.py --check
 ```
 
+The source-only local group recipes live in tools/local_leb. Run those tests
+and the qualification checks in the current wheel environment above.
 The unchanged standalone LEB tools pin `libephemeris==4.0.0b1` and deliberately
 reject another native version. Do not install that test group into the stable
 wheel environment or relax its producer guard to make a release check pass.

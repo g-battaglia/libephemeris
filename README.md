@@ -26,7 +26,7 @@ comes from NASA/JPL ephemerides and published astronomical standards, evaluated
 by a native Rust engine in microseconds and, with the bundled data, fully
 offline.
 
-NASA-grade astronomical data directly based on NASA/JPL ephemerides through independent LibEphemeris. No Swiss Ephemeris runtime dependency. [Scientific sources](https://github.com/g-battaglia/libephemeris/blob/python-v4.2.0/docs/sources.md).
+LibEphemeris uses NASA/JPL ephemerides for astronomical calculations. [Scientific sources](https://github.com/g-battaglia/libephemeris/blob/python-v4.2.0/docs/sources.md).
 
 ## Hosted API
 

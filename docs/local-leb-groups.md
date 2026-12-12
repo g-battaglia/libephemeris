@@ -51,9 +51,9 @@ kernels. For example, with locally prepared data-v4 and DE440s:
 ```sh
 python tools/bench/node_curve_generate.py --data /path/to/data \
     --tier base --output /path/to/new-curve
-python -m tools.leb_generation.local_groups node-image \
+python -m tools.local_leb.local_groups node-image \
     --directory /path/to/new-curve --tier base --output /path/to/node.leb2
-python -m tools.leb_generation.local_groups stage \
+python -m tools.local_leb.local_groups stage \
     --group base_v4_node_c1_v1 --data /path/to/data \
     --node /path/to/node.leb2 --output /path/to/new-group
 ```
@@ -86,21 +86,18 @@ a single request outside the selected body's apparent support follows the
 ordinary provider and strict-precision policies described above.
 An older runtime does not authenticate these group identities or recognize
 the C1 overlay; copying the images to it does not enable the new node
-accuracy. Re-select the original data-v4 core and restart to restore the
-legacy group.
+accuracy. Select the original data-v4 core to restore the legacy group in the
+same process. Each process hashes all members on first admission. Budget for
+a full sequential read of the group. The indexed reader requires immutable
+file contents for the lifetime of the open inode. Stage replacements in a
+new directory and select the new primary instead of editing files in place.
 
 For medium and extended, use the matching tier and group name from the local
 manifest. The main-belt-only extended group requires `--belt` with the image
-constructed by `tools/leb_generation/main_belt_companion.py`; the combined
+constructed by the [main-belt recipe](../tools/local_leb/main-belt-study.md); the combined
 extended group requires both `--node` and `--belt`. Neither implies a hosted
 asset or a change to the existing download service.
 
-## Qualification scope
-
-The curve generator reports independent holdouts, every internal join and
-adjacent represented epochs, and both endpoints. The extended endpoints are
-inward TT limits of the geometric source, not extrapolations to the old TDB
-bounds. Separate installed-wheel checks establish codec fidelity, selected
-file coverage, public positions/rates, stations and compatibility. Do not
-infer platform or physical-orbit qualification from these local construction
-instructions.
+The extended curve uses inward TT endpoints of the geometric source.
+See the [qualification procedures](../tools/bench/scientific-qualification.md)
+for holdout, join and installed-wheel checks.

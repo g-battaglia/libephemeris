@@ -17,16 +17,14 @@ epoch may still be too short. Inspect the selected assets with
   light-time model without a main Sun trajectory. Unlike the owned trajectory,
   it does not translate the Sun during light travel. Held and owned positions
   are therefore not interchangeable at that precision.
-- Owned ASSIST apparent rates differentiate the finite-emission geometric
-  ray and its local apparent projection. The convergence tests are model-relative;
-  they do not bound the physical uncertainty of close encounters or establish
-  universal station-time accuracy. Independent scalar orbit reintegrations can
-  exhibit roundoff at the scale of very fine angular rate comparisons. At a
-  correction-policy boundary the derivative follows the central smooth branch,
-  not the jump between branches. If the bounded same-branch rate refinement
-  cannot establish convergence, a SPEED request fails rather than publishing
-  an unqualified derivative. This can require more projection evaluations than
-  the old fixed stencil; a position-only request does not run that refinement.
+- ASSIST position requests convert TT to TDB for both the target and observer.
+  Rates are per TT day. The standalone propagation API retains its historical
+  clock convention. Light time sets the distance, while deflection and
+  aberration change the direction. The radial speed differentiates that distance.
+  At a correction boundary, the derivative follows the branch at the central
+  epoch. If the samples on that branch fail to converge, request the position
+  without speed. Convergence measures numerical consistency within the orbit
+  model and gives no bound on physical close-encounter uncertainty.
   An angular coordinate at its pole has no unique longitude rate. Near a
   kernel endpoint, the centre may be available but not the neighbouring times
   needed by the light-time and rate models. A valid one-sided derivative

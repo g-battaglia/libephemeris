@@ -39,6 +39,14 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 
 ## 2. Prepare the files
 
+Set LIBEPHEMERIS_TEST_DATA_DIR to the absolute directory with the released
+LEB base set, de440.bsp, de440s.bsp and the two [ASSIST inputs](../tools/bench/scientific-qualification.md)
+under assist/. Set LIBEPHEMERIS_TEST_LOCAL_GROUPS to the parent of the
+[base node and combined extended groups](local-leb-groups.md), each staged
+in its own group-named directory. The macOS and rebuilt wheels must execute
+the numerical regressions, including both reader policies. Missing cases
+and skips block preparation.
+
 ```bash
 .venv/bin/python tools/release/prepare_pypi_release.py
 ```
@@ -51,7 +59,7 @@ The installed wheel and archive checks apply on either branch.
 The script stops at the first problem. It:
 
 1. requires a clean, pushed HEAD and a source tag that does not identify another commit;
-2. builds macOS/sdist, provisions the same pinned public inputs as CI, runs
+2. builds macOS/sdist, checks the staged numerical fixtures and runs
    `python/tests` on Python 3.12/3.14 and on a locked, offline sdist rebuild;
 3. waits for the CI run of HEAD and accepts each CI wheel only if its report has
    the same commit, version and checksum, and passing tests;

@@ -1,5 +1,8 @@
 # Data and configuration
 
+For optional C1 lunar-node curves and extended main-belt coverage, see
+[building and selecting local LEB groups](local-leb-groups.md).
+
 ## Choose a calculation route
 
 | Mode | Uses |
