@@ -2072,7 +2072,8 @@ mod tests {
         let output = finite_emission_ray(central, observer, &mut source, true).unwrap();
         let first_delay = radius / C_LIGHT_AU_DAY;
         let first_z = acceleration * first_delay * first_delay / 2.0;
-        let first_radius = radius.hypot(first_z);
+        // The exact emission offsets depend on the rounding of the Euclidean norm.
+        let first_radius = (radius * radius + first_z * first_z).sqrt();
         let second_delay = first_radius / C_LIGHT_AU_DAY;
         let first_delay_rate = -sun_speed / C_LIGHT_AU_DAY;
         let first_z_rate = -acceleration * first_delay * (1.0 - first_delay_rate);

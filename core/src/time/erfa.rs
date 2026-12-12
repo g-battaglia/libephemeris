@@ -1509,7 +1509,12 @@ mod tests {
             ),
             (
                 2451545.0,
-                [0xbf11b4d17b668d56, 0xbefd545ce227381e, 0xbe7ab9d1a6f459f7],
+                [
+                    // PyERFA 2.0.1.5 nut06a(2451545.0, 0.0) on each platform.
+                    crate::test_data::libm_pin(0xbf11b4d17b668d56, 0xbf11b4d17b668d55),
+                    0xbefd545ce227381e,
+                    0xbe7ab9d1a6f459f7,
+                ],
             ),
             (
                 2460310.5,

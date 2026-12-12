@@ -259,7 +259,22 @@ jobs:
 
       - name: Run Rust library tests on Linux
         if: "!cancelled() && runner.os == 'Linux'"
-        run: cargo test --locked -p libephemeris-core --all-features --lib
+        env:
+          LIBEPHEMERIS_TEST_LEB2: ${{ github.workspace }}/core/data/leb2/base_core.leb2
+          LIBEPHEMERIS_TEST_DATA_V3_LEB2: ${{ runner.temp }}/data-v3/base_core.leb2
+        run: |
+          # Historical reference words require the original, separately pinned data-v3 image.
+          PYTHONPATH=tools/bench python - <<'PY'
+          import os
+          from pathlib import Path
+          from wheel_check import download_pinned
+          download_pinned(
+              Path(os.environ['LIBEPHEMERIS_TEST_DATA_V3_LEB2']),
+              'https://raw.githubusercontent.com/g-battaglia/libephemeris/ea052c5bc46b7ec866eceee4644e3df4fb7a0c07/libephemeris/data/leb2/base_core.leb2',
+              '5d708bdbe3e799e0802ba575984e57a3c5e44720dbfa1b4a01cf826640e0cb82',
+          )
+          PY
+          cargo test --locked -p libephemeris-core --all-features --lib
 
       - name: Check Rust test portability on Windows
         if: "!cancelled() && runner.os == 'Windows'"
