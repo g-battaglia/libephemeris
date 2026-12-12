@@ -58,8 +58,33 @@ def probe():
     # Solar-only oracle; Jupiter and Saturn contribute a few microarcseconds here.
     assert math.dist([a-b for a,b in zip(bent,p)], expected)*206264.80625 < 2e-5
 
+    # Dates on both sides of internal DE records, including the ULPs
+    # where rounding a split TDB centre used to lose the derivative.
+    for join in (2451548.5, 2451184.5):
+        for origin in (0, ep.FLG_BARYCTR, ep.FLG_HELCTR):
+            flags = ep.FLG_TRUEPOS | ep.FLG_J2000 | origin
+            for step in range(-2, 3):
+                tt = join + step * math.ulp(join)
+                pv = ep.calc(tt, ep.PALLAS, flags | ep.FLG_SPEED)[0]
+                assert all(map(math.isfinite, pv))
+                assert pv[:3] == ep.calc(tt, ep.PALLAS, flags)[0][:3]
+
+    for tt in (2688976.47, 2688976.499):
+        pv = ep.calc(tt, ep.CERES, ep.FLG_HELCTR | ep.FLG_SPEED)[0]
+        assert pv[:3] == ep.calc(tt, ep.CERES, ep.FLG_HELCTR)[0][:3]
+        assert all(map(math.isfinite, pv)) and pv[3] > 0
+
     # Solar denominator-floor transition in the apparent Pallas ray. Use
     # independent TT samples strictly local to the reported epoch.
+    for epoch in (2488141.77625, 2488141.83625):
+        flags = ep.FLG_EQUATORIAL | ep.FLG_J2000 | ep.FLG_NOABERR
+        pv = ep.calc(epoch, ep.PALLAS, flags | ep.FLG_SPEED)[0]
+        straight = ep.calc(epoch, ep.PALLAS, flags | ep.FLG_NOGDEFL)[0]
+        assert pv[2] == straight[2]
+        h = 1 / 256
+        a, b, c, d = [ep.calc(epoch+n*h, ep.PALLAS, flags)[0][2] for n in (-2,-1,1,2)]
+        assert abs((8*(c-b)-(d-a))/(12*h) - pv[5])*149597870.7 < .001
+
     tt = 2488141.77625
     flags = ep.FLG_EQUATORIAL | ep.FLG_J2000 | ep.FLG_NOABERR
     token = start_tracing()
@@ -78,12 +103,12 @@ def probe():
     # Independent local IVP and split DE440 projection references. The
     # geometric reception state is a shared anchor, not a separate orbit fit.
     # Independent scalar integrations have position noise on the scale of
-    # this rate budget, so the regression oracle differentiates a continuous
+    # this rate budget, so the TDB-clock RK4 projection oracle differentiates a continuous
     # relative trajectory instead. Retain the scalar diagnostic separately.
     ep.set_topo(12.5, 41.9, 50.)
     flags = ep.FLG_TOPOCTR | ep.FLG_EQUATORIAL | ep.FLG_J2000
-    for tt, expected in [(2462240.45, (-756.5845543109, 15.7938000895)),
-                         (2462240.4534800546, (-713.3005307834, -0.1262012546))]:
+    for tt, expected in [(2462240.45, (-756.5848072149512, 15.79302854449319)),
+                         (2462240.4534800546, (-713.3006142738543, -0.1269379338654588))]:
         token = start_tracing()
         try:
             value, returned = ep.calc(tt, ep.APOPHIS, flags | ep.FLG_SPEED)

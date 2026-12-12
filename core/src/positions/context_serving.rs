@@ -101,6 +101,7 @@ impl LebProviderCache {
             }
             return Ok(composite);
         }
+        crate::download::validate_local_selection(ctx)?;
         // Initial construction retains file/tier validation order. A missing
         // tier label can precede a later closed handle's refusal.
         {
@@ -157,6 +158,7 @@ impl LebProviderCache {
         }
         let slot = &self.providers().date_aware;
         if slot.get().is_none() {
+            crate::download::validate_local_selection(ctx)?;
             let provider = provider_from_images(
                 ctx.leb_files().iter().map(|file| (file.path(), file)),
                 ctx.tier(),
@@ -755,6 +757,14 @@ impl StateProvider for BoundProvider<'_> {
         self.center_offset_using(body, jd_tt, &|registry, target, whole, fraction| {
             registry.eval_body_relative_two_part_jd(target, whole, fraction)
         })
+    }
+
+    fn serving_entry_snapshot_at(&self, id: i32, tt: f64) -> Result<EntrySnapshot> {
+        match self {
+            Self::Composite(index) => index.serving_entry_snapshot_at(id, tt),
+            Self::Tiered(index) => index.serving_entry_snapshot_at(id, tt),
+            Self::WithCenters(index, _) => index.serving_entry_snapshot_at(id, tt),
+        }
     }
 
     fn serving_entry_snapshot(&self, id: i32) -> Result<EntrySnapshot> {

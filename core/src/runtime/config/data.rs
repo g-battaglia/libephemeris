@@ -77,27 +77,26 @@ pub fn stored_body_coverage(
         return Ok(None);
     }
     let mut bounds: Option<(f64, f64)> = None;
+    // Like CompositeIndex, the first owner shadows later copies within
+    // each tier. Like TieredIndex, select eligible tiers by priority.
+    let mut owners = Vec::new();
     for file in files {
-        let Some((start, end)) = file.body_coverage(body)? else {
+        let Some(range) = file.body_coverage(body)? else {
             continue;
         };
-        // A C1 node overlay in an explicitly admitted group owns the body,
-        // even at the first epoch just outside its inward TT interval. The
-        // retained legacy core must not advertise a wider serving domain.
-        if body == crate::constants::TRUE_NODE
-            && file.index()?.find_body(body)?.coord_type() == crate::leb::COORD_NODE_MEAN
-            && Path::new(file.path())
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(crate::download::local_leb_group)
-                .is_some_and(|group| group.node.is_some())
-            && files.len() > 1
-            && jd.is_none_or(|epoch| !(start <= epoch && epoch <= end))
-        {
-            return Ok(
-                crate::leb::BodyCoverage::new(body, (start, end), None, false).map(Into::into),
-            );
+        let tier =
+            crate::leb::file_tier(file.path().rsplit(['/', '\\']).next().unwrap_or_default());
+        if !owners.iter().any(|(t, _, _)| *t == tier) {
+            owners.push((tier, file, range));
         }
+    }
+    owners.sort_by_key(|(tier, _, _)| {
+        crate::leb::LebTier::PRIORITY
+            .iter()
+            .position(|t| Some(*t) == *tier)
+            .unwrap_or(usize::MAX)
+    });
+    for (_, file, (start, end)) in owners {
         bounds = Some(bounds.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
         if files.len() == 1 || jd.is_some_and(|jd| start <= jd && jd <= end) {
             return Ok(crate::leb::BodyCoverage::new(

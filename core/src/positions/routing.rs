@@ -793,6 +793,12 @@ impl StateProvider for TieredIndex<'_> {
             .map(EntrySnapshot::of)
             .ok_or(Error::LebBodyNotFound { body_id })
     }
+
+    fn serving_entry_snapshot_at(&self, body_id: i32, jd_tt: f64) -> Result<EntrySnapshot> {
+        self.serving_entry_at(body_id, Some(jd_tt))
+            .map(EntrySnapshot::of)
+            .ok_or(Error::LebBodyNotFound { body_id })
+    }
 }
 
 /// Assemble one sealed-serving stack over `ctx` and run `f` over the
@@ -1733,6 +1739,7 @@ fn local_jpl_lunar_position(
     let dpsi = |jd| crate::erfa::nut06a(jd).map(|(psi, _)| psi);
     let rate =
         |jd: f64, half: f64| Ok((dpsi(jd + half)? - dpsi(jd - half)?).to_degrees() / (2.0 * half));
+    let mut rate_available = false;
     let mut output = match body {
         MEAN_NODE | MEAN_APOG => {
             crate::lunar::mean_lunar_state_with_providers(body, tt, flags, &dpsi, &rate)?
@@ -1742,26 +1749,30 @@ fn local_jpl_lunar_position(
                 crate::lunar::interp_lunar_point_state(body, tt, flags, &dpsi, &rate)?;
             [a, b, c, d, e, f]
         }
-        TRUE_NODE | OSCU_APOG => crate::lunar::true_lunar_state_with_providers(
-            body,
-            tt,
-            flags,
-            &|jd| local_jpl_true_moon_state(leg, jd),
-            &dpsi,
-            &rate,
-        )?,
+        TRUE_NODE | OSCU_APOG => {
+            let ((a, b, c, d, e, f), available) = crate::lunar::true_point_with_rates(
+                body,
+                tt,
+                flags,
+                &|jd| local_jpl_true_moon_state(leg, jd),
+                &dpsi,
+                &rate,
+                crate::lunar::NodeSource::Native,
+            )?;
+            rate_available = available;
+            [a, b, c, d, e, f]
+        }
         _ => return Err(Error::UnknownBody { body_id: body }),
     };
     // SIDEREAL+J2000 subtracts ayanamsha only after the epoch transform.
     if flags & FLG_J2000 == 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;
     }
-    let tangent = if body == TRUE_NODE
-        && flags & FLG_SPEED != 0
-        && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0
-    {
-        let (deps, rate) =
-            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
+    let tangent =
+        if body == TRUE_NODE && rate_available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
+            let (deps, rate) = if flags & FLG_EQUATORIAL != 0
+                && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0
+            {
                 (
                     crate::erfa::nut06a(tt)?.1,
                     crate::erfa::nut06a_obliquity_rate(tt)?,
@@ -1769,15 +1780,17 @@ fn local_jpl_lunar_position(
             } else {
                 (0.0, 0.0)
             };
-        Some(super::horizons_output::true_node_frame(
-            output, tt, flags, deps, rate,
-        )?)
-    } else {
-        None
-    };
+            Some(super::horizons_output::true_node_frame(
+                output, tt, flags, deps, rate,
+            )?)
+        } else {
+            None
+        };
     local_jpl_lunar_frame(&mut output, tt, flags)?;
     if let Some(tangent) = tangent {
         output[3..5].copy_from_slice(&tangent[3..5]);
+    } else if body == TRUE_NODE && !rate_available {
+        output[3..].fill(0.0);
     }
     if flags & FLG_J2000 != 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;

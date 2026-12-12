@@ -855,6 +855,27 @@ fn helio_bracketed(
     Err(last_error.unwrap_or_else(|| failure("No crossing found")))
 }
 
+/// Approach a support boundary from a known valid point, to the last
+/// representable epoch. A calculation or observer error is never a boundary.
+fn supported_edge(
+    get: &mut impl FnMut(f64) -> Result<(f64, f64), Error>,
+    mut good: f64,
+    mut bad: f64,
+) -> Result<f64, Error> {
+    for _ in 0..64 {
+        let mid = good + (bad - good) / 2.0;
+        if mid == good || mid == bad {
+            break;
+        }
+        match get(mid) {
+            Ok(_) => good = mid,
+            Err(error) if is_range_error(&error) => bad = mid,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(good)
+}
+
 /// Recover from a coverage failure by searching only the available
 /// directional interval. In particular, sample the actual final endpoint
 /// rather than extrapolating Newton's estimate across it.
@@ -869,9 +890,31 @@ pub(super) fn helio_within(
 ) -> Result<Option<f64>, Error> {
     let flags = flags | FLG_HELCTR | FLG_SPEED;
     let mut get = |jd| rate(sample, jd, flags);
-    let (longitude, speed) = get(start)?;
+    let requested = start;
+    let (start, (longitude, speed)) = match get(start) {
+        Ok(value) => (start, value),
+        Err(error) if is_range_error(&error) => {
+            // Reception is covered but the emission time can precede the
+            // first record. Find support in the requested direction first.
+            let forward = direction == SearchDirection::Forward;
+            let limit = if forward { bounds.1 } else { bounds.0 };
+            let mut step = if forward { 1.0 / 64.0 } else { -1.0 / 64.0 };
+            let good = loop {
+                let t = (start + step).clamp(bounds.0, bounds.1);
+                match get(t) {
+                    Ok(_) => break t,
+                    Err(e) if is_range_error(&e) && t != limit => step *= 2.0,
+                    Err(e) if is_range_error(&e) => return Err(error),
+                    Err(e) => return Err(e),
+                }
+            };
+            let t = supported_edge(&mut get, good, start)?;
+            (t, get(t)?)
+        }
+        Err(error) => return Err(error),
+    };
     let at_root = signed(longitude - target).abs() <= TOLERANCE;
-    if at_root && direction == SearchDirection::Forward {
+    if at_root && (direction == SearchDirection::Forward || requested != start) {
         return Ok(Some(start));
     }
     let mean = crate::events::helio_typical_speed_deg_day(body)
@@ -901,20 +944,7 @@ pub(super) fn helio_within(
             Err(error) if is_range_error(&error) => {}
             Err(error) => return Err(error),
         }
-        let mut good = start;
-        let mut bad = *edge;
-        for _ in 0..64 {
-            let mid = good + (bad - good) / 2.0;
-            if mid == good || mid == bad {
-                break;
-            }
-            match get(mid) {
-                Ok(_) => good = mid,
-                Err(error) if is_range_error(&error) => bad = mid,
-                Err(error) => return Err(error),
-            }
-        }
-        *edge = good;
+        *edge = supported_edge(&mut get, start, *edge)?;
     }
     if hi <= lo {
         return Ok(None);

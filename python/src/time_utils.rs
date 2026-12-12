@@ -300,7 +300,8 @@ fn lmt_to_lat(py: Python<'_>, jd_lmt: f64, longitude: f64) -> PyResult<f64> {
 /// longitude is geographic degrees east (default Greenwich, 0). obliquity
 /// is true obliquity and nutation is nutation in longitude, both degrees.
 /// Each None component is acquired independently from the native ECL_NUT
-/// result; a supplied component is retained. The result is reduced modulo
+/// result. Supplied angles replace only the principal term. IERS complementary
+/// terms at model TT are always included. The result is reduced modulo
 /// 24 hours. Frame/clock/data failures propagate as Error subclasses;
 /// checked nonfinite numerical inputs raise ValueError. See sidtime0 for
 /// explicitly supplied Greenwich obliquity/nutation.
@@ -321,7 +322,8 @@ fn sidtime(
 ///
 /// obliquity is true obliquity and nutation is nutation in longitude, both
 /// in degrees, not radians. Returns sidereal hours modulo 24, not degrees.
-/// The configured model clock still applies. Clock/data errors propagate;
+/// The IERS complementary terms at model TT are added even with zero
+/// nutation, so zero nutation does not select GMST. Clock/data errors propagate.
 /// checked nonfinite numerical inputs raise ValueError. See sidtime for
 /// optional native frame components and an east-positive site longitude.
 #[pyfunction]

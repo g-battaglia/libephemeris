@@ -9,10 +9,8 @@ use serde_json::json;
 #[test]
 #[ignore = "authenticated fast-arc force snapshot for an independent equation check"]
 fn fast_arc_force_snapshot() {
-    let Some(output) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT") else {
-        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT");
-        return;
-    };
+    let output = std::env::var_os("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT")
+        .expect("set LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT for this diagnostic");
     assert!(
         !std::path::Path::new(&output).exists(),
         "capture must not overwrite a receipt"
@@ -25,7 +23,10 @@ fn fast_arc_force_snapshot() {
     let mut records = Vec::new();
     for row in packet["records"].as_array().unwrap().iter().take(2) {
         let tt = row["tt"].as_f64().unwrap();
-        let epoch = [tt.floor(), tt.fract()];
+        let epoch = [
+            tt.floor(),
+            crate::time::tt_to_tdb_fraction(tt.floor(), tt.fract()).unwrap(),
+        ];
         let vector = |name: &str| std::array::from_fn(|i| row[name][i].as_f64().unwrap());
         let state = State {
             position: vector("anchor_position_au"),

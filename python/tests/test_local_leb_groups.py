@@ -39,6 +39,22 @@ def probe(directory, tier, kind):
     inventory = eph.get_leb_inventory()
     assert inventory['ready'] and len(inventory['files']) == 5
     assert all(row['reviewed'] for row in inventory['files'])
+    # Check the true frame and tangent, including nutation in both axes.
+    eph.set_topo(12.5, 41.9, 50.)
+    for tt in (2451545., 2455000.3):
+        mean = eph.calc(tt, eph.TRUE_NODE, eph.FLG_NONUT)[0]
+        true = eph.calc(tt, eph.TRUE_NODE, 0)[0]
+        nutation = eph.calc(tt, eph.ECL_NUT, 0)[0][2]
+        assert abs(math.remainder(true[0] - mean[0] - nutation, 360.))*3600 < .001
+        for frame in (0, eph.FLG_EQUATORIAL, eph.FLG_J2000, eph.FLG_SIDEREAL,
+                      eph.FLG_TOPOCTR | eph.FLG_EQUATORIAL):
+            pv = eph.calc(tt, eph.TRUE_NODE, frame | eph.FLG_SPEED)[0]
+            h = 1/1024
+            a,b,c,d = [eph.calc(tt+i*h, eph.TRUE_NODE, frame)[0] for i in (-2,-1,1,2)]
+            for i in (0,1,2):
+                delta = lambda x,y: math.remainder(x[i]-y[i],360) if i==0 else x[i]-y[i]
+                rate = (8*delta(c,b)-delta(d,a))/(12*h)
+                assert abs(rate-pv[3+i]) < (6e-5/3600 if i<2 else 1e-10), (tt,frame,i,pv,rate)
     # Explicit C1 selection uses the configured TT in both entry points.
     # An admitted UT1 scalar must not substitute a legacy geometric node
     # once its actual TT lies outside the authenticated overlay.
@@ -127,7 +143,7 @@ def probe(directory, tier, kind):
                     ut = tt - eph.deltat(ut)
                 return ut
             for body in (eph.CERES, 10001):
-                for target_tt, start_tt in ((2817154., 2817153.5), (1721426., 1721428.)):
+                for target_tt, start_tt in ((2817154., 2817153.5), (1721426., 1721428.), (1721524.5, 1721424.51)):
                     for calc, cross, convert in ((eph.calc, eph.helio_cross, float),
                                                  (eph.calc_ut, eph.helio_cross_ut, ut_from_tt)):
                         expected, start = convert(target_tt), convert(start_tt)
@@ -155,7 +171,7 @@ def test_legacy_belt_crossing_does_not_substitute_keplerian_root():
     if not primary.is_file() or not companion.is_file():
         pytest.skip('requires the released base core and asteroid companion')
     script = '''
-import libephemeris as e, sys
+import libephemeris as e, sys, math
 e.set_network_policy('sealed')
 e.set_auto_spk_download(False)
 e.set_calc_mode('leb')
@@ -163,6 +179,15 @@ e.set_precision_tier('base')
 e.set_leb_file(sys.argv[1])
 e.set_strict_precision(False)
 lo=e.get_body_coverage(e.CERES).jd_start
+for body in (e.CERES, 10001, 10010):
+    token = e.start_tracing()
+    try:
+        event = e.helio_cross(body, 0., lo)
+        assert event >= lo
+        assert e.get_trace_results()[body] == 'LEB'
+        assert abs(math.remainder(e.calc(event, body, e.FLG_HELCTR)[0][0], 360.)) < .001/3600
+    finally:
+        token.reset()
 for body in (e.CERES, 10001):
     try:
         e.helio_cross(body, 311.437, lo+3, backwards=True)
@@ -183,6 +208,11 @@ for body in (e.CERES, 10001):
 def test_invalid_explicit_group_is_not_partially_served(tmp_path, mode, name):
     # No generated fixture required: a recognised name alone grants no trust.
     # Even when the primary cannot be opened, inventory remains diagnostic.
+    if mode == 'auto':
+        from data_paths import DATA_ROOT
+        kernel = DATA_ROOT / 'de440.bsp'
+        if kernel.is_file():
+            shutil.copyfile(kernel, tmp_path/'de440.bsp')
     primary = tmp_path / name
     primary.write_bytes(b'not an authenticated LEB image')
     script = '''

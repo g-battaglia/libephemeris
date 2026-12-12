@@ -2566,12 +2566,19 @@ pub(crate) fn equinox_complementary_degrees(jd_tt: f64) -> Result<f64> {
         .map(f64::to_degrees)
 }
 
+/// Combine the principal term and the epoch-dependent IERS series in degrees.
+/// Validation of supplied angles belongs to the checked or raw scalar caller.
+pub(crate) fn apparent_equinoxes_deg(principal: f64, tt: f64) -> Result<f64> {
+    Ok(principal + equinox_complementary_degrees(tt)?)
+}
+
 /// Local Apparent Sidereal Time at `jd_ut1` in degrees `[0, 360)`
 ///
 /// This is the ARMC the house systems use when `longitude_deg` is the
 /// observer's geographic longitude (East positive); longitude `0` gives
 /// Greenwich apparent sidereal time. Nutation is caller-supplied so the
-/// tuned nutation series is reused unchanged.
+/// tuned nutation series is reused unchanged. The IERS complementary terms
+/// apply at model TT even with zero nutation.
 /// Non-finite inputs are [`Error::NonFiniteArgument`].
 pub fn apparent_sidereal_time_deg(
     jd_ut1: f64,
@@ -2593,15 +2600,16 @@ pub fn apparent_sidereal_time_deg(
     if gmst.is_nan() {
         return Ok(gmst);
     }
-    let complementary = equinox_complementary_degrees(jd_ut1 + dt.delta_t_days())?;
-    Ok((gmst + (eoe + complementary) + longitude_deg).rem_euclid(360.0))
+    let apparent = apparent_equinoxes_deg(eoe, jd_ut1 + dt.delta_t_days())?;
+    Ok((gmst + apparent + longitude_deg).rem_euclid(360.0))
 }
 
 /// Local Apparent Sidereal Time in hours `[0, 24)`.
 ///
 /// `jd_ut` is the Julian day in UT1, `longitude_deg` the geographic
 /// longitude (East positive), `obliquity_deg` the (true) obliquity of the
-/// ecliptic and `nutation_deg` the nutation in longitude. With explicit
+/// ecliptic and `nutation_deg` the nutation in longitude. The IERS
+/// complementary terms at model TT apply even with zero nutation. With explicit
 /// values this is the full public computation; the `None` arms of the
 /// `sidtime` (obliquity/nutation from `calc_ut ... ECL_NUT`) stay
 /// with the serving layer. Non-finite inputs are
@@ -2718,9 +2726,10 @@ pub(crate) fn greenwich_apparent_sidereal_time_hours_from_angles(
     if gmst_hours.is_nan() {
         return Ok(gmst_hours);
     }
-    let complementary = equinox_complementary_degrees(jd_ut + dt.delta_t_days())?;
-    let equation_of_equinoxes =
-        (nutation_deg * obliquity_deg.to_radians().cos() + complementary) / 15.0;
+    let equation_of_equinoxes = apparent_equinoxes_deg(
+        nutation_deg * obliquity_deg.to_radians().cos(),
+        jd_ut + dt.delta_t_days(),
+    )? / 15.0;
     Ok(gmst_hours + equation_of_equinoxes)
 }
 

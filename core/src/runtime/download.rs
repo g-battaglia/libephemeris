@@ -406,13 +406,42 @@ impl LocalLebGroup {
 }
 
 pub(crate) fn local_leb_group(name: &str) -> Option<&'static LocalLebGroup> {
+    // Recognition is also used on hot strict routes. Never construct the
+    // manifest (or allocate names) just to distinguish a group member.
+    let (prefix, part) = name.rsplit_once('_')?;
     LOCAL_LEB_GROUPS.iter().find(|group| {
-        group.members().is_ok_and(|members| {
-            members
+        group.prefix.eq_ignore_ascii_case(prefix)
+            && (["core.leb2", "apogee.leb2", "asteroids.leb2", "exotics.leb2"]
                 .iter()
-                .any(|(member, _)| member.eq_ignore_ascii_case(name))
-        })
+                .any(|suffix| part.eq_ignore_ascii_case(suffix))
+                || (group.node.is_some() && part.eq_ignore_ascii_case("node.leb2")))
     })
+}
+
+/// Check both directly attached contexts and runtime-acquired sessions.
+/// Before acquisition only the primary and tier can be checked.
+pub(crate) fn validate_local_selection(context: &crate::context::EphemerisContext) -> Result<()> {
+    // Revalidate the tier even when an independent context inherited
+    // attached images and does not need to reopen them.
+    if let Some((primary, group)) = context.leb_file().and_then(|p| {
+        Some((
+            p,
+            crate::download::local_leb_group(p.file_name()?.to_str()?)?,
+        ))
+    }) {
+        if primary.file_name().and_then(|n| n.to_str()) != Some(group.primary().as_str())
+            || context.tier().as_name() != group.tier
+        {
+            return Err(Error::ConfigurationMissing {
+                missing_config: "local_leb_group_primary",
+                suggestion: "select the matching tier and the local group's core image",
+            });
+        }
+        if !context.leb_files().is_empty() {
+            group.validate_attached(primary, context.leb_files())?;
+        }
+    }
+    Ok(())
 }
 
 /// Cheap size rejection before hashing a local group member. The retained

@@ -294,6 +294,7 @@ mod tests {
                 tt.to_bits(),
                 "public TT reconstruction"
             );
+            // Apparent time still includes the complementary series at zero nutation.
             let public_hours =
                 super::super::public_sidereal::hours(ut1, 23.4, 0.0, &|_| Ok(delta)).unwrap();
             rows.push(serde_json::json!({

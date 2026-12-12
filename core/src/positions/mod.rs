@@ -476,7 +476,7 @@ pub trait StateProvider {
         jd_tt: f64,
         offset_at: impl Fn(f64) -> Option<[f64; 3]>,
     ) -> Result<GeometricState> {
-        let entry = self.serving_entry_snapshot(body_id)?;
+        let entry = self.serving_entry_snapshot_at(body_id, jd_tt)?;
         let values = match self.eval_raw_inline(body_id, jd_tt)? {
             Some((pos, vel)) => StoredStateValues::Inline(pos, vel),
             None => {
@@ -625,6 +625,12 @@ pub trait StateProvider {
     /// also borrows it; copying the two small fields keeps the trait
     /// object-safe-friendly and the call sites borrow-clean.
     fn serving_entry_snapshot(&self, body_id: i32) -> Result<EntrySnapshot>;
+
+    /// Channel of the same image selected for evaluation at this TT epoch.
+    /// Single-image and external providers retain their existing dispatch.
+    fn serving_entry_snapshot_at(&self, body_id: i32, _jd_tt: f64) -> Result<EntrySnapshot> {
+        self.serving_entry_snapshot(body_id)
+    }
 }
 
 /// Result storage only: numeric evaluation and state assembly share one route.
@@ -673,7 +679,7 @@ fn with_two_part_state_values_from<P: StateProvider + ?Sized, R>(
     read_inline: impl FnOnce() -> Result<Option<crate::leb::CartesianState>>,
     consume: impl FnOnce(GeometricState, &StoredStateValues) -> R,
 ) -> Result<R> {
-    let entry = provider.serving_entry_snapshot(body)?;
+    let entry = provider.serving_entry_snapshot_at(body, epoch.value())?;
     let values = match read_inline()? {
         Some((pos, vel)) => StoredStateValues::Inline(pos, vel),
         None => {
@@ -697,7 +703,7 @@ fn with_two_part_state_values_from<P: StateProvider + ?Sized, R>(
 /// Channel metadata copied out of the serving [`BodyEntry`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntrySnapshot {
-    coord_type: u32,
+    pub(crate) coord_type: u32,
 }
 
 /// Sealed state provider over one decoded LEB image.

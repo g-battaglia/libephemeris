@@ -205,11 +205,10 @@ impl crate::engine_api::NativeMinorAssist<'_> {
         };
         let anchor = clock(tt)?;
         let bounds = registry.geometric_ssb_record_offsets(target, anchor.hi, anchor.lo)?;
-        let anchor_value = anchor.hi + anchor.lo;
-        let (start, end) = crate::time::tt_interval_from_tdb(
-            (anchor_value + bounds.0).next_up(),
-            (anchor_value + bounds.1).next_down(),
-        )?;
+        // Bounds guide stencil direction only. Rounding a full TDB date
+        // inwards can exclude the already admitted centre at a record join.
+        // Check every side sample against the actual split TDB bounds below.
+        let scale = crate::time::source_tdb_rate(tt, 0.0);
         let provider = LocalSpkStateProvider::new(registry, context.mode())?;
         crate::positions::derivative::cartesian_rates_on_owned_domain(
             &|offset| {
@@ -237,7 +236,7 @@ impl crate::engine_api::NativeMinorAssist<'_> {
                     .map(|state| Some(state.pos()))
             },
             1.0 / 64.0,
-            (start - tt, end - tt),
+            (bounds.0.min(0.0) / scale, bounds.1.max(0.0) / scale),
         )
     }
 }

@@ -96,7 +96,7 @@ impl Zonals {
         Self::new(self.body, self.reference_radius, pole, self.coefficients)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "nbody"))]
     pub(super) fn diagnostic_parameters(self) -> (i32, f64, [f64; 3], [f64; 3]) {
         (
             self.body,

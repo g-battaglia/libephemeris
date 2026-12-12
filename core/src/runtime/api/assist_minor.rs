@@ -86,12 +86,7 @@ impl<'a> Main<'a> {
 }
 
 impl Main<'_> {
-    /// Reception-site displacement in the same inertial axes as the main SPK.
-    fn site(&self, tt: f64, flags: i32) -> Result<Option<CartesianState>> {
-        use crate::constants::{FLG_BARYCTR, FLG_TOPOCTR};
-        if flags & FLG_TOPOCTR == 0 || flags & (FLG_HELCTR | FLG_BARYCTR) != 0 {
-            return Ok(None);
-        }
+    fn observer_site(&self) -> Result<(f64, f64, f64)> {
         let site = self
             .session
             .ctx
@@ -100,32 +95,25 @@ impl Main<'_> {
                 missing_config: "observer_location",
                 suggestion: "FLG_TOPOCTR requires a configured observer site",
             })?;
+        Ok((site.lon_deg(), site.lat_deg(), site.height_m()))
+    }
+
+    /// Reception-site displacement after resolving the centre flags.
+    fn site(&self, tt: f64, flags: i32) -> Result<Option<CartesianState>> {
+        if flags & crate::constants::FLG_TOPOCTR == 0 {
+            return Ok(None);
+        }
         let epoch = scalar_time(tt);
-        let (position, velocity) = crate::positions::local_jpl_topo(
-            epoch.hi,
-            epoch.lo,
-            (site.lon_deg(), site.lat_deg(), site.height_m()),
-        )?;
+        let (position, velocity) =
+            crate::positions::local_jpl_topo(epoch.hi, epoch.lo, self.observer_site()?)?;
         Ok(Some(CartesianState { position, velocity }))
     }
 
     /// TT derivative of the site position used by the light-time model.
     /// The nominal rotation velocity from `site` is still used for aberration.
     fn site_rate(&self, tt: f64) -> Result<[f64; 3]> {
-        let site = self
-            .session
-            .ctx
-            .observer()
-            .ok_or(Error::ConfigurationMissing {
-                missing_config: "observer_location",
-                suggestion: "FLG_TOPOCTR requires a configured observer site",
-            })?;
         let epoch = scalar_time(tt);
-        crate::positions::local_jpl_topo_velocity_tt(
-            epoch.hi,
-            epoch.lo,
-            (site.lon_deg(), site.lat_deg(), site.height_m()),
-        )
+        crate::positions::local_jpl_topo_velocity_tt(epoch.hi, epoch.lo, self.observer_site()?)
     }
 
     fn bend(
@@ -161,7 +149,7 @@ impl Main<'_> {
         } else {
             ray
         };
-        match site {
+        let corrected = match site {
             Some(site) => {
                 let mut branch = self.limb_branch.get();
                 let result = crate::positions::apply_earth_deflection_on_branch(
@@ -170,10 +158,16 @@ impl Main<'_> {
                     &mut branch,
                 )?;
                 self.limb_branch.set(branch);
-                Ok(result)
+                result
             }
-            None => Ok(bent),
+            None => bent,
+        };
+        // Light deflection changes the direction, not the finite-emission range.
+        if corrected == ray {
+            return Ok(ray);
         }
+        let scale = magnitude(ray) / magnitude(corrected);
+        Ok(corrected.map(|x| x * scale))
     }
 }
 
@@ -250,7 +244,7 @@ impl Session {
     /// aberration. SIDEREAL+EQUATORIAL suppresses this nutation.
     ///
     /// This primitive does not apply the final output-frame/sidereal tail,
-    /// topocentric parallax or surface bending. Center bits still resolve
+    /// topocentric parallax, planetary or surface deflection. Center bits still resolve
     /// TOPOCTR before BARYCTR and HELCTR; without an explicit site in this
     /// primitive, the resolved surface option uses the geocentric observer.
     /// Numerical state, SPK, time and frame errors propagate; no file
@@ -414,7 +408,7 @@ impl Session {
         Ok([lon, lat, distance, rates[0], rates[1], rates[2]])
     }
 
-    /// Finish the legacy sidereal-of-date to J2000 ordering for an owned
+    /// Finish the legacy sidereal-of-date to J2000 ordering for an ASSIST
     /// apparent trajectory without a half-day angular extrapolation. The
     /// scalar center is unchanged; only the local tangent is transformed.
     pub(crate) fn assist_minor_finish_sidereal_j2000(
@@ -477,56 +471,49 @@ impl Session {
                 if offset != 0.0 && (epoch == tt || epoch - tt != offset) {
                     return Err(Error::MathDomain { value: offset });
                 }
-                let central = if tangent.is_none() {
-                    Some(target(offset)?)
-                } else {
-                    None
-                };
                 let mut earth_velocity = None;
                 let site = main.site(epoch, flags)?;
-                let observer = if flags & FLG_BARYCTR != 0 {
-                    // The SSB is the fixed origin of the retained trajectory.
-                    // No Earth reception state or aberration belongs here.
-                    CartesianState {
-                        position: [0.0; 3],
-                        velocity: [0.0; 3],
-                    }
-                } else if flags & FLG_HELCTR != 0 {
-                    // Same force-file Sun and TT-as-TDB clock as the orbit.
-                    sun(offset)?
-                } else {
-                    let position = main.earth_position(epoch)?;
-                    // Preserve this original acquisition/error contract. The
-                    // barycentric emitter subtracts Earth SSB directly: mixing
-                    // a force-Sun clock with this main Sun would shift origins.
-                    main.sun_position(epoch)?;
-                    if flags & FLG_NOABERR == 0 {
-                        earth_velocity = Some(main.earth_velocity(epoch)?);
-                    }
-                    let velocity = if want_rate {
-                        super::NativeMinorAssist::earth_position_tt_rate(
-                            &self.ctx, epoch, position,
-                        )?
-                    } else {
-                        [0.0; 3]
-                    };
-                    if let Some(site) = site {
-                        if let Some(v) = &mut earth_velocity {
-                            *v = std::array::from_fn(|i| v[i] + site.velocity[i]);
+                let observer =
+                    if flags & FLG_BARYCTR != 0 || (flags & FLG_HELCTR != 0 && tangent.is_some()) {
+                        // A heliocentric tangent already includes the reception Sun.
+                        // Neither this projection nor the SSB needs an observer read.
+                        CartesianState {
+                            position: [0.0; 3],
+                            velocity: [0.0; 3],
                         }
-                        let site_rate = if want_rate {
-                            main.site_rate(epoch)?
+                    } else if flags & FLG_HELCTR != 0 {
+                        // Same force-file Sun and source clock as the orbit.
+                        sun(offset)?
+                    } else {
+                        let position = main.earth_position(epoch)?;
+                        // Only the Earth SSB state is needed for a barycentric emitter.
+                        if flags & FLG_NOABERR == 0 {
+                            earth_velocity = Some(main.earth_velocity(epoch)?);
+                        }
+                        let velocity = if want_rate {
+                            super::NativeMinorAssist::earth_position_tt_rate(
+                                &self.ctx, epoch, position,
+                            )?
                         } else {
                             [0.0; 3]
                         };
-                        CartesianState {
-                            position: std::array::from_fn(|i| position[i] + site.position[i]),
-                            velocity: std::array::from_fn(|i| velocity[i] + site_rate[i]),
+                        if let Some(site) = site {
+                            if let Some(v) = &mut earth_velocity {
+                                *v = std::array::from_fn(|i| v[i] + site.velocity[i]);
+                            }
+                            let site_rate = if want_rate {
+                                main.site_rate(epoch)?
+                            } else {
+                                [0.0; 3]
+                            };
+                            CartesianState {
+                                position: std::array::from_fn(|i| position[i] + site.position[i]),
+                                velocity: std::array::from_fn(|i| velocity[i] + site_rate[i]),
+                            }
+                        } else {
+                            CartesianState { position, velocity }
                         }
-                    } else {
-                        CartesianState { position, velocity }
-                    }
-                };
+                    };
                 #[cfg(test)]
                 crate::nbody::owned_input_observations::note(|| {
                     serde_json::json!({
@@ -550,13 +537,9 @@ impl Session {
                         velocity: tangent.velocity,
                     }
                 } else {
+                    let central = target(offset)?;
                     let mut emission = |delay_offset| target(offset + delay_offset);
-                    finite_emission_ray(
-                        central.expect("central trajectory state"),
-                        observer,
-                        &mut emission,
-                        want_rate,
-                    )?
+                    finite_emission_ray(central, observer, &mut emission, want_rate)?
                 };
                 let radius = magnitude(ray.position);
                 let radial_rate = if want_rate {
@@ -605,6 +588,7 @@ impl Session {
                         "position":position,"radial_rate":radial_rate
                     })
                 });
+                position[2] = radius;
                 Ok((position, radial_rate, ray))
             };
             let (position, radial, tangent) = project(0.0, flags & FLG_SPEED != 0, None)?;
@@ -658,19 +642,6 @@ fn shifted_kinematic_state(
 /// The dyadic offset is exact throughout the supported Julian-day interval.
 const POSITION_RATE_STEP_DAYS: f64 = 1.0 / 64.0;
 
-/// Compare successive fourth-order estimates, not merely the identity of
-/// their mathematical branch. Rapid flybys and smooth bending near conjunction
-/// can have large truncation error even without a coverage or clamp change.
-/// The angular budget is 0.0009 arcsec/TT day. A held range is checked too;
-/// owned trajectories and HELCTR held states have separate radial derivatives.
-fn rates_converged(coarse: [f64; 3], fine: [f64; 3], range: bool, radius: f64, h: f64) -> bool {
-    let angular = (0..2).all(|i| (coarse[i] - fine[i]).abs() <= 2.5e-7);
-    angular
-        && (!range
-            || (coarse[2] - fine[2]).abs()
-                <= (1e-7 * fine[2].abs()).max(1e-12) + 16.0 * f64::EPSILON * radius / h)
-}
-
 /// Use nested, same-branch symmetric stencils, or a convergent one-sided
 /// stencil at a branch boundary. Reuse the inner pair as the next outer pair.
 /// A finite budget avoids claiming an unverified derivative at a singularity
@@ -714,7 +685,7 @@ fn support_aware_rates(
         if coarse.iter().chain(fine.iter()).all(|x| x.is_finite()) && ratio.is_finite() {
             best_ratio = best_ratio.min(ratio);
         }
-        rates_converged(coarse, fine, check_range, center[2], step)
+        coarse.iter().chain(fine.iter()).all(|x| x.is_finite()) && ratio <= 1.0
     };
     let mut outer = (sample(-2.0 * h)?, sample(2.0 * h)?);
     let mut previous = None;
@@ -944,6 +915,7 @@ fn held_sample(
                 });
             }
         }
+        let radius = magnitude(ray);
         if let Some((main, body)) = support {
             if crate::positions::wants_deflection(flags, body, magnitude(ray) / C_LIGHT_AU_DAY)
                 || (site.is_some() && flags & FLG_TRUEPOS == 0)
@@ -964,6 +936,9 @@ fn held_sample(
             let earth_velocity = crate::spk::icrs_to_ecliptic_j2000(velocity);
             ray = bradley_aberration(ray, earth_velocity);
         }
+        let mut place = orbital_ray_place(ray, tt, flags)?;
+        place[2] = radius;
+        return Ok(place);
     }
     orbital_ray_place(ray, tt, flags)
 }
@@ -2377,7 +2352,8 @@ mod tests {
                 .unwrap()
         };
         let central = sampled(0.0).unwrap();
-        assert_eq!(central, reference(0.0));
+        assert_eq!(central[..2], reference(0.0)[..2]);
+        assert_eq!(central[2], magnitude(ray));
         assert_ne!(
             central,
             crate::positions::cartesian_to_spherical_deg(ray).unwrap()

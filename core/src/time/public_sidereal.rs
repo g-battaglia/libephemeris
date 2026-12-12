@@ -110,7 +110,7 @@ pub(crate) fn hours_with_longitude(
     if gmst.is_nan() {
         return Ok(gmst);
     }
-    let eoe = (nut * eps_rad.cos() + super::equinox_complementary_degrees(tt)?) / 15.0;
+    let eoe = super::apparent_equinoxes_deg(nut * eps_rad.cos(), tt)? / 15.0;
     let gast = gmst + eoe;
     let last = gast + longitude / 15.0;
     let mut last = positive_mod(last, 24.0);
@@ -140,8 +140,7 @@ pub(crate) fn house_frame_at(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Res
     if mean.is_nan() {
         return Ok((mean, eps));
     }
-    let eoe =
-        dpsi.to_degrees() * eps_rad.cos() + super::equinox_complementary_degrees(sidereal_tt)?;
+    let eoe = super::apparent_equinoxes_deg(dpsi.to_degrees() * eps_rad.cos(), sidereal_tt)?;
     let armc = positive_mod(mean + eoe + 0.0, 360.0);
     Ok((armc, eps))
 }

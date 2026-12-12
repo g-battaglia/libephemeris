@@ -65,6 +65,36 @@ pub(super) fn authenticated_supplier() -> (
 
 #[test]
 #[ignore = "explicit authenticated DE440/N16 files required"]
+fn explicit_fast_arc_uses_the_same_geometric_frame_tangent() {
+    use crate::constants::{APOPHIS, FLG_TOPOCTR};
+    let (ctx, supplier) = authenticated_supplier();
+    let session = Session::from_context(
+        ctx.with_observer(crate::context::Observer::new(12.5, 41.9, 50.).unwrap()),
+    );
+    let acq = super::super::PositionAcquisitions {
+        minor_assist: Some(&supplier),
+        ..Default::default()
+    };
+    let tt = 2462240.45;
+    let flags = FLG_TRUEPOS | FLG_TOPOCTR | FLG_SIDEREAL | FLG_J2000;
+    let held = |t, f| {
+        session
+            .calc_with_acquisitions(t, APOPHIS, f, &acq)
+            .unwrap()
+            .values
+    };
+    let pv = held(tt, flags | FLG_SPEED);
+    let h = 1.0 / 8192.0;
+    let slope = (held(tt + h, flags)[0] - held(tt - h, flags)[0]) / (2.0 * h);
+    assert!(pv[3] < -600.0 && (pv[3] - slope).abs() < 0.01);
+    assert_eq!(
+        pv,
+        session.calc(tt, APOPHIS, flags | FLG_SPEED).unwrap().values
+    );
+}
+
+#[test]
+#[ignore = "explicit authenticated DE440/N16 files required"]
 fn held_supplier_respects_explicit_observer_and_primitive_contract() {
     let (context, supplier) = authenticated_supplier();
     // Explicit call-site binding must take precedence over the context's default,

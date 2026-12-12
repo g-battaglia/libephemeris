@@ -8,10 +8,8 @@ use serde_json::json;
 #[test]
 #[ignore = "explicit authenticated force and main image inputs"]
 fn capture_fast_arc_projection_inputs() {
-    let Some(out) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_PROJECTION") else {
-        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_PROJECTION");
-        return;
-    };
+    let out = std::env::var_os("LIBEPHEMERIS_FAST_ARC_PROJECTION")
+        .expect("set LIBEPHEMERIS_FAST_ARC_PROJECTION for this diagnostic");
     assert!(
         !std::path::Path::new(&out).exists(),
         "capture must not overwrite a receipt"

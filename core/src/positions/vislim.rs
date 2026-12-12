@@ -32,8 +32,10 @@ pub(crate) fn stored_visibility_horizontal(
     let (ra, dec) = super::cotrans(place[0], place[1], -eps)?;
     let (mean, sidereal_tt) = crate::time::public_sidereal::mean_deg_and_tt(jd, delta)?;
     let gmst = mean.to_radians().to_degrees() / 15.0;
-    let complementary = crate::time::equinox_complementary_degrees(sidereal_tt)?;
-    let equation = (psi.to_degrees() * eps.to_radians().cos() + complementary) / 15.0;
+    let equation = crate::time::apparent_equinoxes_deg(
+        psi.to_degrees() * eps.to_radians().cos(),
+        sidereal_tt,
+    )? / 15.0;
     let lst = ((gmst + equation) + site[0] / 15.0).rem_euclid(24.0);
     let hour = (lst * 15.0 - ra).rem_euclid(360.0).to_radians();
     let dec = dec.to_radians();

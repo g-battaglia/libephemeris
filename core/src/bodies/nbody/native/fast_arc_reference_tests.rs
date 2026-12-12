@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0
-//! Scratch model-relative IVP diagnostic, independent RK4 discretization of
+//! Model-relative IVP diagnostic, independent RK4 discretization of
 //! the existing force evaluator. The reception anchor is deliberately shared;
 //! this tests local propagation rather than independent catalogue orbit fits.
 use super::super::*;
 use super::verified_force_data;
 use serde_json::json;
+
+// Preserve the two-part TDB origin and the local displacement in TDB days.
+fn source_time(tt: f64) -> f64 {
+    (tt - 2451545.0) + crate::time::tt_to_tdb_fraction(tt, 0.0).unwrap()
+}
 
 fn poles(epoch: [f64; 2]) -> Result<HarmonicPoles, Error> {
     super::super::super::poles::PoleModel::IcrfTerrestrialIauSolar.at(epoch)
@@ -48,10 +53,8 @@ fn rk4_displacement(
 #[test]
 #[ignore = "authenticated local force data; scratch scientific diagnostic"]
 fn fast_arc_relative_ivp_reference() {
-    let Some(output) = std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE") else {
-        eprintln!("capture disabled: set LIBEPHEMERIS_FAST_ARC_REFERENCE");
-        return;
-    };
+    let output = std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE")
+        .expect("set LIBEPHEMERIS_FAST_ARC_REFERENCE for this diagnostic");
     assert!(
         !std::path::Path::new(&output).exists(),
         "capture must not overwrite a receipt"
@@ -64,7 +67,7 @@ fn fast_arc_relative_ivp_reference() {
         crate::nbody::assist_element_state(&elements, origin).unwrap(),
         true,
     );
-    let sun = data.particle(0, [origin.floor(), origin.fract()]).unwrap();
+    let sun = data.particle(0, [2451545.0, source_time(origin)]).unwrap();
     let initial = State {
         position: std::array::from_fn(|i| pv.position[i] + sun.point.position[i]),
         velocity: std::array::from_fn(|i| pv.velocity[i] + sun.velocity[i]),
@@ -74,7 +77,7 @@ fn fast_arc_relative_ivp_reference() {
         ForcedTrajectory::new(
             Arc::clone(&data),
             initial,
-            [origin, 0.0],
+            [2451545.0, source_time(origin)],
             None,
             None,
             target,
@@ -90,12 +93,14 @@ fn fast_arc_relative_ivp_reference() {
         epochs.extend((0..81).map(|i| 2462240.25 + i as f64 / 160.0));
     }
     for epoch in epochs {
-        let anchor = fresh_orbit().advance(epoch - origin).unwrap();
+        let anchor = fresh_orbit()
+            .advance(source_time(epoch) - source_time(origin))
+            .unwrap();
         // Compare two independent local discretizations, using exactly the
         // selected physical force terms. No served angular speed enters.
         let mut evaluator = Evaluator::new(
             Arc::clone(&data),
-            poles([epoch, 0.0]).unwrap(),
+            poles([2451545.0, source_time(epoch)]).unwrap(),
             None,
             target,
         )
@@ -105,19 +110,23 @@ fn fast_arc_relative_ivp_reference() {
             let offset = n as f64 / 8192.0;
             let coarse = rk4_displacement(
                 anchor,
-                [epoch.floor(), epoch.fract()],
-                offset,
+                [2451545.0, source_time(epoch)],
+                crate::time::tt_to_tdb_fraction(epoch, offset).unwrap()
+                    - crate::time::tt_to_tdb_fraction(epoch, 0.0).unwrap(),
                 64,
                 &mut evaluator,
             );
             let fine = rk4_displacement(
                 anchor,
-                [epoch.floor(), epoch.fract()],
-                offset,
+                [2451545.0, source_time(epoch)],
+                crate::time::tt_to_tdb_fraction(epoch, offset).unwrap()
+                    - crate::time::tt_to_tdb_fraction(epoch, 0.0).unwrap(),
                 128,
                 &mut evaluator,
             );
-            let fresh = fresh_orbit().advance((epoch + offset) - origin).unwrap();
+            let fresh = fresh_orbit()
+                .advance(source_time(epoch + offset) - source_time(origin))
+                .unwrap();
             let position_error = std::array::from_fn::<_, 3, _>(|i| {
                 (fresh.position[i] - anchor.position[i]) - fine[i]
             });
@@ -162,10 +171,8 @@ fn extrapolated_step(
 #[test]
 #[ignore = "catalogue epoch independent-orbit discretization study"]
 fn fast_arc_catalogue_orbit_reference() {
-    let Some(output) = std::env::var_os("LIBEPHEMERIS_ORBIT_REFERENCE") else {
-        eprintln!("capture disabled: set LIBEPHEMERIS_ORBIT_REFERENCE");
-        return;
-    };
+    let output = std::env::var_os("LIBEPHEMERIS_ORBIT_REFERENCE")
+        .expect("set LIBEPHEMERIS_ORBIT_REFERENCE for this diagnostic");
     assert!(
         !std::path::Path::new(&output).exists(),
         "capture must not overwrite a receipt"
@@ -178,7 +185,7 @@ fn fast_arc_catalogue_orbit_reference() {
         crate::nbody::assist_element_state(&elements, origin).unwrap(),
         true,
     );
-    let sun = data.particle(0, [origin.floor(), origin.fract()]).unwrap();
+    let sun = data.particle(0, [2451545.0, source_time(origin)]).unwrap();
     let initial = State {
         position: std::array::from_fn(|i| pv.position[i] + sun.point.position[i]),
         velocity: std::array::from_fn(|i| pv.velocity[i] + sun.velocity[i]),
@@ -189,7 +196,7 @@ fn fast_arc_catalogue_orbit_reference() {
     for scale in [1.0_f64, 0.5, 0.25] {
         let mut evaluator = Evaluator::new(
             Arc::clone(&data),
-            poles([origin, 0.0]).unwrap(),
+            poles([2451545.0, source_time(origin)]).unwrap(),
             None,
             target,
         )
@@ -200,7 +207,7 @@ fn fast_arc_catalogue_orbit_reference() {
         let mut steps = 0;
         let mut records = Vec::new();
         for epoch in epochs {
-            let end = epoch - origin;
+            let end = source_time(epoch) - source_time(origin);
             while t < end {
                 // Resolve the encounter separately from the years-long orbit.
                 let nominal = if t < 2462239.0 - origin {
@@ -209,7 +216,12 @@ fn fast_arc_catalogue_orbit_reference() {
                     1.0 / 128.0
                 };
                 let h = (nominal * scale).min(end - t);
-                let delta = extrapolated_step(state, [origin, t], h, &mut evaluator);
+                let delta = extrapolated_step(
+                    state,
+                    [2451545.0, source_time(origin) + t],
+                    h,
+                    &mut evaluator,
+                );
                 for i in 0..6 {
                     let value = if i < 3 {
                         &mut state.position[i]
@@ -227,7 +239,7 @@ fn fast_arc_catalogue_orbit_reference() {
             let reference = ForcedTrajectory::new(
                 Arc::clone(&data),
                 initial,
-                [origin, 0.0],
+                [2451545.0, source_time(origin)],
                 None,
                 None,
                 target,

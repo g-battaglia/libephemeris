@@ -2429,6 +2429,78 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires base C1 and medium data-v4"]
+    fn mixed_tiers_keep_node_channel_and_event_frame() {
+        use crate::constants::{FLG_EQUATORIAL, FLG_SPEED, FLG_SWIEPH, TRUE_NODE};
+        use crate::positions::{StateProvider, context_serving::with_sealed_serving_stack};
+        let root = PathBuf::from(std::env::var_os("LIBEPHEMERIS_TEST_LOCAL_GROUPS").unwrap());
+        let base = root.join("base_v4_node_c1_v1");
+        let medium = PathBuf::from(std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR").unwrap())
+            .join("leb/medium_core.leb2");
+        let files = [
+            base.join("base_v4_node_c1_v1_node.leb2"),
+            base.join("base_v4_node_c1_v1_core.leb2"),
+            medium,
+        ];
+        let context = |indices: &[usize]| {
+            let mut ctx = EphemerisContext::new()
+                .with_mode(ProviderMode::SealedLeb)
+                .with_tier(crate::context::Tier::Medium);
+            for &i in indices {
+                ctx.attach_leb_file(crate::leb::LebFile::open(&files[i]).unwrap());
+            }
+            ctx
+        };
+        for ids in [[0, 1, 2], [2, 0, 1]] {
+            let ctx = context(&ids);
+            let runtime = Runtime::from_context(ctx.clone());
+            let session = runtime.session().unwrap();
+            for tt in [2300000., 2341972.5, 2451545., 2524593.5, 2600000.] {
+                let c1 = tt == 2451545.;
+                let single = context(if c1 { &[0, 1] } else { &[2] })
+                    .primary_session_builder()
+                    .build()
+                    .unwrap();
+                for flags in [FLG_SPEED, FLG_SPEED | FLG_EQUATORIAL] {
+                    assert_eq!(
+                        session.calc(tt, TRUE_NODE, flags).unwrap().values,
+                        single.calc(tt, TRUE_NODE, flags).unwrap().values
+                    );
+                }
+                let coverage = runtime.body_coverage(TRUE_NODE, Some(tt)).unwrap().unwrap();
+                assert_eq!(
+                    PathBuf::from(coverage.data_file.unwrap()),
+                    files[if c1 { 0 } else { 2 }]
+                );
+                with_sealed_serving_stack(
+                    &ctx,
+                    crate::time::DeltaTModel::EspenakMeeus,
+                    false,
+                    false,
+                    |stack| {
+                        let raw = stack.serving.provider().geometric_state(TRUE_NODE, tt)?;
+                        assert_eq!(raw.coord_type(), if c1 { 5 } else { 1 });
+                        let event = crate::events::SealedLunarEventServing::try_new(
+                            stack.serving,
+                            &|_| Ok(0.),
+                            TRUE_NODE,
+                            FLG_SWIEPH,
+                        )?;
+                        let (lon, _, r) = event.lunar_ecliptic_at_tt(tt)?;
+                        let value = session.calc(tt, TRUE_NODE, FLG_SWIEPH)?.values;
+                        assert!((lon - value[0]).abs() < 1e-10);
+                        if c1 {
+                            assert_eq!(r, value[2]);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
     fn manually_attached_incomplete_local_group_is_rejected() {
         let mut context = EphemerisContext::new()
             .with_mode(ProviderMode::SealedLeb)
@@ -2437,6 +2509,8 @@ mod tests {
         context.attach_leb_file(
             crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
         );
+        let direct = context.clone().primary_session_builder().build().unwrap();
+        assert!(direct.calc(2451545., 11, 256).is_err());
         let runtime = Runtime::from_context(context);
         assert!(matches!(runtime.session(), Err(Error::LebCorrupt { .. })));
     }

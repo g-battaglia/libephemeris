@@ -530,8 +530,8 @@ impl Session {
         let eps_true =
             crate::positions::vondrak_mean_obliquity_deg(obliquity_tt)? + deps.to_degrees();
         let (gmst, sidereal_tt) = crate::time::public_sidereal::mean_deg_and_tt(jd_ut, delta)?;
-        let eoe = crate::time::equation_of_equinoxes_deg(dpsi.to_degrees(), eps_true)?
-            + crate::time::equinox_complementary_degrees(sidereal_tt)?;
+        let principal = crate::time::equation_of_equinoxes_deg(dpsi.to_degrees(), eps_true)?;
+        let eoe = crate::time::apparent_equinoxes_deg(principal, sidereal_tt)?;
         let armc = (gmst + eoe).rem_euclid(360.);
         Ok((armc, eps_true))
     }
@@ -592,6 +592,7 @@ impl Session {
     }
 
     /// Sidereal hours at UT1 with supplied true obliquity/nutation in degrees.
+    /// Includes the IERS complementary terms at model TT even when nutation is zero.
     /// Native mode consumes only the selected branch's model Delta-T calls:
     /// only the requested epoch, without boundary calibration. NaN model
     /// offsets and angles propagate; infinite cosine
