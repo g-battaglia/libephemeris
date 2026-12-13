@@ -5,9 +5,8 @@ import math
 
 import numpy as np
 
-from common import configure, SITE, KERNELS
 from check_rotation_capture import decode, position_result, check_rates
-from extract_full_changed_rows import replay_inputs, replay_options
+from extract_full_changed_rows import replay_context, replay_inputs, replay_options
 
 p = replay_options(__doc__)
 p.add_argument("--kind", choices=("node", "assist"), required=True)
@@ -26,9 +25,7 @@ with replay_inputs(a) as (e, data, assist, build, rows):
             assert not any(candidate[3:])
             continue
         if config != (mode, tier):
-            configure(e, mode, tier)
-            ctx = e.EphemerisContext(str(data), KERNELS[tier])
-            ctx.set_topo(*SITE)
+            ctx = replay_context(e, data, mode, tier)
             config = (mode, tier)
         engine = ctx if api.startswith('context.') else e
         tt = sum(engine.get_timescale().ut1_jd(epoch)) if api.endswith('_ut') else epoch

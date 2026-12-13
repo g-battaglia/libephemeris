@@ -50,6 +50,7 @@ BODY_CLASSES = {
     for body in bodies
 }
 POSITION = ("calc", "calc_ut", "calc_pctr", "context.calc", "context.calc_ut", "context.calc_pctr")
+SCALAR_POSITIONS = tuple(api for api in POSITION if not api.endswith('calc_pctr'))
 SITE_ARGS = [SITE[0], SITE[1], SITE[2]]
 SPEED = 258
 FULL_PER_CONFIG = 350_000
@@ -222,6 +223,16 @@ def outcome(fn, args):
     result["warnings"] = [[f"{w.category.__module__}.{w.category.__qualname__}", str(w.message)]
                           for w in caught]
     return result
+
+
+def traced_outcome(eph, ctx, api, params):
+    owner = ctx if api.startswith('context.') else eph
+    fn = getattr(owner, api.removeprefix('context.'))
+    token = eph.start_tracing()
+    try:
+        return outcome(fn, params), eph.get_trace_results()
+    finally:
+        token.reset()
 
 
 def capture(options):

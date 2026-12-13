@@ -5,15 +5,13 @@ These are model-relative residuals, not accuracy bounds on historical orbits.
 """
 import argparse
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
 
-from common import MANIFEST, configure, digest, identity
+from common import DE441_SHA256, MANIFEST, configure, digest, identity, select_data
 from planetary_states import AU_KM, CHAINS, clocks, observed_calls, residuals, spk_state
 
-KERNEL = '9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5'
 CORE = 'extended_core.leb2'
 ERAS = ((1721425.5, 1900000.), (1900000., 2100000.), (2100000., 2400000.),
         (2506333., 2817152.5))
@@ -52,12 +50,9 @@ def main():
         source = data/'de441.bsp'
         shutil.copyfile(args.data/'leb'/CORE, core)
         shutil.copyfile(args.data/'de441.bsp', source)
-        if digest(core) != pin or digest(source) != KERNEL:
+        if digest(core) != pin or digest(source) != DE441_SHA256:
             raise ValueError('unexpected extended input identity')
-        from common import clear_engine_environment
-        clear_engine_environment()
-        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(data/'absent.toml'),
-                          LIBEPHEMERIS_ENV_FILE=str(data/'absent.env'))
+        select_data(data)
         import libephemeris as lib
         configure(lib, 'leb', 'extended')
         lib.set_leb_file(str(core))
@@ -80,7 +75,7 @@ def main():
                     result = observed_calls(lib, epochs, body, flags, 'leb') * AU_KM
                     rows.append(dict(domain=[start, stop], body=body, target=chain[-1][1], count=len(epochs),
                                      **residuals(result, reference, epochs)))
-        print(json.dumps(dict(kind='measurement', seed=901864, orbit_sha256=KERNEL, core_sha256=pin,
+        print(json.dumps(dict(kind='measurement', seed=901864, orbit_sha256=DE441_SHA256, core_sha256=pin,
                               extension_sha256=identity()['extension_sha256'], flags=flags,
                               versions=[lib.__version__, erfa.__version__, jplephem.__version__, np.__version__],
                               rows=rows), allow_nan=False))

@@ -1,47 +1,32 @@
 # Explicit local LEB groups
 
-The bundled base image and the data-v4 download manifest remain immutable.
-This release adds a local construction and selection path; it does not publish
-new data assets or change automatic discovery. The separate
-`core/data/leb2/local-groups-v1.json` identifies compatible local groups.
+Choose a group from `core/data/leb2/local-groups-v1.json` and select its core
+explicitly. The bundled base, public data-v4 downloads and automatic discovery
+are unchanged. Older runtimes cannot authenticate these groups or read C1 nodes.
 
 ## Scientific contract
 
-The C1 node image contains a degree-14, eight-day, lossless Chebyshev curve
-of the osculating ascending node in the mean ecliptic of date (longitude,
-zero latitude and conic radius). Its speed is the derivative of that same
-curve per TT day. The reference uses DE440s / DE440 / DE441, the Vondrák
-long-term precession frame, and the declared Circular 179 clock. The existing
-stored conic gravitational-parameter convention is retained. It is not an
-independent fit of speed to a different position. Shared endpoints constrain
-value and tangent. See `tools/bench/node_curve_generate.py` and
-`tools/bench/node_tier_reference_trial.py`.
+**True node.** Each eight-day segment stores a lossless degree-14 Chebyshev
+curve in the mean ecliptic of date with longitude, zero latitude and conic
+radius. Adjacent segments share value and tangent. Rates are derivatives per
+TT day. The model retains the stored gravitational parameter and uses
+DE440s, DE440 or DE441, Vondrák precession and the Circular 179 clock. See
+`tools/bench/node_curve_generate.py` and `tools/bench/node_tier_reference_trial.py`.
+The extended curve uses inward TT endpoints of the geometric source.
 
-Coordinate type 5 is specific to the true osculating node in the mean ecliptic;
-old readers cannot serve it as the previous true-ecliptic channel. Rust raw
-geometric states retain the exact channel via `GeometricState::coord_type()`:
-`COORD_NODE_MEAN` (5) identifies this mean-ecliptic curve, while `frame()`
-continues to return the existing `StateFrame::EclipticDirect` coordinate
-family. Existing exhaustive matches over the five `StateFrame` variants
-remain valid. The callback-free lunar node/apse reducer converts to true
-ecliptic only when requested. The selected group's original
-nutation series supplies the true-frame correction and its derivative.
-The radius is from the same C1 curve. The original data-v4 channel remains
-unchanged when no local group is selected. All accuracy statements here
-concern numerical fidelity to the specified model, not physical uncertainties
-of the lunar orbit at remote epochs.
+Rust exposes `COORD_NODE_MEAN` (5) through `GeometricState::coord_type()`.
+`frame()` still returns `StateFrame::EclipticDirect`, preserving exhaustive
+matches over the five variants. The lunar node/apse reducer applies the
+selected group's nutation and derivative only for true-frame requests.
 
-The optional extended main-belt image contains Ceres, Pallas, Juno and Vesta
-from SB441-N16 plus the corresponding DE441 Sun on TT JD 1721424.5 to
-2817154.5. Chiron's original coefficients and domain are retained. This is
-geometric coverage, not a promise of a valid apparent place or event at the
-edge. Apparent places and rates also require emission and derivative support.
-Forced `leb` permits the Keplerian fallback
-only with strict precision disabled for explicit local groups; strict mode
-preserves the original support failure. `auto` may attempt another provider
-and report `NetworkSealedError` when no usable local support is available. Check actual trace and not only geometric coverage.
-A heliocentric crossing in the selected main-belt group must remain
-within its stored bounds and satisfy the angular residual criterion.
+**Main belt.** The extended companion combines SB441-N16 and the DE441 Sun
+for Ceres, Pallas, Juno and Vesta over TT JD 1721424.5–2817154.5. Chiron
+retains its coefficients and domain. Apparent places and rates also require
+emission and derivative support. After group admission, forced `leb` allows
+Keplerian fallback only with strict precision disabled. Strict mode preserves
+the support error. A stored heliocentric crossing must stay in bounds and
+meet the angular residual criterion. `auto` may try another provider and
+raise `NetworkSealedError` if no local provider can serve the request.
 
 ## Construction and selection
 
@@ -58,9 +43,8 @@ python -m tools.local_leb.local_groups stage \
     --node /path/to/node.leb2 --output /path/to/new-group
 ```
 
-The writer verifies the declared image identity; staging copies and validates
-every member before making the complete directory available. Unsupported
-outputs are not silently admitted. Select the staged primary explicitly:
+The writer verifies the image identity. Staging copies and validates every
+member before exposing the directory. Select the staged core explicitly.
 
 ```python
 import libephemeris as eph
@@ -71,33 +55,22 @@ eph.set_precision_tier("base")
 eph.set_leb_file("/path/to/new-group/base_v4_node_c1_v1_core.leb2")
 ```
 
-In `get_leb_inventory()`, `ready` means the inventory contains at least one
-image with a readable index; `reviewed` is a per-file identity check. Neither field
-on its own proves that a particular local group was admitted. After selecting
-its primary, check the live inventory for the complete expected set of
-reviewed members and no admission error. Use `get_body_coverage()` and call
-traces to verify which file actually serves the body and epoch. The node
-overlay is attached first and owns body 11; all other bodies retain their
-original file owner except for the explicitly replaced belt companion. Selecting a named member
-instead of the group's primary or mixing old and new members is rejected.
-A failure to admit the declared group is a configuration/data error, even in
-Auto: no partial group is served in its place. After successful admission,
-a single request outside the selected body's apparent support follows the
-ordinary provider and strict-precision policies described above.
-An older runtime does not authenticate these group identities or recognize
-the C1 overlay; copying the images to it does not enable the new node
-accuracy. Select the original data-v4 core to restore the legacy group in the
-same process. Each process hashes all members on first admission. Budget for
-a full sequential read of the group. The indexed reader requires immutable
-file contents for the lifetime of the open inode. Stage replacements in a
-new directory and select the new primary instead of editing files in place.
+Use the matching tier and group name for medium and extended. The extended
+belt group requires the [main-belt image](../tools/local_leb/main-belt-study.md)
+via `--belt`. The combined group takes both `--node` and `--belt`.
 
-For medium and extended, use the matching tier and group name from the local
-manifest. The main-belt-only extended group requires `--belt` with the image
-constructed by the [main-belt recipe](../tools/local_leb/main-belt-study.md); the combined
-extended group requires both `--node` and `--belt`. Neither implies a hosted
-asset or a change to the existing download service.
+## Verify and replace a group
 
-The extended curve uses inward TT endpoints of the geometric source.
-See the [qualification procedures](../tools/bench/scientific-qualification.md)
-for holdout, join and installed-wheel checks.
+In `get_leb_inventory()`, `ready` means at least one index is readable.
+Check that every expected member is present and `reviewed`, with no admission
+error. Mixed sets or a non-core primary fail even in Auto. The node overlay
+comes first and owns body 11. Only the belt companion can replace another
+owner. Check `get_body_coverage()` and the call trace for each body and epoch.
+
+Each process hashes all members on first admission. Keep indexed files
+immutable while open and stage replacements in a new directory. To roll
+back, select the original data-v4 core in the same process.
+
+The [qualification procedures](../tools/bench/scientific-qualification.md)
+measure numerical agreement with the models. Physical uncertainty at remote
+epochs remains outside their scope.

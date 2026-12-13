@@ -5,7 +5,6 @@ Uses the authenticated force-model IVP anchored at the common reception PV,
 raw Earth/site samples, and independent DE440 deflector states. No served
 angular velocity is used in construction. This is not absolute orbit truth.
 """
-from common import SITE
 import argparse
 import json
 import math
@@ -17,7 +16,7 @@ from jplephem.spk import SPK
 from numpy.polynomial import chebyshev as cheb
 
 from node_tier_reference_trial import clock
-from scientific_check import digest
+from common import SITE, digest
 
 AU = 149597870700.
 C = 173.1446326846693
@@ -72,21 +71,32 @@ def spherical(v):
     return np.array([math.degrees(math.atan2(y,x))%360, math.degrees(math.atan2(z,math.hypot(x,y))), norm(v)])
 
 
+def planetary_deflection(kernel, ray, observer, tt, offset):
+    """Finite-distance deflection by the Sun, Jupiter and Saturn in ICRF."""
+    radius = norm(ray)
+    delay = radius / C
+    apparent = ray.copy()
+    for target, mass_ratio in ((10, 1.), (5, 1047.3486), (6, 3497.898)):
+        direction = apparent / radius
+        relative = deflector_state(kernel, target, tt, offset) - observer
+        closest = np.clip(np.dot(direction, relative) / C, 0., delay)
+        pe = observer - deflector_state(kernel, target, tt, offset - float(closest))
+        pq = apparent + pe
+        em, qm = norm(pe), norm(pq)
+        if qm == 0 or em < .01:
+            continue
+        e, q = pe / em, pq / qm
+        dot = np.dot(e, direction)
+        if abs(dot) > .99999999999:
+            continue
+        scale = PPN / mass_ratio / em / max(1 + np.dot(q, e), 1e-6 / max(1., em**2))
+        apparent = apparent + radius * scale * (np.dot(direction, q) * e - dot * q)
+    return apparent
+
+
 def bend(kernel, ray, observer, site, tt, offset, limb_branch, branch_log, *, planets=True):
-    distance=radius=norm(ray);delay=radius/C
-    apparent=ray.copy()
-    deflectors = ((10,1.),(5,1047.3486),(6,3497.898)) if planets else ()
-    for target,rmass in deflectors:
-        p=apparent/radius
-        closest=np.clip(np.dot(p,deflector_state(kernel,target,tt,offset)-observer)/C,0.,delay)
-        pe=observer-deflector_state(kernel,target,tt,offset-float(closest))
-        pq=apparent+pe; emag=norm(pe);qmag=norm(pq)
-        if qmag==0 or emag<.01:continue
-        e=pe/emag;q=pq/qmag
-        edotp=np.dot(e,p)
-        if abs(edotp)>.99999999999:continue
-        scale=PPN/rmass/emag/max(1+np.dot(q,e),1e-6/max(1.,emag**2))
-        apparent=apparent+radius*scale*(np.dot(p,q)*e-edotp*q)
+    distance = norm(ray)
+    apparent = planetary_deflection(kernel, ray, observer, tt, offset) if planets else ray
     if site is None:
         return apparent * (distance/norm(apparent))
     radius=norm(apparent);p=apparent/radius

@@ -63,6 +63,14 @@ ASSIST_INPUTS = {
 }
 
 
+def probe_environment(root, **settings):
+    """Use only the data and engine configuration selected for this subprocess."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LIBEPHEMERIS_') and k != 'ASSIST_DIR'}
+    env.update(LIBEPHEMERIS_DATA_DIR=str(root), LIBEPHEMERIS_CONFIG=str(root/'absent.toml'),
+               LIBEPHEMERIS_ENV_FILE=str(root/'absent.env'), **settings)
+    return env
+
+
 def assist_environment(tmp_path):
     """Give each installed-wheel test private copies of the pinned inputs."""
     import shutil
@@ -76,8 +84,5 @@ def assist_environment(tmp_path):
         shutil.copyfile(source, target)
         with target.open('rb') as stream:
             assert hashlib.file_digest(stream, 'sha256').hexdigest() == sha
-    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(ASSIST_DIR=str(tmp_path/'assist'), LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
-    env.update(HOME=str(tmp_path), USERPROFILE=str(tmp_path))
-    return env
+    return probe_environment(tmp_path, ASSIST_DIR=str(tmp_path/'assist'),
+                             HOME=str(tmp_path), USERPROFILE=str(tmp_path))

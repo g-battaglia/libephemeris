@@ -12,9 +12,9 @@ import numpy as np
 import erfa
 from jplephem.spk import SPK
 
-from common import configure, SITE, KERNELS
+from common import SITE, KERNELS
 from check_rotation_capture import decode
-from extract_full_changed_rows import replay_inputs, replay_options
+from extract_full_changed_rows import replay_context, replay_inputs, replay_options
 from node_tier_reference_trial import clock
 from check_fast_arc_projection import bend, norm, site_state, deflector_state, AU, C
 
@@ -43,15 +43,13 @@ with replay_inputs(replay_options(__doc__).parse_args()) as (e, data, assist, bu
         if cfg != (mode, tier):
             if kernel:
                 kernel.close()
-            configure(e, mode, tier)
-            ctx = e.EphemerisContext(str(data), KERNELS[tier])
-            ctx.set_topo(*SITE)
+            ctx = replay_context(e, data, mode, tier)
             kernel = SPK.open(data / KERNELS[tier])
             cfg = (mode, tier)
-        isctx = api.startswith("context.")
+        engine = ctx if api.startswith("context.") else e
         isut = api.endswith("_ut")
-        fn = getattr(ctx, api.removeprefix("context.")) if isctx else getattr(e, api)
-        calc_tt = ctx.calc if isctx else e.calc
+        fn = getattr(engine, api.removeprefix("context."))
+        calc_tt = engine.calc
 
         def call(t, f, func=fn):
             token = e.start_tracing()
@@ -62,7 +60,7 @@ with replay_inputs(replay_options(__doc__).parse_args()) as (e, data, assist, bu
             finally:
                 token.reset()
 
-        ts = ctx.get_timescale() if isctx else e.get_timescale()
+        ts = engine.get_timescale()
         tt = sum(ts.ut1_jd(epoch)) if isut else epoch
         # Derive UT from the same declared clock mapping for independent site input.
         ut = epoch if isut else tt - e.deltat(tt)

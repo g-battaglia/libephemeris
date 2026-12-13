@@ -1,6 +1,5 @@
 """The native-only node stencil must not change the stored edge policy."""
 import hashlib
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -35,7 +34,7 @@ def probe(path):
 
 def test_stored_node_edge(tmp_path):
     import pytest
-    from data_paths import DATA_ROOT
+    from data_paths import CURRENT_CORE_SHA256, DATA_ROOT, probe_environment
     source = DATA_ROOT/'leb/base_core.leb2'
     if not source.is_file():
         pytest.skip('optional data-v4 base core not present')
@@ -43,10 +42,8 @@ def test_stored_node_edge(tmp_path):
     target.parent.mkdir()
     shutil.copyfile(source, target)
     with target.open('rb') as stream:
-        assert hashlib.file_digest(stream, 'sha256').hexdigest() == 'b891de02f82b68346046da67389fd3713aa81ab299287c632cb20cc396397964'
-    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
+        assert hashlib.file_digest(stream, 'sha256').hexdigest() == CURRENT_CORE_SHA256
+    env = probe_environment(tmp_path)
     subprocess.run([sys.executable, '-I', str(Path(__file__).resolve()), str(target)], env=env, check=True)
 
 
@@ -80,12 +77,10 @@ def native_edges():
 
 def test_native_node_edges():
     import pytest
-    from data_paths import DATA_ROOT
+    from data_paths import DATA_ROOT, probe_environment
     if not all((DATA_ROOT / kernel).is_file() for kernel in ('de440s.bsp', 'de440.bsp')):
         pytest.skip('requires DE440s and DE440')
-    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(DATA_ROOT), LIBEPHEMERIS_CONFIG=str(DATA_ROOT/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(DATA_ROOT/'absent.env'))
+    env = probe_environment(DATA_ROOT)
     subprocess.run([sys.executable, '-I', str(Path(__file__).resolve())], env=env, check=True)
 
 

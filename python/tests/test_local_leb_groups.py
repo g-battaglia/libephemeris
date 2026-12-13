@@ -5,7 +5,6 @@ base_v4_node_c1_v1 and extended_v4_node_c1_belt_v1 directories. The generated
 assets are optional test inputs, never downloaded by this suite.
 """
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
@@ -165,7 +164,7 @@ def probe(directory, tier, kind):
 
 
 def test_legacy_belt_crossing_does_not_substitute_keplerian_root():
-    from data_paths import DATA_ROOT
+    from data_paths import DATA_ROOT, probe_environment
     primary = DATA_ROOT / 'leb/base_core.leb2'
     companion = DATA_ROOT / 'leb/base_asteroids.leb2'
     if not primary.is_file() or not companion.is_file():
@@ -195,9 +194,7 @@ for body in (e.CERES, 10001):
         continue
     raise AssertionError('a Keplerian fallback must not supply a stored-domain event')
 '''
-    env = {k:v for k,v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(DATA_ROOT), LIBEPHEMERIS_CONFIG=str(DATA_ROOT/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(DATA_ROOT/'absent.env'))
+    env = probe_environment(DATA_ROOT)
     subprocess.run([sys.executable, '-I', '-c', script, str(primary)], env=env, check=True)
 
 
@@ -206,10 +203,10 @@ for body in (e.CERES, 10001):
                                   'BASE_V4_NODE_C1_V1_CORE.LEB2',
                                   'base_v4_node_c1_v1_node.leb2'])
 def test_invalid_explicit_group_is_not_partially_served(tmp_path, mode, name):
+    from data_paths import DATA_ROOT, probe_environment
     # No generated fixture required: a recognised name alone grants no trust.
     # Even when the primary cannot be opened, inventory remains diagnostic.
     if mode == 'auto':
-        from data_paths import DATA_ROOT
         kernel = DATA_ROOT / 'de440.bsp'
         if kernel.is_file():
             shutil.copyfile(kernel, tmp_path/'de440.bsp')
@@ -231,9 +228,7 @@ except e.Error:
 else:
     raise AssertionError('invalid group produced a position')
 '''
-    env = {k: v for k, v in os.environ.items() if not k.startswith('LIBEPHEMERIS_') and k != 'ASSIST_DIR'}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(tmp_path), LIBEPHEMERIS_CONFIG=str(tmp_path/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(tmp_path/'absent.env'))
+    env = probe_environment(tmp_path)
     subprocess.run([sys.executable, '-I', '-c', script, str(primary), mode], env=env, check=True)
 
 
@@ -245,10 +240,9 @@ def fixture_root(group):
 
 
 def run_probe(directory, tier, mode, kind):
-    env = {key: value for key, value in os.environ.items() if not key.startswith('LIBEPHEMERIS_')}
-    env.update(LIBEPHEMERIS_DATA_DIR=str(directory), LIBEPHEMERIS_CONFIG=str(directory/'absent.toml'),
-               LIBEPHEMERIS_ENV_FILE=str(directory/'absent.env'), LIBEPHEMERIS_LEB_READER=mode,
-               LIBEPHEMERIS_NETWORK_POLICY='sealed', LIBEPHEMERIS_AUTO_SPK_DOWNLOAD='false')
+    from data_paths import probe_environment
+    env = probe_environment(directory, LIBEPHEMERIS_LEB_READER=mode,
+                            LIBEPHEMERIS_NETWORK_POLICY='sealed', LIBEPHEMERIS_AUTO_SPK_DOWNLOAD='false')
     subprocess.run([sys.executable, '-I', str(Path(__file__).resolve()), str(directory), tier, kind],
                    env=env, check=True)
 

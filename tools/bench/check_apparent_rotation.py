@@ -4,14 +4,13 @@ import argparse
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import shutil
 import struct
 import tempfile
 import warnings
 
-from common import configure, digest, identity
+from common import configure, digest, identity, select_data
 from horizon_rotation import expected
 
 BASE_SHA = 'b891de02f82b68346046da67389fd3713aa81ab299287c632cb20cc396397964'
@@ -94,10 +93,7 @@ def main():
         shutil.copyfile(args.data/'leb/base_core.leb2', core)
         if digest(core) != BASE_SHA:
             raise ValueError('unexpected base core')
-        from common import clear_engine_environment
-        clear_engine_environment()
-        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(root), LIBEPHEMERIS_CONFIG=str(root/'absent.toml'),
-                          LIBEPHEMERIS_ENV_FILE=str(root/'absent.env'))
+        select_data(root)
         import libephemeris as lib
         configure(lib, 'leb', 'base')
         lib.set_leb_file(str(core))

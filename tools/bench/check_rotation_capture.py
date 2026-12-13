@@ -16,7 +16,7 @@ from pathlib import Path
 import struct
 import tempfile
 
-from bitdiff import outcome, PROFILES, SEED, requests, encode, dump
+from bitdiff import outcome, SCALAR_POSITIONS, PROFILES, SEED, requests, encode, dump
 from check_apparent_rotation import PUBLISHED, check
 from common import configure, identity, prepare, prepare_assist, digest, SITE, KERNELS
 from horizon_rotation import APIS, expected
@@ -261,7 +261,7 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
         # replay. The legacy unframed tangent and angular place are required
         # to stay unchanged; only its two projected angular rates may differ.
         if (node_data is not None and (mode in ('leb', 'auto') or native_nodes)
-                and api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut')
+                and api in SCALAR_POSITIONS
                 and 'value' in old):
             epoch, body, flags = decode(params)
             if (body == lib.TRUE_NODE and flags & lib.FLG_SPEED

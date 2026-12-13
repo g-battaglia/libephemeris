@@ -32,6 +32,7 @@ KERNEL_PINS = {
     "de440.bsp": "a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5",
     SATELLITE_KERNEL: "419eb90ad2ce723f8f61e2416c2ce9f01307de51d492ba268926a30cdf359bc0",
 }
+DE441_SHA256 = "9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5"
 ASSIST_PINS = {
     "linux_p1550p2650.440": "29915576d0a6555766b99485ac3056ee415e86df4fce282611c31afb329ad062",
     "sb441-n16.bsp": "919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90",
@@ -147,6 +148,37 @@ def select_data(data, reader=None, *, assist=False):
             raise ValueError('invalid reader policy')
         settings['LIBEPHEMERIS_LEB_READER'] = reader
     os.environ.update(settings)
+
+
+def assist_reference(data):
+    """Authenticate the three projection inputs before importing the installed engine."""
+    inputs = {"de440.bsp": KERNEL_PINS["de440.bsp"]}
+    for name in ("sb441-n16.bsp", "linux_p1550p2650.440"):
+        inputs[f"assist/{name}"] = ASSIST_PINS[name]
+    for name, sha in inputs.items():
+        if digest(data / name) != sha:
+            raise ValueError(f"unexpected input identity: {name}")
+    select_data(data, assist=True)
+    import libephemeris as eph
+
+    eph.set_network_policy("sealed")
+    eph.set_auto_spk_download(False)
+    eph.set_calc_mode("skyfield")
+    eph.set_precision_tier("medium")
+    eph.set_iers_delta_t_enabled(False)
+    return eph, inputs
+
+
+def assist_state(eph, tt, body, flags):
+    token = eph.start_tracing()
+    try:
+        state, returned = eph.calc(tt, body, flags)
+        assert eph.get_trace_results().get(body) == "ASSIST"
+        assert returned & flags == flags and all(map(math.isfinite, state))
+        assert eph.calc(tt, body, flags & ~eph.FLG_SPEED)[0][:3] == state[:3]
+        return state
+    finally:
+        token.reset()
 
 
 def local_primary(path, reader):

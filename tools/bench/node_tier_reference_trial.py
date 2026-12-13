@@ -12,13 +12,14 @@ from pathlib import Path
 import erfa
 import numpy as np
 from jplephem.spk import SPK
-from scientific_check import digest, orbit, summary
+from common import DE441_SHA256, KERNEL_PINS, digest
+from scientific_check import orbit, summary
 
 
 PINS = {
-    'base': ('de440s.bsp', 'c1c7feeab882263fc493a9d5a5b2ddd71b54826cdf65d8d17a76126b260a49f2', (2396757.5,2506332.5)),
-    'medium': ('de440.bsp', 'a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5', (2287184.5,2688953.5)),
-    'extended': ('de441.bsp', '9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5', (-3100015.5,8000016.5)),
+    'base': ('de440s.bsp', KERNEL_PINS['de440s.bsp'], (2396757.5,2506332.5)),
+    'medium': ('de440.bsp', KERNEL_PINS['de440.bsp'], (2287184.5,2688953.5)),
+    'extended': ('de441.bsp', DE441_SHA256, (-3100015.5,8000016.5)),
 }
 
 

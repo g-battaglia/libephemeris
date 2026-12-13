@@ -12,7 +12,7 @@ import gzip
 import json
 from pathlib import Path
 
-from bitdiff import outcome
+from bitdiff import SCALAR_POSITIONS, traced_outcome
 from check_rotation_capture import canonical_requests, decode, verified_profile
 from common import configure, dump, identity, SITE, digest, local_primary
 
@@ -38,16 +38,6 @@ def group_context(eph, primary):
     return ctx
 
 
-def served(eph, ctx, api, params):
-    owner = ctx if api.startswith('context.') else eph
-    fn = getattr(owner, api.removeprefix('context.'))
-    token = eph.start_tracing()
-    try:
-        return outcome(fn, params), eph.get_trace_results()
-    finally:
-        token.reset()
-
-
 def check_changed_rows(packet, evaluate):
     """Authenticate the actual changed results, including positions without speed."""
     rows = packet['rows']
@@ -57,7 +47,7 @@ def check_changed_rows(packet, evaluate):
     previous = -1
     for old, new in rows:
         mode, tier, index, api, params, result, trace = new
-        if (api not in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut')
+        if (api not in SCALAR_POSITIONS
                 or (mode, tier) != (packet['mode'], packet['tier'])
                 or not previous < index < packet['count'] or dump(old[:5]) != dump(new[:5])):
             raise ValueError('invalid changed request')
@@ -86,7 +76,7 @@ def replay_group(args):
     configure(eph, packet['mode'], args.tier)
     eph.set_leb_file(str(primary))
     ctx = group_context(eph, primary)
-    check_changed_rows(packet, lambda api, params: served(eph, ctx, api, params))
+    check_changed_rows(packet, lambda api, params: traced_outcome(eph, ctx, api, params))
     return eph, ctx, packet
 
 
@@ -130,7 +120,7 @@ def main():
                     'input_spec':spec,'inventory':inventory,'owners':owners}), file=output)
         for row in source_requests(source, spec, args.mode, args.tier):
             api=row[3]; params=decode(row[4]); assert row[2]==count
-            result, trace = served(eph, ctx, api, params)
+            result, trace = traced_outcome(eph, ctx, api, params)
             print(dump([*row[:5],result,trace]), file=output)
             count+=1
         expected=header['spec']['expected_count']//len(header['spec']['matrix'])

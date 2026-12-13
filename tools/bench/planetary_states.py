@@ -3,12 +3,11 @@
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import tempfile
 
-from common import KERNEL_PINS, MANIFEST, configure, digest, identity
+from common import KERNEL_PINS, MANIFEST, configure, digest, identity, select_data
 from scientific_check import summary
 
 AU_KM = 149597870.7  # IAU 2012 resolution B2 (exact)
@@ -156,10 +155,7 @@ def main():
             shutil.copyfile(work/CENTERS, data/CENTERS)
             if digest(data/CENTERS) != hashes[CENTERS]:
                 raise ValueError('unexpected staged center digest')
-        from common import clear_engine_environment
-        clear_engine_environment()
-        os.environ.update(LIBEPHEMERIS_DATA_DIR=str(data), LIBEPHEMERIS_CONFIG=str(work/'absent.toml'),
-                          LIBEPHEMERIS_ENV_FILE=str(work/'absent.env'))
+        select_data(data)
         import libephemeris as lib
         import erfa
         import jplephem

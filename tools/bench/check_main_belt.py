@@ -7,13 +7,10 @@ from pathlib import Path
 import shutil
 import tempfile
 
-DE441 = '9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5'
-N16 = '919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90'
+from common import ASSIST_PINS, DE441_SHA256 as DE441, ROOT, digest, select_data
+
+N16 = ASSIST_PINS["sb441-n16.bsp"]
 START, END = 1721424.5, 2817154.5  # TT; guard both civil endpoints.
-
-
-from common import ROOT, clear_engine_environment, digest
-
 LOCAL_GROUPS = ROOT / 'core/data/leb2/local-groups-v1.json'
 
 
@@ -76,12 +73,9 @@ def snapshot_inputs(args, directory):
 
 def configure_raw_reader(directory):
     reader = os.environ.get('LIBEPHEMERIS_LEB_READER')
-    clear_engine_environment()
+    select_data(directory)
     if reader is not None:
         os.environ['LIBEPHEMERIS_LEB_READER'] = reader
-    os.environ.update(LIBEPHEMERIS_DATA_DIR=str(directory),
-                      LIBEPHEMERIS_CONFIG=str(directory / 'absent.toml'),
-                      LIBEPHEMERIS_ENV_FILE=str(directory / 'absent.env'))
 
 
 def evaluate(args):

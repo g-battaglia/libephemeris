@@ -1,73 +1,49 @@
 # Scientific qualification of the 4.2.0 models
 
-The numerical checks below measure fidelity to declared models and the
-selected data. They do not establish observational uncertainty or a
-universal error bound. See [reproduction](scientific-qualification.md)
-for the independent references and [local groups](../../docs/local-leb-groups.md)
-for explicit data selection.
+These limits measure agreement with the specified models and data. They do
+not quantify observational uncertainty. See the [reproduction commands](scientific-qualification.md)
+and [local group selection](../../docs/local-leb-groups.md).
 
 ## Apparent rotation and lunar node
 
-The apparent time model includes the IERS complementary equation-of-the-
-equinoxes terms at observation TT. The epoch-independent principal-term
-API is unchanged. The native geometric true-node rate uses a dyadic TT
-stencil; the ordinary stored data-v4 rate and geometry reconstructed from
-interpolated legacy LEB vectors retain the historical 0.05-day stencil.
+Apparent time uses IERS complementary terms at observation TT. The principal
+term API is unchanged. Native true-node rates use a dyadic TT stencil.
+Both legacy LEB angular channels and reconstructed legacy vectors retain
+the 0.05-day stencil.
 
-An optional local C1 curve represents the true osculating node in the mean
-ecliptic of date, with its radius and derivative derived from the same
-polynomial. It is not the analytical MEAN_NODE (body 10). The selected
-nutation feed supplies both its value and derivative. Numerical qualifications
-include every curve join and adjacent binary64 epoch, the codec in both
-reader modes, 10,000 independent true-frame epochs per tier and modern
-reversal brackets. The requested rate limits are p95 2e-5 and maximum
-6e-5 arcsec/TT day. The old data-v4 angular channel does not inherit these
-accuracy statements.
+The C1 limits apply only to the mean-ecliptic curve of the osculating node
+(body 11). The analytical mean node is body 10. Check all joins and adjacent
+binary64 epochs, both readers, 10,000 independent true-frame epochs per tier
+and modern reversals. The rate limits in arcsec/TT day are 2e-5 at p95 and
+6e-5 at maximum.
 
 ## Numerical minor-body projection
 
-The apparent-place pipeline differentiates a finite-emission ray in a common
-inertial frame, then evaluates deflection, aberration and the requested frame
-on its local tangent. The geometric TRUEPOS path differentiates the relative
-held ray directly without differencing AU-sized absolute positions. The
-reference `check_fast_arc_projection.py` reconstructs continuous relative
-motion from an independently discretized local IVP and evaluates the
-reception geometry and apparent projection. Its common reception anchor
-distinguishes projection error from whole-orbit error. The derivative of
-a smooth support branch is not the derivative of a deflection-policy jump.
-`check_pallas_projection.py` uses the directly evaluated archived JPL
-polynomials for the two solar-conjunction cases. `check_fast_arc_forces.py`
-checks selected force equations on common authenticated source states.
+The apparent path differentiates the finite-emission ray, then applies
+deflection, aberration and frame motion on its smooth branch. A policy jump
+has no smooth derivative. TRUEPOS uses the relative held ray directly.
 
-The fast-arc projection gates are 0.00025 arcsec/day for independent reference
-resolution and 0.001 arcsec/day for the two angular-rate residuals. Use actual
-provider traces, both speed and no-speed centers, and retain the original
-scalar-integration controls. An orbit discretization comparison with the
-same force terms is not an independent observational orbit fit.
+| Reference | Scope |
+| --- | --- |
+| `check_fast_arc_projection.py` | Independent local integration with a shared reception anchor. The resolution limit is 0.00025 arcsec/day and both angular-rate residuals must stay within 0.001 arcsec/day. |
+| `check_pallas_projection.py` | Direct JPL polynomial evaluation at two solar-conjunction epochs. |
+| `check_fast_arc_forces.py` | Selected force equations at common authenticated states. |
+
+Keep the scalar integration controls, provider traces and centers with and
+without speed. The shared anchor isolates projection error from orbit error.
 
 ## Expanded main-belt trajectories and delivery
 
-The optional extended companion follows SB441-N16 heliocentric trajectories
-plus the DE441 Sun, retaining Chiron's original coefficients and bounds.
-Independent raw-vector tests enforce relative errors of 1e-8 in position and
-1e-6 in rate; seam, endpoint and nextafter samples exercise the actual stored
-representation. Geometric coverage is distinct from the support required by
-light time, derivatives and events. A sealed crossing within a stored body's
-coverage cannot use a Keplerian fallback as an event root.
-
-The explicit local group validates the full ordered set before attaching
-images, and can share indexed-reader resources across its members. Admission
-hashes every member; large groups therefore incur a first-use I/O cost.
-No updated binary asset or automatic data-selection rule is implied by
-these local construction instructions.
+Test raw vectors against SB441-N16 plus the DE441 Sun at endpoints, seams
+and adjacent epochs. Relative limits are 1e-8 for position and 1e-6 for rate.
+Check Chiron against its released coefficients and bounds. Forced stored
+crossings must reject Keplerian roots. Verify ordered group admission and
+indexed resource sharing, including the initial cost of hashing every member.
 
 ## Differential comparison
 
-The published 4.0.0 archive is a fixed control for rotation qualification.
-Strict bitwise capture and numerical attribution are distinct receipts. The
-canonical corpus reuses identical requests and records actual provider,
-flags, warnings and result types. Full numerical minor-body profiles
-explicitly stage the authenticated ASSIST force files. Local data-group
-comparisons select the complete group and check alias equality, outcome
-kind, row count and terminal trailer. A successful capture or sampled
-numeric gate is not evidence for all other configurations or platforms.
+Keep the fixed 4.0.0 control, strict bitwise capture and numerical attribution
+receipts separately. Authenticate the ASSIST force files and retain the
+canonical requests, providers, flags, warnings and result types. For local
+groups check membership, aliases, outcomes, row counts and trailers.
+Report each tested configuration and platform separately.

@@ -13,6 +13,7 @@ import json
 from pathlib import Path, PureWindowsPath
 import re
 
+from bitdiff import SCALAR_POSITIONS
 from check_rotation_capture import canonical_requests, decode, position_result, verified_profile
 from common import ROOT, dump
 
@@ -122,16 +123,16 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
                 raise ValueError('noncanonical request')
             count += 1
             api = x[3]
-            params = decode(x[4])
-            body = params[1] if api in ('calc', 'calc_ut', 'context.calc', 'context.calc_ut') else None
-            if body is not None:
-                for row in (x, y):
-                    if 'value' in row[5]:
-                        position_result(row[5])
+            body = None
+            if api in SCALAR_POSITIONS:
+                epoch, body, flags = decode(x[4])
+                old_flags, new_flags = (
+                    position_result(row[5])[1] if 'value' in row[5] else None for row in (x, y)
+                )
             if belt and body == 17:
-                ceres[(api, params[0], params[2])] = (x[5], y[5], x[6].get('17'), y[6].get('17'))
+                ceres[(api, epoch, flags)] = (x[5], y[5], x[6].get('17'), y[6].get('17'))
             alias = belt and body == 10001
-            if alias and ceres.get((api, params[0], params[2])) != (x[5], y[5], x[6].get('10001'), y[6].get('10001')):
+            if alias and ceres.get((api, epoch, flags)) != (x[5], y[5], x[6].get('10001'), y[6].get('10001')):
                 failures.append({'index': x[2], 'api': api, 'reason': 'alias differs from named Ceres'})
             if dump(x[5:]) == dump(y[5:]):
                 continue
@@ -146,11 +147,8 @@ def compare(old: Path, new: Path, *, node: bool, belt: bool) -> dict:
             if 'error' in x[5] and x[5] != y[5]:
                 failures.append({'index': x[2], 'api': api, 'reason': 'unclassified error change'})
                 continue
-            if 'value' in x[5] and 'value' in y[5]:
-                before, old_flags = decode(x[5]['value'])
-                after, new_flags = decode(y[5]['value'])
-                if len(before) != 6 or len(after) != 6 or old_flags != new_flags:
-                    failures.append({'index': x[2], 'api': api, 'reason': 'unexpected result shape/flags'})
+            if old_flags != new_flags:
+                failures.append({'index': x[2], 'api': api, 'reason': 'unexpected result shape/flags'})
             # A new stored channel may replace the requested body's old
             # fallback, not the source of any auxiliary calculation. Compare
             # presence as well as values; deleting or adding a trace key is

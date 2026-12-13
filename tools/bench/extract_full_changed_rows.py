@@ -12,10 +12,18 @@ import gzip
 import json
 from pathlib import Path
 
-from common import digest, dump, identity
+from bitdiff import SCALAR_POSITIONS
+from common import KERNELS, SITE, configure, digest, dump, identity
 from check_rotation_capture import verified_profile, profile_configuration, canonical_requests, stage_capture
 from horizon_rotation import APIS
 from collections import Counter
+
+
+def replay_context(eph, data, mode, tier):
+    configure(eph, mode, tier)
+    ctx = eph.EphemerisContext(str(data), KERNELS[tier])
+    ctx.set_topo(*SITE)
+    return ctx
 
 
 def replay_options(description):
@@ -105,7 +113,7 @@ def extract(directory: Path) -> list:
                 if api not in APIS:
                     raise ValueError('unaccounted non-rotation change')
                 continue
-            if api not in {"calc", "calc_ut", "context.calc", "context.calc_ut"}:
+            if api not in SCALAR_POSITIONS:
                 raise ValueError(f"unexpected changed API: {api}")
             if key in seen:
                 raise ValueError("duplicate changed request")

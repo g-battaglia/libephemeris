@@ -16,8 +16,7 @@ import erfa
 import numpy as np
 
 from check_fast_arc_projection import derive, spherical
-from check_pallas_projection import PINS
-from scientific_check import digest
+from common import assist_reference, assist_state
 
 
 def obliquity(tt: float) -> float:
@@ -44,33 +43,15 @@ def main():
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--truepos", action="store_true", help="qualify the geometric rather than apparent ray")
     args = parser.parse_args()
-    root = args.data.resolve(strict=True)
-    for name, sha in PINS.items():
-        if digest(root / name) != sha:
-            raise ValueError(f"unexpected input identity: {name}")
-    from common import select_data
-    select_data(root, assist=True)
-    import libephemeris as eph
-
-    eph.set_network_policy("sealed")
-    eph.set_auto_spk_download(False)
-    eph.set_calc_mode("skyfield")
-    eph.set_precision_tier("medium")
-    eph.set_iers_delta_t_enabled(False)
+    eph, inputs = assist_reference(args.data.resolve(strict=True))
     eph.set_topo(151.2, -33.9, 42.0)
     rotation = erfa.rx(math.radians(84381.406 / 3600.0), np.eye(3))
     epochs = [2462240.0 + i / 80 for i in range(81)] + [2462240.45, 2462240.4534800546]
     rows = []
+
     def state(tt, flags):
-        token = eph.start_tracing()
-        try:
-            x, returned = eph.calc(tt, eph.APOPHIS, flags)
-            assert eph.get_trace_results().get(eph.APOPHIS) == "ASSIST"
-            assert returned & flags == flags and np.isfinite(x).all()
-            assert eph.calc(tt, eph.APOPHIS, flags & ~eph.FLG_SPEED)[0][:3] == x[:3]
-            return np.array(x)
-        finally:
-            token.reset()
+        return np.array(assist_state(eph, tt, eph.APOPHIS, flags))
+
     for center in (0, eph.FLG_TOPOCTR):
         for tt in epochs:
             base = eph.FLG_SPEED | center | (eph.FLG_TRUEPOS if args.truepos else 0)
@@ -87,7 +68,7 @@ def main():
             rows.append(dict(tt=tt, topocentric=bool(center), rotation_position_au=float(rotation_position_error),
                              rotation_rate_arcsec_day=float(rotation_rate_error), sidereal_reference_spread_arcsec_day=float(spread),
                              sidereal_rate_arcsec_day=float(residual)))
-    print(json.dumps(dict(inputs=PINS, truepos=args.truepos, rows=rows), indent=2, allow_nan=False))
+    print(json.dumps(dict(inputs=inputs, truepos=args.truepos, rows=rows), indent=2, allow_nan=False))
     assert all(r["rotation_position_au"] < 1e-15 and r["rotation_rate_arcsec_day"] < .001
                and r["sidereal_reference_spread_arcsec_day"] < .00025 and r["sidereal_rate_arcsec_day"] < .001 for r in rows)
 
