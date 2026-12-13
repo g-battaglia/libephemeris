@@ -1852,6 +1852,28 @@ pub fn finalize_output_flags(
     )
 }
 
+// Forward the original request to the ascending node. Re-normalizing its
+// implied SPEED would silently turn a SPEED3 request into ordinary SPEED.
+fn descending_node(
+    body: i32,
+    normalized: i32,
+    calculate: impl FnOnce(i32) -> Result<(PositionResult, i32)>,
+) -> Result<(PositionResult, i32)> {
+    let north = body.abs();
+    let previous = crate::trace::try_snapshot_record(north)?;
+    let (result, retflag) = match calculate(north) {
+        Ok(result) => result,
+        Err(error) => {
+            crate::trace::with_caught_error(&error, || {
+                crate::trace::try_restore_record(north, previous)
+            })?;
+            return Err(error);
+        }
+    };
+    crate::trace::try_record_alias(body, north, previous)?;
+    Ok((south_node_from_north(result, normalized), retflag))
+}
+
 /// Construct the descending-node antipode from the formatted ascending node.
 ///
 /// Cartesian output negates position and velocity. Spherical output adds a
@@ -2104,29 +2126,9 @@ fn calc_ut_flag_entry(
     // path (backend consistency), then the antipode map in the
     // normalized output representation.
     if planet == -MEAN_NODE || planet == -TRUE_NODE {
-        // Move the recursive ascending-node source record to the requested
-        // ascending/descending alias and restore the previous ascending record.
-        // Inactive tracing performs no publication.
-        let north = planet.abs();
-        let previous = crate::trace::try_snapshot_record(north)?;
-        let (north_result, retflag) = match calc_ut(engine, tjdut, north, norm_flags) {
-            Ok(result) => result,
-            Err(error) => {
-                crate::trace::with_caught_error(&error, || {
-                    crate::trace::try_restore_record(north, previous)
-                })?;
-                return Err(error);
-            }
-        };
-        crate::trace::try_record_alias(planet, north, previous)?;
-        return Ok((
-            south_node_from_north(north_result, norm_flags),
-            if prepared.is_some_and(|flags| flags.defer_echo) {
-                retflag
-            } else {
-                echo_request_bits(retflag, raw_flags)
-            },
-        ));
+        return descending_node(planet, norm_flags, |north| {
+            calc_ut_flag_entry(engine, tjdut, north, flags, prepared)
+        });
     }
     super::routing::with_native_trace_body(requested_planet, planet, || {
         let jd_tt = (engine.ut1_to_tt_jd)(tjdut)?;
@@ -2199,27 +2201,9 @@ fn calc_tt_flag_entry(
     );
     let planet = remap_ast_offset(planet);
     if planet == -MEAN_NODE || planet == -TRUE_NODE {
-        // Publish the descending-node trace while restoring its ascending-node record.
-        let north = planet.abs();
-        let previous = crate::trace::try_snapshot_record(north)?;
-        let (north_result, retflag) = match calc(engine, tjdet, north, norm_flags) {
-            Ok(result) => result,
-            Err(error) => {
-                crate::trace::with_caught_error(&error, || {
-                    crate::trace::try_restore_record(north, previous)
-                })?;
-                return Err(error);
-            }
-        };
-        crate::trace::try_record_alias(planet, north, previous)?;
-        return Ok((
-            south_node_from_north(north_result, norm_flags),
-            if prepared.is_some_and(|flags| flags.defer_echo) {
-                retflag
-            } else {
-                calc_tt_epheflag_echo(echo_request_bits(retflag, raw_flags), raw_flags)
-            },
-        ));
+        return descending_node(planet, norm_flags, |north| {
+            calc_tt_flag_entry(engine, tjdet, north, flags, prepared)
+        });
     }
     super::routing::with_native_trace_body(requested_planet, planet, || {
         let defer_echo = prepared.is_some_and(|flags| flags.defer_echo);
@@ -4427,6 +4411,13 @@ mod prepared_flag_tests {
             );
             assert_ne!(prepared.1 & FLG_SPEED3, 0);
             assert_eq!(prepared.1 & FLG_SPEED, 0);
+            for alias in [-MEAN_NODE, -TRUE_NODE] {
+                let entry = if is_ut { calc_ut } else { calc };
+                let (north, returned) = entry(&engine, FRAME_J2000, -alias, raw).unwrap();
+                let (south, echoed) = entry(&engine, FRAME_J2000, alias, raw).unwrap();
+                assert_eq!(returned, echoed);
+                assert_eq!(south, south_node_from_north(north, raw));
+            }
         }
     }
 

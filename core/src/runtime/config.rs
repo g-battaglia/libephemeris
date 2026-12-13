@@ -2429,7 +2429,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires base C1 and medium data-v4"]
+    #[ignore = "requires base and medium data-v4 and C1 images"]
     fn mixed_tiers_keep_node_channel_and_event_frame() {
         use crate::constants::{FLG_EQUATORIAL, FLG_SPEED, FLG_SWIEPH, TRUE_NODE};
         use crate::positions::{StateProvider, context_serving::with_sealed_serving_stack};
@@ -2441,6 +2441,7 @@ mod tests {
             base.join("base_v4_node_c1_v1_node.leb2"),
             base.join("base_v4_node_c1_v1_core.leb2"),
             medium,
+            root.join("medium_v4_node_c1_v1/medium_v4_node_c1_v1_node.leb2"),
         ];
         let context = |indices: &[usize]| {
             let mut ctx = EphemerisContext::new()
@@ -2455,13 +2456,31 @@ mod tests {
             let ctx = context(&ids);
             let runtime = Runtime::from_context(ctx.clone());
             let session = runtime.session().unwrap();
-            for tt in [2300000., 2341972.5, 2451545., 2524593.5, 2600000.] {
-                let c1 = tt == 2451545.;
+            for tt in [
+                2300000.,
+                2341972.5,
+                2396757.45,
+                2396757.49995,
+                2396757.5,
+                2451545.,
+                2506332.47,
+                2506332.5,
+                2506332.50005,
+                2506332.52,
+                2524593.5,
+                2600000.,
+            ] {
+                let c1 = (2396757.5..=2506332.5).contains(&tt);
                 let single = context(if c1 { &[0, 1] } else { &[2] })
                     .primary_session_builder()
                     .build()
                     .unwrap();
-                for flags in [FLG_SPEED, FLG_SPEED | FLG_EQUATORIAL] {
+                for flags in [
+                    FLG_SPEED,
+                    FLG_SPEED | FLG_EQUATORIAL,
+                    FLG_SPEED | crate::constants::FLG_J2000,
+                    crate::constants::FLG_SPEED3,
+                ] {
                     assert_eq!(
                         session.calc(tt, TRUE_NODE, flags).unwrap().values,
                         single.calc(tt, TRUE_NODE, flags).unwrap().values
@@ -2496,6 +2515,29 @@ mod tests {
                     },
                 )
                 .unwrap();
+            }
+        }
+
+        // Reverse the curve ownership. At the ends of the narrow legacy
+        // tier, compare with an independent inward, five-point derivative.
+        for ids in [[1, 3, 2], [3, 2, 1]] {
+            let session = context(&ids).primary_session_builder().build().unwrap();
+            for (edge, sign) in [(2396757.5, 1.), (2506332.5, -1.)] {
+                let h = sign / 1024.;
+                for tt in [edge, edge + sign * 0.01] {
+                    let pv = session.calc(tt, TRUE_NODE, FLG_SPEED).unwrap().values;
+                    let mut rate = [0.; 3];
+                    for (step, weight) in [(1., 48.), (2., -36.), (3., 16.), (4., -3.)] {
+                        let x = session.calc(tt + step * h, TRUE_NODE, 0).unwrap().values;
+                        for i in 0..3 {
+                            rate[i] += weight * (x[i] - pv[i]) / (12. * h);
+                        }
+                    }
+                    for i in 0..3 {
+                        let limit = if i == 2 { 1e-10 } else { 6e-5 / 3600. };
+                        assert!((pv[i + 3] - rate[i]).abs() < limit, "{tt} {pv:?} {rate:?}");
+                    }
+                }
             }
         }
     }

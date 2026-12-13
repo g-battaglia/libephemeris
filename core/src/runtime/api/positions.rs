@@ -1071,45 +1071,7 @@ fn stored_true_point(
         // their component zero must never be interpreted as a longitude.
         return stored_state(stack, ctx, tt, body, flags, false).map(|(value, _)| value);
     }
-    let sample = |jd| {
-        // A legacy stencil cannot read the adjoining C1 mean channel as true.
-        if provider.selected_tier(body, jd) != provider.selected_tier(body, tt) {
-            return Err(Error::SealedChannelNotServed {
-                body_id: body,
-                coord_type: channel,
-            });
-        }
-        let (p, _) = provider.eval_raw(body, jd).map_err(|e| {
-            positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, jd, e)
-        })?;
-        if p.len() != 3 {
-            return Err(Error::SealedChannelNotServed {
-                body_id: body,
-                coord_type: channel,
-            });
-        }
-        let mut position = [p[0], p[1], p[2]];
-        if body == TRUE_NODE {
-            match stored_node_radius(stack, jd) {
-                Ok(Some(radius)) => position[2] = radius,
-                Ok(None) => {}
-                Err(
-                    Error::UnknownBody { .. }
-                    | Error::LebCorrupt { .. }
-                    | Error::LebOutOfRange { .. }
-                    | Error::EphemerisRange { .. }
-                    | Error::NonFiniteArgument { .. }
-                    | Error::SealedChannelNotServed { .. },
-                ) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        if crate::lunar::no_nutation_frame(flags) {
-            let (psi, _) = (stack.nutation_at)(jd)?;
-            position[0] = (position[0] - psi.to_degrees()).rem_euclid(360.0);
-        }
-        Ok(position)
-    };
+    let sample = |jd| legacy_lunar_sample(provider, stack.nutation_at, ctx.mode(), body, jd, flags);
     let central = sample(tt)?;
     let mut value = [central[0], central[1], central[2], 0.0, 0.0, 0.0];
     let mut rate_available = false;
@@ -1124,20 +1086,59 @@ fn stored_true_point(
             // only for the native Moon/Earth state path, not stored longitude.
             crate::lunar::STORED_TRUE_NODE_HALF_STEP_DAYS
         };
-        match (sample(tt - half), sample(tt + half)) {
-            (Ok(before), Ok(after)) => {
-                rate_available = true;
-                let mut dlon = after[0] - before[0];
-                if dlon > 180.0 {
-                    dlon -= 360.0;
-                } else if dlon < -180.0 {
-                    dlon += 360.0;
-                }
-                value[3] = dlon / (2.0 * half);
-                value[4] = (after[1] - before[1]) / (2.0 * half);
-                value[5] = (after[2] - before[2]) / (2.0 * half);
+        let before = tt - half;
+        let after = tt + half;
+        // Preserve date priority across compatible legacy tiers. A C1 mean
+        // angle cannot enter a difference of true longitudes, even after
+        // nutation, because the fitted curves also differ.
+        let mixed = provider.tiered_index().and_then(|index| {
+            let different = |jd| {
+                index
+                    .selected_composite(body, jd)
+                    .and_then(|tier| tier.serving_entry(body))
+                    .is_some_and(|entry| entry.coord_type() != channel)
+            };
+            if different(before) || different(after) {
+                index.selected_composite(body, tt)
+            } else {
+                None
             }
-            (Err(error), _) | (_, Err(error)) => match error {
+        });
+        let rates = if let Some(tier) = mixed {
+            let local = |jd| {
+                legacy_lunar_sample(
+                    tier,
+                    &|t| tier.eval_nutation(t),
+                    ctx.mode(),
+                    body,
+                    jd,
+                    flags,
+                )
+            };
+            let (lo, hi) = tier
+                .body_coverage(body)
+                .ok_or(Error::LebBodyNotFound { body_id: body })?;
+            if lo <= before && after <= hi {
+                legacy_lunar_rates(local, tt, half)
+            } else {
+                // The inner legacy tier ends here. Stay on its smooth piece,
+                // including its own Moon, Earth and nutation, up to the join.
+                let (lo, hi) = tier.body_smooth_interval(body, tt)?.unwrap_or((lo, hi));
+                positions::derivative::spherical_rates(
+                    &|dt| local(tt + dt),
+                    1.0 / 128.0,
+                    (lo - tt, hi - tt),
+                )
+            }
+        } else {
+            legacy_lunar_rates(sample, tt, half)
+        };
+        match rates {
+            Ok(v) => {
+                value[3..].copy_from_slice(&v);
+                rate_available = true;
+            }
+            Err(error) => match error {
                 Error::UnknownBody { .. }
                 | Error::LebCorrupt { .. }
                 | Error::LebOutOfRange { .. }
@@ -1149,6 +1150,56 @@ fn stored_true_point(
         }
     }
     true_point_frame(value, tt, body, flags, rate_available, Some(stack))
+}
+
+fn legacy_lunar_rates(
+    sample: impl Fn(f64) -> Result<[f64; 3], Error>,
+    tt: f64,
+    half: f64,
+) -> Result<[f64; 3], Error> {
+    let a = sample(tt - half)?;
+    let b = sample(tt + half)?;
+    Ok(crate::lunar::central_difference_polar_rates(a.into(), b.into(), half).into())
+}
+
+fn legacy_lunar_sample(
+    provider: &impl positions::StateProvider,
+    nutation: &dyn Fn(f64) -> Result<(f64, f64), Error>,
+    mode: ProviderMode,
+    body: i32,
+    jd: f64,
+    flags: i32,
+) -> Result<[f64; 3], Error> {
+    let (p, _) = provider
+        .eval_raw(body, jd)
+        .map_err(|e| positions::escalate_sealed_provider_miss(mode, provider, body, jd, e))?;
+    if p.len() != 3 {
+        return Err(Error::SealedChannelNotServed {
+            body_id: body,
+            coord_type: crate::leb::COORD_ECLIPTIC,
+        });
+    }
+    let mut position = [p[0], p[1], p[2]];
+    if body == TRUE_NODE {
+        match stored_node_radius(provider, nutation, jd) {
+            Ok(Some(radius)) => position[2] = radius,
+            Ok(None) => {}
+            Err(
+                Error::UnknownBody { .. }
+                | Error::LebCorrupt { .. }
+                | Error::LebOutOfRange { .. }
+                | Error::EphemerisRange { .. }
+                | Error::NonFiniteArgument { .. }
+                | Error::SealedChannelNotServed { .. },
+            ) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    if crate::lunar::no_nutation_frame(flags) {
+        let (psi, _) = nutation(jd)?;
+        position[0] = (position[0] - psi.to_degrees()).rem_euclid(360.0);
+    }
+    Ok(position)
 }
 
 /// Direct channels use the selected LEB frame. The vector fallback uses ERFA.
@@ -1199,9 +1250,12 @@ fn true_point_frame(
 /// The scalar stored Moon/Earth states rotate through the fast frame before
 /// computing p=h²/GM and e=(v²/GM−1/r)r−(r·v/GM)v. Returns None for a
 /// degenerate state, so the direct channel retains its stored radius proxy.
-fn stored_node_radius(stack: &ServingStack<'_, '_>, tt: f64) -> Result<Option<f64>, Error> {
-    let ((x, y, z), (vx, vy, vz)) =
-        crate::lunar::sealed_true_state_at(stack.serving.provider(), stack.nutation_at, tt)?;
+fn stored_node_radius(
+    provider: &impl positions::StateProvider,
+    nutation: &dyn Fn(f64) -> Result<(f64, f64), Error>,
+    tt: f64,
+) -> Result<Option<f64>, Error> {
+    let ((x, y, z), (vx, vy, vz)) = crate::lunar::sealed_true_state_at(provider, nutation, tt)?;
     stored_node_radius_from_state(([x, y, z], [vx, vy, vz]))
 }
 

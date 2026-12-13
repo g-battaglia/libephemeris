@@ -441,6 +441,15 @@ impl BoundProvider<'_> {
             Self::WithCenters(inner, _) => inner.has_nutation(),
         }
     }
+    /// Date-aware view, if this provider can switch tiers between samples.
+    pub(crate) fn tiered_index(&self) -> Option<&TieredIndex<'_>> {
+        match self {
+            Self::Composite(_) => None,
+            Self::Tiered(index) => Some(index),
+            Self::WithCenters(inner, _) => inner.tiered_index(),
+        }
+    }
+
     /// Report a real stored-body coverage failure with its original reader cause.
     /// An in-range support failure is not relabeled as missing requested coverage.
     pub(crate) fn public_calc_range_error(

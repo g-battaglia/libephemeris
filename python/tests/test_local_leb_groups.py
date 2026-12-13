@@ -40,7 +40,10 @@ def probe(directory, tier, kind):
     assert all(row['reviewed'] for row in inventory['files'])
     # Check the true frame and tangent, including nutation in both axes.
     eph.set_topo(12.5, 41.9, 50.)
-    for tt in (2451545., 2455000.3):
+    epochs = [2451545., 2455000.3]
+    if tier == 'base':
+        epochs.extend((2396757.51, 2506332.49))
+    for tt in epochs:
         mean = eph.calc(tt, eph.TRUE_NODE, eph.FLG_NONUT)[0]
         true = eph.calc(tt, eph.TRUE_NODE, 0)[0]
         nutation = eph.calc(tt, eph.ECL_NUT, 0)[0][2]

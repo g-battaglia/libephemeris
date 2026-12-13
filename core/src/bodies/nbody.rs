@@ -889,6 +889,8 @@ impl AssistSession {
                     // Absent targets and genuine descriptor coverage misses
                     // retain the existing numerical catalogue trajectory.
                 }
+                // OrbitalElements defines the osculating epoch in TT. Convert
+                // that instant to the force ephemeris clock exactly once.
                 let initial = assist_element_state(elements, elements.epoch())?;
                 let (mut simulation, _initial, warnings) = assist_initial_at(
                     initial,

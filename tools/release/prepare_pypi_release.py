@@ -187,7 +187,7 @@ def report_problems(report: dict, wheel: Path, sha: str, version: str) -> list[s
 
 REQUIRED_NUMERICAL_TESTS = {
     "test_assist_origin_offline", "test_assist_observer_offline",
-    "test_stored_node_edge", "test_native_node_edges",
+    "test_stored_node_edge", "test_native_node_edges", "test_stored_lunar_tier_seams",
     "test_legacy_belt_crossing_does_not_substitute_keplerian_root",
     *(f"test_local_group_serving[{tier}-{group}-{reader}]"
       for tier, group in (("base", "base_v4_node_c1_v1"), ("extended", "extended_v4_node_c1_belt_v1"))

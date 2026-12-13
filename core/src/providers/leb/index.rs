@@ -2804,6 +2804,12 @@ impl<'a> TieredIndex<'a> {
         self.tiers[pos].1.serving_entry(body_id)
     }
 
+    /// Borrow only a tier that actually covers this epoch, without the
+    /// metadata fallback used to report out-of-range requests.
+    pub(crate) fn selected_composite(&self, body: i32, jd: f64) -> Option<&CompositeIndex<'a>> {
+        self.selected(body, jd).map(|pos| &self.tiers[pos].1)
+    }
+
     /// Union of the stored per-body intervals across all installed tiers,
     /// or `None` when no tier serves the body.
     pub fn body_coverage(&self, body_id: i32) -> Option<(f64, f64)> {
