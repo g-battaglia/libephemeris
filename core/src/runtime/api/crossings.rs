@@ -462,7 +462,9 @@ impl Session {
         let delta_cfg = self
             .ctx
             .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
+        let check_observer = crate::trace::watch_refusals();
         let mut sample = |jd, sample_flags| {
+            check_observer()?;
             if bounds.is_some() {
                 // Request the stored route directly. Its emission read can
                 // fail even for a covered reception. Preserve the actual TT
@@ -505,6 +507,7 @@ impl Session {
                 } if bounds.is_some() => *cause,
                 other => other,
             });
+        check_observer()?;
         let time = match (attempt, bounds) {
             (Ok(time), _) => time,
             (Err(error), Some((lower, upper)))
@@ -539,7 +542,7 @@ impl Session {
                 if !(available.0..=available.1).contains(&start) {
                     return Err(error);
                 }
-                match native::helio_within(
+                let recovery = native::helio_within(
                     &mut sample,
                     canonical,
                     target,
@@ -547,7 +550,9 @@ impl Session {
                     flags,
                     direction,
                     available,
-                )? {
+                );
+                check_observer()?;
+                match recovery? {
                     Some(time) => verify(time, &mut sample)?,
                     None => return Err(error),
                 }
@@ -607,18 +612,36 @@ mod native_public_crossing_routes {
         assert_eq!(events.len(), calls + 1); // includes final residual check
         assert_eq!(trace::get_trace_results()[&1], "parent");
         assert!(token.reset());
-        let seen = AtomicUsize::new(0);
-        let (failure, _) = trace::capture_events_with_fallible_sink(
-            search,
-            std::sync::Arc::new(move |_, _| {
-                if seen.fetch_add(1, Ordering::Relaxed) == 1 {
-                    Err(Error::MathDomain { value: 123. })
-                } else {
-                    Ok(())
-                }
-            }),
-        );
-        assert!(matches!(failure, Err(Error::MathDomain { value: 123. })));
+        for refused in [
+            Error::MathDomain { value: 123. },
+            Error::LebOutOfRange {
+                body_id: CERES,
+                jd: J2000,
+                start: 0.,
+                end: 1.,
+            },
+            Error::CrossingNotConverged {
+                best: J2000,
+                residual: 1.,
+            },
+        ] {
+            for at in 0..events.len() {
+                let seen = AtomicUsize::new(0);
+                let error = refused.clone();
+                let (failure, delivered) = trace::capture_events_with_fallible_sink(
+                    search,
+                    std::sync::Arc::new(move |_, _| {
+                        if seen.fetch_add(1, Ordering::Relaxed) == at {
+                            Err(error.clone())
+                        } else {
+                            Ok(())
+                        }
+                    }),
+                );
+                assert_eq!(failure.unwrap_err(), refused);
+                assert_eq!(delivered.len(), at + 1);
+            }
+        }
     }
 
     struct OwnedRootFile(PathBuf);
