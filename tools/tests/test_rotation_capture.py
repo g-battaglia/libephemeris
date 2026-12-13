@@ -20,6 +20,8 @@ def test_invariants_and_complete_trailer(replay):
     assert receipt['failures'] == []
     assert receipt['compared_rows'] == 1
     assert receipt['baseline_reexecuted_rows'] == receipt['candidate_reexecuted_rows'] == 0
+    with pytest.raises(ValueError, match='capture row'):
+        replay.replay(None, iter([row, end]), iter([row + [row[-1]], end]))
     altered = row[:-1] + [{'value': encode((1., 3)), 'warnings': []}]
     assert len(replay.replay(None, iter([row, end]), iter([altered, end]))['failures']) == 1
     with pytest.raises(ValueError, match='trailer'):

@@ -23,7 +23,7 @@ python tools/bench/scientific_check.py --data "$D" --mode skyfield > native.json
 The default is **measurement**, not a pass/fail for the accuracy of a release.
 For the improved native lunar-node speed use `--mode skyfield --require-improved-node`;
 `--mode leb` deliberately selects immutable data-v4 and rejects that gate.
-for the complementary apparent-time correction use `--require-complement`.
+For the complementary apparent-time correction use `--require-complement`.
 Either gate requires at least 10,000 epochs and exits nonzero when its bounds
 fail. Every sampled node is queried with and without speed: the central
 components must match bit for bit, all six components must be finite, and
@@ -163,15 +163,17 @@ python tools/bench/capture_local_group_profile.py --requests "$CAPTURE" \
   --reader "$READER" --output "$OUT/new.jsonl.gz"
 python tools/bench/compare_local_group_profiles.py "$OUT/old.jsonl.gz" "$OUT/new.jsonl.gz" \
   --node --output "$OUT/qualification.json"
-# Run these two checks only for groups containing --node.
-python tools/bench/check_local_node_changed_epochs.py --receipt "$OUT/qualification.json" \
-  --primary "$NEW_PRIMARY" --data "$D" --tier "$TIER" --wheel "$CANDIDATE_WHEEL"
 python tools/bench/check_local_group_rates.py --receipt "$OUT/qualification.json" \
   --primary "$NEW_PRIMARY" --tier "$TIER"
+# Only groups containing --node need the additional independent orbit check.
+python tools/bench/check_local_node_changed_epochs.py --receipt "$OUT/qualification.json" \
+  --primary "$NEW_PRIMARY" --data "$D" --tier "$TIER" --wheel "$CANDIDATE_WHEEL"
 ```
 
-For the belt-only group use `--belt` instead of `--node` and omit the two
-node checks; for the combined group use both switches. Use a fresh output
+Use `--belt` for the belt-only group and both switches for the combined group.
+The rate checker first repeats every changed request on the installed wheel,
+including position-only and main-belt calls. It compares the complete result
+and trace before differentiating any requested node velocities. Use a fresh
 directory for each group/tier/reader/run, because captures refuse overwrite.
 The workers authenticate the original inventory and replay its canonical
 request stream. Both outputs must identify the same compressed source.

@@ -211,6 +211,26 @@ def test_invalid_even_when_equal(tmp_path, mutation):
         compare(old, new, node=False, belt=True)
 
 
+@pytest.mark.parametrize('body', [11, 17])
+def test_replay_checks_positions_even_without_speed(body):
+    from capture_local_group_profile import check_changed_rows
+    args = (2451545., body, 0)
+    request = ['leb', 'base', 0, 'calc', encode(args)]
+    trace = {str(body): 'LEB'}
+
+    def state(lon):
+        return {'value': encode(((lon, 0., 1., 0., 0., 0.), 0)), 'warnings': []}
+
+    pair = [request + [state(lon), trace] for lon in (1., 2.)]
+    packet = dict(rows=[pair], count=2, changes=1, kinds={f'calc:{body}': 1},
+                  failures=[], mode='leb', tier='base')
+    check_changed_rows(packet, lambda *_: (state(2.), trace))
+    with pytest.raises(ValueError, match='replay differs'):
+        check_changed_rows(packet, lambda *_: (state(123.), trace))
+    with pytest.raises(ValueError, match='incomplete'):
+        check_changed_rows(dict(packet, changes=2), lambda *_: (state(2.), trace))
+
+
 def test_speed3_is_never_skipped():
     from types import SimpleNamespace
     from check_local_group_rates import speed_requested

@@ -239,6 +239,8 @@ def replay(lib, left, right, canonical=None, *, node_data=None, native_nodes=Fal
             if native_nodes:
                 result['native_node_rates'] = native_rows
             return result
+        if not isinstance(a, list) or not isinstance(b, list) or len(a) != 6 or len(b) != 6:
+            raise ValueError('invalid capture row')
         if dump(a[:5]) != dump(b[:5]):
             raise ValueError('request identity differs')
         if canonical is not None and dump(a[:5]) != dump(next(canonical, None)):

@@ -10,7 +10,7 @@ import numpy as np
 from jplephem.spk import SPK
 
 from check_rotation_capture import decode
-from common import configure, identity
+from capture_local_group_profile import replay_group
 from node_curve_generate import check_curve
 from node_tier_reference_trial import PINS, reference, chain, clock, long_frame
 from scientific_check import digest, summary
@@ -48,18 +48,10 @@ def main():
     parser.add_argument('--tier', choices=PINS, required=True)
     parser.add_argument('--wheel', type=Path, required=True)
     args = parser.parse_args()
-    from common import local_primary
-    packet = json.loads(args.receipt.read_text())
-    if packet['failures'] or packet['tier'] != args.tier or packet['primary'] != args.primary.name:
-        raise ValueError('invalid receipt or selected group')
-    primary = local_primary(args.primary, packet['reader'])
+    eph, _, packet = replay_group(args)
     name, pin, _ = PINS[args.tier]
     kernel = args.data / name
     assert digest(kernel) == pin
-    import libephemeris as eph
-
-    configure(eph, packet['mode'], args.tier)
-    eph.set_leb_file(str(primary))
     dates = []
     flags = eph.FLG_NONUT | eph.FLG_SPEED
     for old, new in packet['rows']:
@@ -91,10 +83,7 @@ def main():
             token.reset()
     actual = np.asarray(actual)
     apparent = np.asarray(apparent)
-    build = identity(args.wheel)
-    if build['wheel'] != packet['build']['wheel'] or build['leb_reader'] != packet['reader']:
-        raise ValueError('replay build differs')
-    report = dict(wheel=build['wheel'], count=len(dates), tier=args.tier)
+    report = dict(wheel=packet['build']['wheel'], count=len(dates), tier=args.tier)
     for key, values, lon, speed in (('mean', actual, longitude, rate),
                                     ('true', apparent, longitude+nutation, rate+nutation_rate)):
         metrics = dict(rate_arcsec_day=summary((values[:,3]-speed)*3600, dates),

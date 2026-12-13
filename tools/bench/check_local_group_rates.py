@@ -1,4 +1,4 @@
-"""Differentiate the actual served node coordinates at changed canonical rows.
+"""Replay changed local results and differentiate served node coordinates.
 
 This is the position/rate consistency check, complementary to the independent
 DE440/441 geometric reference. Sample at TT, even for original UT requests,
@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from check_rotation_capture import decode
-from common import configure, SITE, identity
+from capture_local_group_profile import replay_group
 
 
 def speed_requested(eph, ret, value):
@@ -31,20 +31,7 @@ def main():
     parser.add_argument('--primary', type=Path, required=True)
     parser.add_argument('--tier', choices=('base','medium','extended'), required=True)
     args = parser.parse_args()
-    from common import local_primary
-    packet = json.loads(args.receipt.read_text())
-    if packet['failures'] or packet['tier'] != args.tier or packet['primary'] != args.primary.name:
-        raise ValueError('invalid receipt or selected group')
-    primary = local_primary(args.primary, packet['reader'])
-    import libephemeris as eph
-
-    build = identity()
-    if build['extension_sha256'] != packet['build']['extension_sha256'] or build['leb_reader'] != packet['reader']:
-        raise ValueError('replay build differs')
-    configure(eph, packet['mode'], args.tier)
-    eph.set_leb_file(str(primary))
-    context = eph.EphemerisContext(ephe_path=str(primary.parent))
-    context.set_leb_file(str(primary)); context.set_topo(*SITE)
+    eph, context, packet = replay_group(args)
     report=[]
     for old,new in packet['rows']:
         epoch,body,flags=decode(old[4]); value,ret=decode(new[5]['value'])
@@ -83,10 +70,15 @@ def main():
                 assert abs(residual[2]) < 1e-10
             errors.append(float(angular))
         report.append(dict(index=old[2],tt=tt,flags=flags,residual_arcsec_day=max(errors)))
-    assert report
-    maximum=max(r['residual_arcsec_day'] for r in report)
-    print(json.dumps(dict(tier=args.tier,count=len(report),max_residual_arcsec_day=maximum,rows=report),allow_nan=False))
-    assert maximum<=6e-5
+    if not report:
+        if packet['primary'] != 'extended_v4_belt_v1_core.leb2':
+            raise ValueError('no node rates checked')
+        print(json.dumps(dict(tier=args.tier, replayed=packet['changes'])))
+        return
+    maximum = max(r['residual_arcsec_day'] for r in report)
+    print(json.dumps(dict(tier=args.tier, replayed=packet['changes'], count=len(report),
+                          max_residual_arcsec_day=maximum, rows=report), allow_nan=False))
+    assert maximum <= 6e-5
 
 
 if __name__=='__main__':
