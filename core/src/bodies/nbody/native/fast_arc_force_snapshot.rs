@@ -9,12 +9,7 @@ use serde_json::json;
 #[test]
 #[ignore = "authenticated fast-arc force snapshot for an independent equation check"]
 fn fast_arc_force_snapshot() {
-    let output = std::env::var_os("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT")
-        .expect("set LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT for this diagnostic");
-    assert!(
-        !std::path::Path::new(&output).exists(),
-        "capture must not overwrite a receipt"
-    );
+    let output = crate::test_data::capture_path("LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT");
     let input =
         std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE").expect("provide input IVP receipt");
     let data = verified_force_data();
@@ -78,10 +73,6 @@ fn fast_arc_force_snapshot() {
         records.push(json!({"tt":tt,"position":state.position,"velocity":state.velocity,"sources":raw,"c":data.catalogue.speed_of_light_au_day,"zonals":force.zonals.iter().map(|z|z.diagnostic_parameters()).collect::<Vec<_>>(),"families":families}));
     }
     assert_eq!(records.len(), 2);
-    let out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .unwrap();
+    let out = std::fs::File::create_new(output).unwrap();
     serde_json::to_writer_pretty(out,&json!({"records":records,"scope":"exact retained force inputs, common states, independently reduce force equations"})).unwrap();
 }

@@ -1051,28 +1051,20 @@ fn stored_true_point(
         if flags & FLG_SPEED != 0 {
             value[3..].copy_from_slice(&v);
         }
-        let uses_nutation = !crate::lunar::no_nutation_frame(flags);
-        let nutation = if uses_nutation {
-            (stack.nutation_at)(tt)?
-        } else {
+        let (deps, deps_rate) = if crate::lunar::no_nutation_frame(flags) {
             (0.0, 0.0)
-        };
-        let nutation_rate = if uses_nutation && flags & FLG_SPEED != 0 {
-            stack.nutation_rates_rad_day(tt)?
         } else {
-            (0.0, 0.0)
+            let (psi, deps) = (stack.nutation_at)(tt)?;
+            value[0] = (value[0] + psi.to_degrees()).rem_euclid(360.0);
+            let (psi_rate, deps_rate) = if flags & FLG_SPEED != 0 {
+                stack.nutation_rates_rad_day(tt)?
+            } else {
+                (0.0, 0.0)
+            };
+            value[3] += psi_rate.to_degrees();
+            (deps, deps_rate)
         };
-        if uses_nutation {
-            value[0] = (value[0] + nutation.0.to_degrees()).rem_euclid(360.0);
-            value[3] += nutation_rate.0.to_degrees();
-        }
-        return positions::horizons_output::true_node_frame(
-            value,
-            tt,
-            flags,
-            nutation.1,
-            nutation_rate.1,
-        );
+        return positions::horizons_output::true_node_frame(value, tt, flags, deps, deps_rate);
     }
     if channel != crate::leb::COORD_ECLIPTIC {
         // Custom stored ICRS point channels follow their actual channel type;
@@ -1156,15 +1148,34 @@ fn stored_true_point(
             },
         }
     }
+    true_point_frame(value, tt, body, flags, rate_available, Some(stack))
+}
+
+/// Direct channels use the selected LEB frame. The vector fallback uses ERFA.
+/// Both retain the legacy place and replace only the moving-frame angular rates.
+fn true_point_frame(
+    value: [f64; 6],
+    tt: f64,
+    body: i32,
+    flags: i32,
+    rate_available: bool,
+    stored: Option<&ServingStack<'_, '_>>,
+) -> Result<[f64; 6], Error> {
+    let nutation = |jd| match stored {
+        Some(stack) => (stack.nutation_at)(jd),
+        None => crate::erfa::nut06a(jd),
+    };
     let tangent =
         if body == TRUE_NODE && rate_available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
-            let (deps, rate) = if flags & FLG_EQUATORIAL != 0
-                && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0
+            let (deps, rate) = if flags & (FLG_EQUATORIAL | FLG_J2000 | FLG_NONUT | FLG_SIDEREAL)
+                == FLG_EQUATORIAL
             {
-                (
-                    (stack.nutation_at)(tt)?.1,
-                    stack.nutation_rates_rad_day(tt)?.1,
-                )
+                let deps = nutation(tt)?.1;
+                let rate = match stored {
+                    Some(stack) => stack.nutation_rates_rad_day(tt)?.1,
+                    None => crate::erfa::nut06a_obliquity_rate(tt)?,
+                };
+                (deps, rate)
             } else {
                 (0.0, 0.0)
             };
@@ -1174,12 +1185,11 @@ fn stored_true_point(
         } else {
             None
         };
-    let mut result = lunar_point_frame(value, tt, flags, true, stack.nutation_at)?;
+    let mut result = lunar_point_frame(value, tt, flags, stored.is_some(), &nutation)?;
     if let Some(tangent) = tangent {
         result[3..5].copy_from_slice(&tangent[3..5]);
     } else if body == TRUE_NODE && !rate_available {
-        // The missing-stencil sentinel is zero speed, not a stationary
-        // ray transported by a changing frame.
+        // A missing stencil means zero speed, even in a moving frame.
         result[3..].fill(0.0);
     }
     Ok(result)
@@ -1293,27 +1303,7 @@ fn fallback_true_point(
         &rate,
         crate::lunar::NodeSource::StoredVectors,
     )?;
-    let value = [a, b, c, d, e, f];
-    let tangent = if body == TRUE_NODE && available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
-        let (deps, rate) =
-            if flags & FLG_EQUATORIAL != 0 && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0 {
-                (nutation(tt)?.1, crate::erfa::nut06a_obliquity_rate(tt)?)
-            } else {
-                (0.0, 0.0)
-            };
-        Some(positions::horizons_output::true_node_frame(
-            value, tt, flags, deps, rate,
-        )?)
-    } else {
-        None
-    };
-    let mut result = lunar_point_frame(value, tt, flags, false, &nutation)?;
-    if let Some(tangent) = tangent {
-        result[3..5].copy_from_slice(&tangent[3..5]);
-    } else if body == TRUE_NODE && !available {
-        result[3..].fill(0.0);
-    }
-    Ok(result)
+    true_point_frame([a, b, c, d, e, f], tt, body, flags, available, None)
 }
 
 /// Map ecliptic degrees/AU and daily rates into the requested epoch/equator.

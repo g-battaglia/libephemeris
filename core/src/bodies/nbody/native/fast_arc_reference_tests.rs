@@ -15,6 +15,64 @@ fn poles(epoch: [f64; 2]) -> Result<HarmonicPoles, Error> {
     super::super::super::poles::PoleModel::IcrfTerrestrialIauSolar.at(epoch)
 }
 
+struct Apophis {
+    data: Arc<Ephemeris>,
+    origin: f64,
+    initial: State,
+    target: Option<i32>,
+}
+
+impl Apophis {
+    fn new() -> Self {
+        let data = verified_force_data();
+        let body = crate::constants::APOPHIS;
+        let elements = crate::minor_bodies::minor_body_elements(body).unwrap();
+        let origin = elements.epoch();
+        let pv = crate::nbody::rotated(
+            crate::nbody::assist_element_state(&elements, origin).unwrap(),
+            true,
+        );
+        let sun = data.particle(0, [2451545.0, source_time(origin)]).unwrap();
+        let initial = State {
+            position: std::array::from_fn(|i| pv.position[i] + sun.point.position[i]),
+            velocity: std::array::from_fn(|i| pv.velocity[i] + sun.velocity[i]),
+        };
+        let target = crate::constants::get_spk_body_info_from_map(body).map(|(_, id)| id);
+        Self {
+            data,
+            origin,
+            initial,
+            target,
+        }
+    }
+
+    fn evaluator(&self, epoch: [f64; 2]) -> Evaluator {
+        Evaluator::new(
+            Arc::clone(&self.data),
+            poles(epoch).unwrap(),
+            None,
+            self.target,
+        )
+        .unwrap()
+    }
+
+    fn production(&self, tt: f64) -> State {
+        let origin = source_time(self.origin);
+        ForcedTrajectory::new(
+            Arc::clone(&self.data),
+            self.initial,
+            [2451545.0, origin],
+            None,
+            None,
+            self.target,
+            poles,
+        )
+        .unwrap()
+        .advance(source_time(tt) - origin)
+        .unwrap()
+    }
+}
+
 fn rk4_displacement(
     anchor: State,
     epoch: [f64; 2],
@@ -53,80 +111,23 @@ fn rk4_displacement(
 #[test]
 #[ignore = "authenticated local force data; scratch scientific diagnostic"]
 fn fast_arc_relative_ivp_reference() {
-    let output = std::env::var_os("LIBEPHEMERIS_FAST_ARC_REFERENCE")
-        .expect("set LIBEPHEMERIS_FAST_ARC_REFERENCE for this diagnostic");
-    assert!(
-        !std::path::Path::new(&output).exists(),
-        "capture must not overwrite a receipt"
-    );
-    let data = verified_force_data();
-    let body = crate::constants::APOPHIS;
-    let elements = crate::minor_bodies::minor_body_elements(body).unwrap();
-    let origin = elements.epoch();
-    let pv = crate::nbody::rotated(
-        crate::nbody::assist_element_state(&elements, origin).unwrap(),
-        true,
-    );
-    let sun = data.particle(0, [2451545.0, source_time(origin)]).unwrap();
-    let initial = State {
-        position: std::array::from_fn(|i| pv.position[i] + sun.point.position[i]),
-        velocity: std::array::from_fn(|i| pv.velocity[i] + sun.velocity[i]),
-    };
-    let target = crate::constants::get_spk_body_info_from_map(body).map(|(_, id)| id);
-    let fresh_orbit = || {
-        ForcedTrajectory::new(
-            Arc::clone(&data),
-            initial,
-            [2451545.0, source_time(origin)],
-            None,
-            None,
-            target,
-            poles,
-        )
-        .unwrap()
-    };
+    let output = crate::test_data::capture_path("LIBEPHEMERIS_FAST_ARC_REFERENCE");
+    let orbit = Apophis::new();
     let mut records = Vec::new();
-    let mut epochs = vec![2462240.45_f64, 2462240.4534800546];
-    if std::env::var_os("LIBEPHEMERIS_FAST_ARC_HOLDOUT").is_some() {
-        epochs = (0..81).map(|i| 2462240.0 + i as f64 / 80.0).collect();
-    } else if std::env::var_os("LIBEPHEMERIS_FAST_ARC_GRID").is_some() {
-        epochs.extend((0..81).map(|i| 2462240.25 + i as f64 / 160.0));
-    }
-    for epoch in epochs {
-        let anchor = fresh_orbit()
-            .advance(source_time(epoch) - source_time(origin))
-            .unwrap();
+    for epoch in crate::test_data::fast_arc_epochs().1 {
+        let anchor = orbit.production(epoch);
         // Compare two independent local discretizations, using exactly the
         // selected physical force terms. No served angular speed enters.
-        let mut evaluator = Evaluator::new(
-            Arc::clone(&data),
-            poles([2451545.0, source_time(epoch)]).unwrap(),
-            None,
-            target,
-        )
-        .unwrap();
+        let at = [2451545.0, source_time(epoch)];
+        let mut evaluator = orbit.evaluator(at);
         let mut samples = Vec::new();
         for n in [-16, -8, -4, -2, -1, 1, 2, 4, 8, 16] {
             let offset = n as f64 / 8192.0;
-            let coarse = rk4_displacement(
-                anchor,
-                [2451545.0, source_time(epoch)],
-                crate::time::tt_to_tdb_fraction(epoch, offset).unwrap()
-                    - crate::time::tt_to_tdb_fraction(epoch, 0.0).unwrap(),
-                64,
-                &mut evaluator,
-            );
-            let fine = rk4_displacement(
-                anchor,
-                [2451545.0, source_time(epoch)],
-                crate::time::tt_to_tdb_fraction(epoch, offset).unwrap()
-                    - crate::time::tt_to_tdb_fraction(epoch, 0.0).unwrap(),
-                128,
-                &mut evaluator,
-            );
-            let fresh = fresh_orbit()
-                .advance(source_time(epoch + offset) - source_time(origin))
-                .unwrap();
+            let dt = crate::time::tt_to_tdb_fraction(epoch, offset).unwrap()
+                - crate::time::tt_to_tdb_fraction(epoch, 0.0).unwrap();
+            let coarse = rk4_displacement(anchor, at, dt, 64, &mut evaluator);
+            let fine = rk4_displacement(anchor, at, dt, 128, &mut evaluator);
+            let fresh = orbit.production(epoch + offset);
             let position_error = std::array::from_fn::<_, 3, _>(|i| {
                 (fresh.position[i] - anchor.position[i]) - fine[i]
             });
@@ -137,12 +138,8 @@ fn fast_arc_relative_ivp_reference() {
         }
         records.push(json!({"tt":epoch,"anchor_position_au":anchor.position,"anchor_velocity_au_day":anchor.velocity,"samples":samples}));
     }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .unwrap();
-    serde_json::to_writer_pretty(file, &json!({"scope":"local IVP, shared central orbit anchor, independent RK4 discretization of selected force model","body":body,"initial_epoch":origin,"initial_position":initial.position,"initial_velocity":initial.velocity,"records":records})).unwrap();
+    let file = std::fs::File::create_new(output).unwrap();
+    serde_json::to_writer_pretty(file, &json!({"scope":"local IVP, shared central orbit anchor, independent RK4 discretization of selected force model","body":crate::constants::APOPHIS,"initial_epoch":orbit.origin,"initial_position":orbit.initial.position,"initial_velocity":orbit.initial.velocity,"records":records})).unwrap();
 }
 
 // In contrast to the projection test, integrate from the catalogue epoch,
@@ -171,37 +168,14 @@ fn extrapolated_step(
 #[test]
 #[ignore = "catalogue epoch independent-orbit discretization study"]
 fn fast_arc_catalogue_orbit_reference() {
-    let output = std::env::var_os("LIBEPHEMERIS_ORBIT_REFERENCE")
-        .expect("set LIBEPHEMERIS_ORBIT_REFERENCE for this diagnostic");
-    assert!(
-        !std::path::Path::new(&output).exists(),
-        "capture must not overwrite a receipt"
-    );
-    let data = verified_force_data();
-    let body = crate::constants::APOPHIS;
-    let elements = crate::minor_bodies::minor_body_elements(body).unwrap();
-    let origin = elements.epoch();
-    let pv = crate::nbody::rotated(
-        crate::nbody::assist_element_state(&elements, origin).unwrap(),
-        true,
-    );
-    let sun = data.particle(0, [2451545.0, source_time(origin)]).unwrap();
-    let initial = State {
-        position: std::array::from_fn(|i| pv.position[i] + sun.point.position[i]),
-        velocity: std::array::from_fn(|i| pv.velocity[i] + sun.velocity[i]),
-    };
-    let target = crate::constants::get_spk_body_info_from_map(body).map(|(_, id)| id);
+    let output = crate::test_data::capture_path("LIBEPHEMERIS_ORBIT_REFERENCE");
+    let orbit = Apophis::new();
+    let origin = orbit.origin;
     let epochs = [2462240.0, 2462240.45, 2462240.4534800546, 2462241.0];
     let mut results = Vec::new();
     for scale in [1.0_f64, 0.5, 0.25] {
-        let mut evaluator = Evaluator::new(
-            Arc::clone(&data),
-            poles([2451545.0, source_time(origin)]).unwrap(),
-            None,
-            target,
-        )
-        .unwrap();
-        let mut state = initial;
+        let mut evaluator = orbit.evaluator([2451545.0, source_time(origin)]);
+        let mut state = orbit.initial;
         let mut t = 0.0;
         let mut loss = [0.0; 6];
         let mut steps = 0;
@@ -236,26 +210,11 @@ fn fast_arc_catalogue_orbit_reference() {
                 t = if h == end - t { end } else { t + h };
                 steps += 1;
             }
-            let reference = ForcedTrajectory::new(
-                Arc::clone(&data),
-                initial,
-                [2451545.0, source_time(origin)],
-                None,
-                None,
-                target,
-                poles,
-            )
-            .unwrap()
-            .advance(end)
-            .unwrap();
+            let reference = orbit.production(epoch);
             records.push(json!({"tt":epoch,"position":state.position,"velocity":state.velocity,"production_position":reference.position,"production_velocity":reference.velocity,"steps":steps}));
         }
         results.push(json!({"scale":scale,"records":records}));
     }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .unwrap();
+    let file = std::fs::File::create_new(output).unwrap();
     serde_json::to_writer_pretty(file,&json!({"scope":"independent initial-value discretization, shared force evaluator and initial elements","origin":origin,"results":results})).unwrap();
 }

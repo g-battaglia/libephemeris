@@ -671,8 +671,9 @@ fn support_aware_rates(
     let h = POSITION_RATE_STEP_DAYS;
     let mut best_ratio = f64::INFINITY;
     let mut converged = |coarse: [f64; 3], fine: [f64; 3], step: f64| {
-        // Diagnostic only: the existing component-wise acceptance budget
-        // remains the decision rule. A missing stencil has no finite ratio.
+        if !coarse.iter().chain(&fine).all(|x| x.is_finite()) {
+            return false;
+        }
         let angular =
             ((coarse[0] - fine[0]).abs() / 2.5e-7).max((coarse[1] - fine[1]).abs() / 2.5e-7);
         let radial = if check_range {
@@ -682,10 +683,10 @@ fn support_aware_rates(
             0.0
         };
         let ratio = angular.max(radial);
-        if coarse.iter().chain(fine.iter()).all(|x| x.is_finite()) && ratio.is_finite() {
+        if ratio.is_finite() {
             best_ratio = best_ratio.min(ratio);
         }
-        coarse.iter().chain(fine.iter()).all(|x| x.is_finite()) && ratio <= 1.0
+        ratio <= 1.0
     };
     let mut outer = (sample(-2.0 * h)?, sample(2.0 * h)?);
     let mut previous = None;
@@ -693,7 +694,7 @@ fn support_aware_rates(
         let step = h / (1u32 << level) as f64;
         let inner = (sample(-step)?, sample(step)?);
         if let (Some(a), Some(b), Some(c), Some(d)) = (inner.0, inner.1, outer.0, outer.1) {
-            let fine = fourth_order_position_rates_at_step(a, b, c, d, step);
+            let fine = fourth_order_position_rates(a, b, c, d, step);
             if previous.is_some_and(|coarse| converged(coarse, fine, step)) {
                 return Ok(fine);
             }
@@ -749,17 +750,7 @@ fn support_aware_rates(
 
 /// Differentiate the same local position model without amplifying one-second
 /// rounding or full-JD sample-spacing error. Units are deg/day, deg/day, AU/day.
-#[cfg(test)]
 fn fourth_order_position_rates(
-    before: [f64; 3],
-    after: [f64; 3],
-    before2: [f64; 3],
-    after2: [f64; 3],
-) -> [f64; 3] {
-    fourth_order_position_rates_at_step(before, after, before2, after2, POSITION_RATE_STEP_DAYS)
-}
-
-fn fourth_order_position_rates_at_step(
     before: [f64; 3],
     after: [f64; 3],
     before2: [f64; 3],
@@ -2313,9 +2304,13 @@ mod tests {
             .unwrap()
         };
         let h = POSITION_RATE_STEP_DAYS;
-        let radial =
-            fourth_order_position_rates(sample(-h), sample(h), sample(-2.0 * h), sample(2.0 * h))
-                [2];
+        let radial = fourth_order_position_rates(
+            sample(-h),
+            sample(h),
+            sample(-2.0 * h),
+            sample(2.0 * h),
+            h,
+        )[2];
         // Independently, q=(30,40,0), q'=(-0.00794,0.00608,0),
         // so d|q|/dt=q·q'/|q|=0.0001 AU/day. Keep the PLAN 1e-6
         // relative speed budget, not a norm-only substitute for this component.
@@ -2373,7 +2368,7 @@ mod tests {
         );
         let actual = support_aware_rates(central, false, |t| sampled(t).map(Some)).unwrap();
         let h = 1.0 / 1024.0;
-        let expected = fourth_order_position_rates_at_step(
+        let expected = fourth_order_position_rates(
             reference(-h),
             reference(h),
             reference(-2.0 * h),
@@ -2469,8 +2464,13 @@ mod tests {
             ]
         };
         let h = POSITION_RATE_STEP_DAYS;
-        let rates =
-            fourth_order_position_rates(sample(-h), sample(h), sample(-2.0 * h), sample(2.0 * h));
+        let rates = fourth_order_position_rates(
+            sample(-h),
+            sample(h),
+            sample(-2.0 * h),
+            sample(2.0 * h),
+            h,
+        );
         assert!((rates[0] - 0.5).abs() < 1e-11);
         assert!((rates[1] - -4e-6).abs() < 1e-17);
         assert_eq!(rates[2], 0.0);

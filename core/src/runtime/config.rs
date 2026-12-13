@@ -2500,8 +2500,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn manually_attached_incomplete_local_group_is_rejected() {
+    fn incomplete_local_group() -> EphemerisContext {
         let mut context = EphemerisContext::new()
             .with_mode(ProviderMode::SealedLeb)
             .with_tier(crate::context::Tier::Base)
@@ -2509,6 +2508,12 @@ mod tests {
         context.attach_leb_file(
             crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
         );
+        context
+    }
+
+    #[test]
+    fn manually_attached_incomplete_local_group_is_rejected() {
+        let context = incomplete_local_group();
         let direct = context.clone().primary_session_builder().build().unwrap();
         assert!(direct.calc(2451545., 11, 256).is_err());
         let runtime = Runtime::from_context(context);
@@ -2547,16 +2552,7 @@ mod tests {
 
     #[test]
     fn inherited_local_group_images_cannot_survive_a_tier_change() {
-        let mut context = EphemerisContext::new()
-            .with_mode(ProviderMode::SealedLeb)
-            .with_tier(crate::context::Tier::Base)
-            .with_leb_file(Some("base_v4_node_c1_v1_core.leb2".into()));
-        // A retained image models a previously acquired group; no generated
-        // coefficients are required to exercise the invalidation contract.
-        context.attach_leb_file(
-            crate::leb::LebFile::open(&crate::test_data::core_leb_path()).unwrap(),
-        );
-        let runtime = Runtime::from_context(context);
+        let runtime = Runtime::from_context(incomplete_local_group());
         runtime.set_precision_tier("medium").unwrap();
         assert!(runtime.lock().context.leb_files().is_empty());
         assert!(matches!(

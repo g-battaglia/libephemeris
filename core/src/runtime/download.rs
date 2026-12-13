@@ -313,12 +313,14 @@ pub(crate) struct LocalLebGroup {
     pub(crate) belt: Option<&'static str>,
 }
 
+const EXTENDED_C1: &str = "e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981";
+const EXTENDED_BELT: &str = "895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce";
 const LOCAL_LEB_GROUPS: &[LocalLebGroup] = &[
     LocalLebGroup {
         prefix: "extended_v4_belt_v1",
         tier: "extended",
         node: None,
-        belt: Some("895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce"),
+        belt: Some(EXTENDED_BELT),
     },
     LocalLebGroup {
         prefix: "base_v4_node_c1_v1",
@@ -335,14 +337,14 @@ const LOCAL_LEB_GROUPS: &[LocalLebGroup] = &[
     LocalLebGroup {
         prefix: "extended_v4_node_c1_v1",
         tier: "extended",
-        node: Some("e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981"),
+        node: Some(EXTENDED_C1),
         belt: None,
     },
     LocalLebGroup {
         prefix: "extended_v4_node_c1_belt_v1",
         tier: "extended",
-        node: Some("e05e6064247521aa6893fcb3c7ca5a787d26a612f2de7e34b973acf84774f981"),
-        belt: Some("895756198dfeb889960f9a94b0e0813e8eae578e1c59c1dfab0b6fdd085debce"),
+        node: Some(EXTENDED_C1),
+        belt: Some(EXTENDED_BELT),
     },
 ];
 
@@ -2308,33 +2310,25 @@ mod tests {
             LOCAL_LEB_GROUPS.len()
         );
         for group in LOCAL_LEB_GROUPS {
-            for (name, pin) in group.members().unwrap() {
-                let suffix = name.strip_prefix(group.prefix).unwrap();
-                if suffix == "_node.leb2" || (suffix == "_asteroids.leb2" && group.belt.is_some()) {
-                    continue;
-                }
-                let original = &v4[format!("{}{suffix}", group.tier)];
-                assert_eq!(original["sha256"], pin);
-                let size = original["size"].as_u64().unwrap();
-                assert!(local_leb_size_may_match(&name, size));
-                assert!(!local_leb_size_may_match(&name, size + 1));
-            }
             let spec = &manifest["groups"][group.prefix];
             assert_eq!(spec["tier"], group.tier);
             assert_eq!(spec["node"], group.node.is_some());
             assert_eq!(spec["belt"], group.belt.is_some());
-            if let Some(pin) = group.node {
-                let entry = &manifest["nodes"][group.tier];
-                assert_eq!(entry["sha256"], pin);
-                let name = format!("{}_node.leb2", group.prefix);
-                let bytes = entry["bytes"].as_u64().unwrap();
-                assert!(local_leb_size_may_match(&name, bytes));
-                assert!(!local_leb_size_may_match(&name, bytes + 1));
+            let members = group.members().unwrap();
+            let mut expected = vec!["core", "apogee", "asteroids", "exotics"];
+            if group.node.is_some() {
+                expected.insert(0, "node");
             }
-            if let Some(pin) = group.belt {
-                assert_eq!(manifest["belt"]["sha256"], pin);
-                let name = format!("{}_asteroids.leb2", group.prefix);
-                let bytes = manifest["belt"]["bytes"].as_u64().unwrap();
+            assert_eq!(members.len(), expected.len());
+            for ((name, pin), kind) in members.into_iter().zip(expected) {
+                assert_eq!(name, format!("{}_{kind}.leb2", group.prefix));
+                let (entry, size) = match kind {
+                    "node" => (&manifest["nodes"][group.tier], "bytes"),
+                    "asteroids" if group.belt.is_some() => (&manifest["belt"], "bytes"),
+                    _ => (&v4[format!("{}_{kind}.leb2", group.tier)], "size"),
+                };
+                assert_eq!(entry["sha256"], pin);
+                let bytes = entry[size].as_u64().unwrap();
                 assert!(local_leb_size_may_match(&name, bytes));
                 assert!(!local_leb_size_may_match(&name, bytes + 1));
             }

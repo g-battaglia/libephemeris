@@ -3,8 +3,6 @@
 //! Higher-order samples use different, exactly representable TT grids. They
 //! do not reintegrate side epochs or replace the original component budgets.
 use super::*;
-use sha2::{Digest, Sha256};
-use std::io::Read;
 use std::sync::Arc;
 
 pub(super) fn authenticated_supplier() -> (
@@ -26,21 +24,7 @@ pub(super) fn authenticated_supplier() -> (
             "919d612ce3c72a78fc7158f9120156542d0f21e6b8b052e4c1339c759747fd90",
         ),
     ] {
-        let mut image = std::fs::File::open(root.join(name)).unwrap();
-        let mut hash = Sha256::new();
-        let mut buffer = [0u8; 65536];
-        loop {
-            let count = image.read(&mut buffer).unwrap();
-            if count == 0 {
-                break;
-            }
-            hash.update(&buffer[..count]);
-        }
-        let actual: String = hash
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let actual = crate::download::file_sha256(&root.join(name)).unwrap();
         assert_eq!(actual, expected, "{name}");
     }
     // Isolate exactly the declared primary image, not HOME companion files.

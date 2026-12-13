@@ -8,14 +8,9 @@ use serde_json::json;
 #[test]
 #[ignore = "explicit authenticated force and main image inputs"]
 fn capture_fast_arc_projection_inputs() {
-    let out = std::env::var_os("LIBEPHEMERIS_FAST_ARC_PROJECTION")
-        .expect("set LIBEPHEMERIS_FAST_ARC_PROJECTION for this diagnostic");
-    assert!(
-        !std::path::Path::new(&out).exists(),
-        "capture must not overwrite a receipt"
-    );
+    let out = crate::test_data::capture_path("LIBEPHEMERIS_FAST_ARC_PROJECTION");
     let (context, supplier) = authenticated_supplier();
-    let holdout = std::env::var_os("LIBEPHEMERIS_FAST_ARC_HOLDOUT").is_some();
+    let (holdout, epochs) = crate::test_data::fast_arc_epochs();
     let site = if holdout {
         (151.2, -33.9, 42.0)
     } else {
@@ -33,12 +28,6 @@ fn capture_fast_arc_projection_inputs() {
             0
         };
     let mut records = Vec::new();
-    let mut epochs = vec![2462240.45_f64, 2462240.4534800546];
-    if holdout {
-        epochs = (0..81).map(|i| 2462240.0 + i as f64 / 80.0).collect();
-    } else if std::env::var_os("LIBEPHEMERIS_FAST_ARC_GRID").is_some() {
-        epochs.extend((0..81).map(|i| 2462240.25 + i as f64 / 160.0));
-    }
     for tt in epochs {
         let scope = crate::nbody::owned_input_observations::Scope::enter();
         let value = session
@@ -62,10 +51,6 @@ fn capture_fast_arc_projection_inputs() {
             json!({"tt":tt,"flags":flags,"original":value,"events":events,"observer_inputs":grid}),
         );
     }
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(out)
-        .unwrap();
+    let file = std::fs::File::create_new(out).unwrap();
     serde_json::to_writer_pretty(file,&json!({"scope":"raw input capture; independent projection and accuracy acceptance external","records":records})).unwrap();
 }

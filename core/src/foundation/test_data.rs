@@ -71,3 +71,25 @@ pub(crate) fn admitted_core_hash(hash: &str) -> bool {
             | "b891de02f82b68346046da67389fd3713aa81ab299287c632cb20cc396397964"
     )
 }
+
+/// Refuse existing destinations before an expensive diagnostic. Callers
+/// also use create_new when the result is ready to write.
+pub(crate) fn capture_path(variable: &str) -> PathBuf {
+    let path = PathBuf::from(
+        std::env::var_os(variable).unwrap_or_else(|| panic!("set {variable} for this diagnostic")),
+    );
+    assert!(!path.exists(), "capture must not overwrite a receipt");
+    path
+}
+
+/// The projection and independent orbit captures must sample the same TT grid.
+pub(crate) fn fast_arc_epochs() -> (bool, Vec<f64>) {
+    if std::env::var_os("LIBEPHEMERIS_FAST_ARC_HOLDOUT").is_some() {
+        return (true, (0..81).map(|i| 2462240.0 + i as f64 / 80.0).collect());
+    }
+    let mut epochs = vec![2462240.45, 2462240.4534800546];
+    if std::env::var_os("LIBEPHEMERIS_FAST_ARC_GRID").is_some() {
+        epochs.extend((0..81).map(|i| 2462240.25 + i as f64 / 160.0));
+    }
+    (false, epochs)
+}
