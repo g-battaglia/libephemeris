@@ -1001,11 +1001,11 @@
     {
       "files": [
         {
-          "path": "pin-project-lite-0.2.17/LICENSE-APACHE",
+          "path": "pin-project-lite-0.2.19/LICENSE-APACHE",
           "source_path": "LICENSE-APACHE"
         },
         {
-          "path": "pin-project-lite-0.2.17/LICENSE-MIT",
+          "path": "pin-project-lite-0.2.19/LICENSE-MIT",
           "source_path": "LICENSE-MIT"
         }
       ],
@@ -1013,7 +1013,7 @@
       "name": "pin-project-lite",
       "repository": "https://github.com/taiki-e/pin-project-lite",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "0.2.17"
+      "version": "0.2.19"
     },
     {
       "files": [
@@ -1407,11 +1407,11 @@
     {
       "files": [
         {
-          "path": "serde-1.0.229/LICENSE-APACHE",
+          "path": "serde-1.0.230/LICENSE-APACHE",
           "source_path": "LICENSE-APACHE"
         },
         {
-          "path": "serde-1.0.229/LICENSE-MIT",
+          "path": "serde-1.0.230/LICENSE-MIT",
           "source_path": "LICENSE-MIT"
         }
       ],
@@ -1419,16 +1419,16 @@
       "name": "serde",
       "repository": "https://github.com/serde-rs/serde",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "files": [
         {
-          "path": "serde_core-1.0.229/LICENSE-APACHE",
+          "path": "serde_core-1.0.230/LICENSE-APACHE",
           "source_path": "LICENSE-APACHE"
         },
         {
-          "path": "serde_core-1.0.229/LICENSE-MIT",
+          "path": "serde_core-1.0.230/LICENSE-MIT",
           "source_path": "LICENSE-MIT"
         }
       ],
@@ -1436,16 +1436,16 @@
       "name": "serde_core",
       "repository": "https://github.com/serde-rs/serde",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "files": [
         {
-          "path": "serde_derive-1.0.229/LICENSE-APACHE",
+          "path": "serde_derive-1.0.230/LICENSE-APACHE",
           "source_path": "LICENSE-APACHE"
         },
         {
-          "path": "serde_derive-1.0.229/LICENSE-MIT",
+          "path": "serde_derive-1.0.230/LICENSE-MIT",
           "source_path": "LICENSE-MIT"
         }
       ],
@@ -1453,7 +1453,7 @@
       "name": "serde_derive",
       "repository": "https://github.com/serde-rs/serde",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.230"
     },
     {
       "files": [
