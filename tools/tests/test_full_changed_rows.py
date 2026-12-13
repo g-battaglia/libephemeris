@@ -9,7 +9,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 from extract_full_changed_rows import extract
-from qualify_full_receipts import partition
+from qualify_full_receipts import partition, qualify
 
 
 @pytest.fixture(autouse=True)
@@ -75,3 +75,15 @@ def test_wrong_receipt_scope_or_missing_node_is_rejected(tmp_path):
     for mutation in (dict(native_node_rates=[]), dict(stored_node_frames=[row])):
         with pytest.raises(ValueError, match='attribution'):
             partition(dict(combined, **mutation), strict)
+
+
+def test_full_receipts_reject_short_or_substituted_capture(tmp_path):
+    fixture(tmp_path)
+    strict = json.loads((tmp_path / 'rotation-qualification.json').read_text())
+    combined = tmp_path / 'all-node-qualification.json'
+    combined.write_text(json.dumps(strict))
+    with pytest.raises(ValueError, match='incomplete full capture'):
+        qualify(tmp_path, tmp_path, tmp_path)
+    combined.write_text(json.dumps(dict(strict, candidate_sha256=strict['baseline_sha256'])))
+    with pytest.raises(ValueError, match='candidate capture digest mismatch'):
+        qualify(tmp_path, tmp_path, tmp_path)
