@@ -227,3 +227,20 @@ def test_downloaded_ci_wheels_are_checked_beyond_the_build_json(tmp_path, monkey
     else:
         with pytest.raises(PREPARE.ReleaseError):
             PREPARE.ci_wheels("owned-test-run", sha, version, tmp_path)
+
+
+@pytest.mark.parametrize("omitted", [False, True])
+def test_numerical_gate_rejects_one_skipped_or_missing_case(tmp_path, omitted):
+    report = tmp_path / "results.xml"
+    suite = ET.Element("testsuite")
+    for name in sorted(PREPARE.REQUIRED_NUMERICAL_TESTS):
+        case = ET.SubElement(suite, "testcase", name=name)
+    ET.ElementTree(suite).write(report)
+    assert PREPARE.junit_summary(report, numerical=True)["passed"] == len(suite)
+    if omitted:
+        suite.remove(case)
+    else:
+        ET.SubElement(case, "skipped")
+    ET.ElementTree(suite).write(report)
+    with pytest.raises(PREPARE.ReleaseError, match="required numerical"):
+        PREPARE.junit_summary(report, numerical=True)

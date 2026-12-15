@@ -83,6 +83,7 @@ struct ObserverFrame {
     events: Vec<TraceEvent>,
     sink: Option<EventSink>,
     caught_error: Option<crate::errors::Error>,
+    last_refusal: Option<(usize, Box<crate::errors::Error>)>,
 }
 
 std::thread_local! {
@@ -111,6 +112,7 @@ impl ObserverGuard {
                 events: Vec::new(),
                 sink,
                 caught_error: None,
+                last_refusal: None,
             });
             depth
         });
@@ -233,10 +235,36 @@ fn observe(event: impl FnOnce() -> TraceEvent) -> crate::errors::Result<()> {
     if let Some((Some(sink), event, caught)) = delivered {
         match sink {
             EventSink::Infallible(sink) => sink(&event),
-            EventSink::Fallible(sink) => sink(&event, caught.as_ref())?,
+            EventSink::Fallible(sink) => sink(&event, caught.as_ref()).inspect_err(|error| {
+                OBSERVERS.with(|cell| {
+                    if let Some(frame) = cell.borrow_mut().last_mut() {
+                        frame.last_refusal = Some((frame.events.len(), Box::new(error.clone())));
+                    }
+                });
+            })?,
         }
     }
     Ok(())
+}
+
+/// Distinguish a sink refusal during this search from a recoverable provider
+/// failure of the same type. Nested captures have their own observer frame.
+pub(crate) fn watch_refusals() -> impl Fn() -> crate::errors::Result<()> {
+    let start = OBSERVERS.with(|cell| {
+        let stack = cell.borrow();
+        let frame = stack.last()?;
+        matches!(frame.sink, Some(EventSink::Fallible(_))).then_some(frame.events.len())
+    });
+    move || {
+        let Some(start) = start else { return Ok(()) };
+        OBSERVERS.with(|cell| {
+            let stack = cell.borrow();
+            match stack.last().and_then(|f| f.last_refusal.as_ref()) {
+                Some((index, error)) if *index > start => Err((**error).clone()),
+                _ => Ok(()),
+            }
+        })
+    }
 }
 
 #[derive(Debug, Default)]

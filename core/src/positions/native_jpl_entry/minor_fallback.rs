@@ -23,8 +23,10 @@ use crate::positions::{JplLeg, PositionResult};
 pub(super) struct MinorBodyFallback<'a, 'registry> {
     pub(super) leg: &'a JplLeg<'registry>,
     pub(super) context: &'a EphemerisContext,
+    pub(super) observer: Option<crate::context::Observer>,
     pub(super) minor_assist: Option<&'a dyn MinorAssistAcquisition>,
     pub(super) owned_minor: Option<&'a NativeMinorAssist<'a>>,
+    pub(super) deferred_main: Option<Option<&'a dyn crate::positions::MainImageAcquisition>>,
     pub(super) original_ut: Option<f64>,
     pub(super) ayanamsha_at: &'a dyn Fn(f64) -> Result<f64>,
     pub(super) sbdb_elements: SbdbElementsProvider<'a>,
@@ -35,21 +37,52 @@ impl MinorBodyFallback<'_, '_> {
     /// curated or SBDB Keplerian elements only if optional acquisition declines.
     /// TOPOCTR is still echoed for Keplerian output without inventing parallax.
     pub(super) fn position(&self, tt: f64, body: i32, flags: i32) -> Result<(PositionResult, i32)> {
-        self.require_precision(tt, body)?;
+        if let Err(error) = self.require_precision(tt, body) {
+            // The deferred path may skip the main image only when ASSIST
+            // can actually serve the request. On a strict coverage refusal,
+            // preserve the original main-image acquisition/error precedence.
+            if matches!(
+                error,
+                Error::SpkRequired { .. } | Error::SpkRegisteredOutOfCoverage { .. }
+            ) {
+                self.acquire_deferred_main()?;
+            }
+            return Err(error);
+        }
         if let Some(supplier) = self.minor_assist {
             let attempt = self.assist_position(supplier, tt, body, flags);
             if let Some(output) = optional_assist_result(attempt)? {
                 return native_source_result(Ok((output, flags)), "ASSIST");
             }
         }
+        // Only a declined ASSIST attempt needs the main for the legacy
+        // fallback. Preserve its ordinary acquisition policy and errors.
+        let acquired = self.acquire_deferred_main()?;
+        let fallback_leg = acquired.as_ref().map(|ctx| JplLeg::new(ctx.spk_registry()));
+        let leg = fallback_leg.as_ref().unwrap_or(self.leg);
         let mut output = if crate::minor_bodies::minor_body_elements(body).is_some() {
-            local_jpl_keplerian_fallback(self.leg, tt, body, flags)?
+            local_jpl_keplerian_fallback(leg, tt, body, flags)?
         } else {
-            local_jpl_numbered_asteroid_fallback(self.leg, tt, body, flags, self.sbdb_elements)?
+            local_jpl_numbered_asteroid_fallback(leg, tt, body, flags, self.sbdb_elements)?
         };
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)?;
         local_jpl_lunar_frame(&mut output, tt, flags)?;
         native_source_result(Ok((output, flags)), "Keplerian")
+    }
+
+    fn acquire_deferred_main(&self) -> Result<Option<EphemerisContext>> {
+        Ok(match self.deferred_main {
+            Some(Some(acquire)) => Some(
+                acquire
+                    .acquire(self.context)?
+                    .with_current_context(self.context.clone())?
+                    .native_provider_context()?,
+            ),
+            Some(None) => Some(
+                crate::positions::main_image::acquire_missing_main_image(self.context)?.context,
+            ),
+            None => None,
+        })
     }
 
     /// Availability is deliberately not memoized here: strict-policy probing
@@ -102,13 +135,15 @@ impl MinorBodyFallback<'_, '_> {
         if !supplier.contains(body).map_err(Initial)? || !supplier.available().map_err(Initial)? {
             return Ok(None);
         }
-        let session = Session::from_context(self.context.clone());
+        let mut context = self.context.clone();
+        if let Some(observer) = self.observer {
+            context.set_observer(observer);
+        }
+        let session = Session::from_context(context);
         let equatorial = flags & FLG_EQUATORIAL != 0;
-        // Held-PV suppliers include the inertial frame in their analytic
-        // derivative. The concrete owned orbit keeps its existing curved-ray
-        // projection and final-frame ordering.
-        let inertial_ecliptic =
-            curved.is_none() && !equatorial && flags & FLG_J2000 != 0 && flags & FLG_SIDEREAL == 0;
+        // Both held and curved rays differentiate the actual inertial frame.
+        // The sidereal ecliptic branch still subtracts its ayanamsha first.
+        let inertial_ecliptic = !equatorial && flags & FLG_J2000 != 0 && flags & FLG_SIDEREAL == 0;
         let mut output = if let Some(owned) = curved {
             session.assist_minor_owned_position(owned, body, tt, flags)?
         } else if equatorial {
@@ -134,7 +169,12 @@ impl MinorBodyFallback<'_, '_> {
         local_jpl_sidereal_word(&mut output, tt, self.original_ut, flags, self.ayanamsha_at)
             .map_err(frame_error)?;
         if !equatorial && !inertial_ecliptic {
-            local_jpl_lunar_frame(&mut output, tt, flags).map_err(frame_error)?;
+            if flags & (FLG_J2000 | FLG_SIDEREAL) == (FLG_J2000 | FLG_SIDEREAL) {
+                output = Session::assist_minor_finish_sidereal_j2000(output, tt, flags)
+                    .map_err(frame_error)?;
+            } else {
+                local_jpl_lunar_frame(&mut output, tt, flags).map_err(frame_error)?;
+            }
         }
         Ok(Some(output))
     }

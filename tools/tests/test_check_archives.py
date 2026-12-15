@@ -51,12 +51,44 @@ def test_wheel_boundaries_and_native_payload(tmp_path):
     assert any("build/cache" in error for error in CHECKER.check(wheel))
 
 
+def test_core_crate_requires_fixture_and_compiles_extracted_target(tmp_path, monkeypatch):
+    path = tmp_path / 'libephemeris-core-1.2.0.crate'
+    fixture = 'tests/fixtures/local-group-pins.json'
+    files = {'Cargo.toml': b'[package]\nname = "libephemeris-core"\nversion = "1.2.0"\n',
+             'src/lib.rs': b'', 'COPYING': b'', 'THIRD_PARTY_NOTICES.md': b'',
+             fixture: b'{}'}
+
+    def write_archive(omit=None):
+        with tarfile.open(path, 'w:gz') as archive:
+            for name, content in files.items():
+                if name == omit:
+                    continue
+                member = tarfile.TarInfo(f'libephemeris-core-1.2.0/{name}')
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+
+    write_archive(fixture)
+    assert f'missing source member: {fixture}' in CHECKER.check(path)
+    write_archive()
+    calls = []
+    def run(command, *, cwd, check):
+        assert cwd != ROOT / 'core' and (cwd / fixture).read_bytes() == b'{}'
+        assert str(cwd / 'Cargo.toml') in command
+        assert '--lib' in command and '--no-run' in command and '--locked' in command
+        assert '--offline' in command and check
+        calls.append(command[-1])
+    monkeypatch.setattr(CHECKER.subprocess, 'run', run)
+    assert CHECKER.compile_core_tests(path, offline=True)
+    assert calls == ['--no-default-features', '--all-features']
+
+
 def test_sdist_requires_both_complete_manuals_and_their_license_notices(tmp_path):
     """A landing page cannot stand in for a missing translation or chapter."""
     required = {
         "Cargo.toml", "COPYING", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
         "python/Cargo.toml", "core/Cargo.toml", "core/src/lib.rs",
-        "core/data/leb2/base_core.leb2", "tools/release/check_minimal.py",
+        "core/data/leb2/base_core.leb2", "core/tests/fixtures/local-group-pins.json",
+        "tools/release/check_minimal.py",
         "tools/leb_generation/pyproject.toml", "docs/installation.md",
         "docs/conf.py", "docs/index.rst", "beginners-manual/README.md",
         "beginners-manual/COPYING", "beginners-manual/COPYING.LESSER",

@@ -415,10 +415,10 @@ mod tests {
         }
         // a * a^-1 is the identity (checks Mul + inverse together).
         let id = a * inv;
-        for i in 0..3 {
-            for j in 0..3 {
+        for (i, row) in id.m.iter().enumerate() {
+            for (j, actual) in row.iter().enumerate() {
                 let want = if i == j { 1.0 } else { 0.0 };
-                assert!(close(id.m[i][j], want), "product [{i}][{j}]");
+                assert!(close(*actual, want), "product [{i}][{j}]");
             }
         }
         // Rotations are orthogonal to rounding precision.

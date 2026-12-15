@@ -18,7 +18,7 @@ import warnings
 
 from common import (
     J2000, KERNELS, LEB_TIERS, MODES, SATELLITE_KERNEL, SCHEMA, SEED, SITE, TIERS,
-    PrerequisiteError, configure, dump, environment, identity, prepare, prepare_iers,
+    PrerequisiteError, configure, dump, environment, identity, prepare, prepare_assist, prepare_iers,
     shared_medium_identity,
 )
 
@@ -50,6 +50,7 @@ BODY_CLASSES = {
     for body in bodies
 }
 POSITION = ("calc", "calc_ut", "calc_pctr", "context.calc", "context.calc_ut", "context.calc_pctr")
+SCALAR_POSITIONS = tuple(api for api in POSITION if not api.endswith('calc_pctr'))
 SITE_ARGS = [SITE[0], SITE[1], SITE[2]]
 SPEED = 258
 FULL_PER_CONFIG = 350_000
@@ -224,6 +225,16 @@ def outcome(fn, args):
     return result
 
 
+def traced_outcome(eph, ctx, api, params):
+    owner = ctx if api.startswith('context.') else eph
+    fn = getattr(owner, api.removeprefix('context.'))
+    token = eph.start_tracing()
+    try:
+        return outcome(fn, params), eph.get_trace_results()
+    finally:
+        token.reset()
+
+
 def capture(options):
     import libephemeris as eph
 
@@ -232,7 +243,6 @@ def capture(options):
     extended = profile == "leb-extended-indexed"
     iers = bool(spec["public"].get("iers"))
     build = identity(options.wheel, options.commit, options.build_options)
-    build["leb_reader"] = os.environ.get("LIBEPHEMERIS_LEB_READER")
     build["shared_leb_medium"] = "LIBEPHEMERIS_LEB_SHARED_DIR" in os.environ
     build["apfs_leb_medium"] = os.environ.get("LIBEPHEMERIS_LEB_APFS_SNAPSHOT") == "1"
     if options.role == "baseline" and build["version"] != "4.0.0":
@@ -415,12 +425,13 @@ def run(options):
         inventory = prepare(options.data, data, modes, LEB_TIERS if extended else tiers,
                             companions=extended or options.profile in ("full", "auto-edge"),
                             satellites=options.profile == "satellites")
+        assist = prepare_assist(options.data, data) if options.profile in ('full', 'auto-edge') else None
         iers = prepare_iers(options.iers_data, data) if options.iers_data else None
         spec_path = Path(tmp) / "spec.json"
         spec_path.write_text(dump({
             "matrix": matrix, "count": count, "seed": SEED,
             "public": {"data": inventory, "profile": options.profile, "matrix": matrix,
-                       "seed": SEED, "expected_count": count * len(matrix), "iers": iers},
+                       "seed": SEED, "expected_count": count * len(matrix), "iers": iers, "assist": assist},
         }), encoding="utf-8")
         shared = Path(tmp) / "leb-shared"
         if options.candidate_shared_leb:

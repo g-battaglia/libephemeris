@@ -47,7 +47,7 @@ impl RateSource {
                 [2.0, 0.5, 0.25]
             },
             vel: [0.0; 3],
-            frame: StateFrame::IcrsBarycentric,
+            frame: StateFrame::IcrsBarycentric.into(),
             planet_center: false,
             tier: None,
         }

@@ -380,18 +380,21 @@ pub fn equinoxes_complimentary_terms_radians(jd_tt: f64) -> Result<f64, Error> {
     for slot in fa.iter_mut() {
         *slot = floored_mod(*slot, FRAME_TAU);
     }
-    let ke1_f: Vec<f64> = IAU2000_KE1.iter().map(|&m| m as f64).collect();
+    let ke1_f = IAU2000_KE1.map(f64::from);
     let a = series_dot(&ke1_f, &fa)?;
     let mut c_terms = IAU2000_SE1_0 * scalar_sin(a);
     c_terms += IAU2000_SE1_1 * scalar_cos(a);
     c_terms *= t;
-    let ke0 = integer_matrix_vector(IAU2000_KE0_T.iter(), IAU2000_KE0_T.len(), 14, &fa)?;
-    let mut sin_ke0 = Vec::with_capacity(ke0.len());
-    let mut cos_ke0 = Vec::with_capacity(ke0.len());
-    for &a in ke0.iter() {
-        sin_ke0.push(scalar_sin(a));
-        cos_ke0.push(scalar_cos(a));
-    }
+    // Fixed-size coefficients: keep this evaluation allocation-free on
+    // the apparent sidereal-time hot path. Preserve the series ordering.
+    let ke0 = IAU2000_KE0_T.map(|row| {
+        row.iter()
+            .zip(&fa)
+            .map(|(&m, &arg)| f64::from(m) * arg)
+            .sum::<f64>()
+    });
+    let sin_ke0 = ke0.map(scalar_sin);
+    let cos_ke0 = ke0.map(scalar_cos);
     c_terms += series_dot(&IAU2000_SE0_T0, &sin_ke0)?;
     c_terms += series_dot(&IAU2000_SE0_T1, &cos_ke0)?;
     Ok(c_terms * FRAME_ASEC2RAD)

@@ -1,6 +1,16 @@
 //! Read-only owner-selected ephemeris assets for native tests.
 use std::{path::PathBuf, sync::OnceLock};
 
+/// Keep exact reference words where Darwin and glibc round a transcendental
+/// function differently. The two pins come from independent platform probes.
+pub(crate) fn libm_pin<T>(original: T, glibc: T) -> T {
+    if cfg!(all(target_os = "linux", target_env = "gnu")) {
+        glibc
+    } else {
+        original
+    }
+}
+
 /// Explicit test file, otherwise the current production core in the user's data root.
 pub(crate) fn core_leb_path() -> PathBuf {
     std::env::var_os("LIBEPHEMERIS_TEST_LEB2")
@@ -60,4 +70,26 @@ pub(crate) fn admitted_core_hash(hash: &str) -> bool {
         "5d708bdbe3e799e0802ba575984e57a3c5e44720dbfa1b4a01cf826640e0cb82"
             | "b891de02f82b68346046da67389fd3713aa81ab299287c632cb20cc396397964"
     )
+}
+
+/// Refuse existing destinations before an expensive diagnostic. Callers
+/// also use create_new when the result is ready to write.
+pub(crate) fn capture_path(variable: &str) -> PathBuf {
+    let path = PathBuf::from(
+        std::env::var_os(variable).unwrap_or_else(|| panic!("set {variable} for this diagnostic")),
+    );
+    assert!(!path.exists(), "capture must not overwrite a receipt");
+    path
+}
+
+/// The projection and independent orbit captures must sample the same TT grid.
+pub(crate) fn fast_arc_epochs() -> (bool, Vec<f64>) {
+    if std::env::var_os("LIBEPHEMERIS_FAST_ARC_HOLDOUT").is_some() {
+        return (true, (0..81).map(|i| 2462240.0 + i as f64 / 80.0).collect());
+    }
+    let mut epochs = vec![2462240.45, 2462240.4534800546];
+    if std::env::var_os("LIBEPHEMERIS_FAST_ARC_GRID").is_some() {
+        epochs.extend((0..81).map(|i| 2462240.25 + i as f64 / 160.0));
+    }
+    (false, epochs)
 }

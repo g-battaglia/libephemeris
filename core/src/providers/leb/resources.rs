@@ -27,15 +27,26 @@ impl ByteBudget {
     }
 
     pub(super) fn reserve(self: &Arc<Self>, bytes: usize) -> Result<Reservation> {
-        self.used
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
-                used.checked_add(bytes).filter(|next| *next <= self.maximum)
-            })
-            .map_err(|used| Error::ResourceLimit {
-                resource: self.resource,
-                required: used.saturating_add(bytes),
-                limit: self.maximum,
-            })?;
+        // Explicit CAS keeps the checked reservation compatible with the
+        // minimum Rust version as well as current stable Rust.
+        let mut used = self.used.load(Ordering::Relaxed);
+        loop {
+            let next = used
+                .checked_add(bytes)
+                .filter(|n| *n <= self.maximum)
+                .ok_or(Error::ResourceLimit {
+                    resource: self.resource,
+                    required: used.saturating_add(bytes),
+                    limit: self.maximum,
+                })?;
+            match self
+                .used
+                .compare_exchange_weak(used, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => break,
+                Err(actual) => used = actual,
+            }
+        }
         Ok(Reservation {
             budget: Arc::clone(self),
             bytes,

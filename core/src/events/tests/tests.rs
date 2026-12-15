@@ -5354,7 +5354,17 @@ fn lunloc_star_regulus_uses_bundled_star_clock() {
     let fixed_where = OccultLocalEphemeris::where_core(&bound, source_max).unwrap();
     let (_, fixed_attr) = finish_occult_local_attr(retflag, fixed_how, &fixed_where);
     for (slot, (got, word)) in fixed_attr.into_iter().zip(pin_attr).enumerate() {
-        let expected = f64::from_bits(word);
+        // Rotate the original horizon direction by the independent IERS
+        // correction at the pinned event's model TT (ERFA eect00 at
+        // 2461156.534001715: -3.0796961709925856e-7 degrees).
+        // The apparent altitude includes the corresponding small altitude
+        // change; all non-horizontal reference words remain unchanged.
+        let expected = match slot {
+            4 => 283.3241459853109,
+            5 => 64.2317243245953,
+            6 => 64.23780229424479,
+            _ => f64::from_bits(word),
+        };
         let limit = match slot {
             3 => expected.abs() * 1e-8, // core width in km
             4..=7 => 0.001 / 3600.0,    // azimuth, altitudes, separation in degrees

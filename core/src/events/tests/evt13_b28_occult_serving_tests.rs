@@ -514,10 +514,13 @@ fn occult_altaz_uses_full_series_nutation() {
     .expect("banked altaz inputs serve");
     let frame_tt = crate::time::default_timescale_tt_from_ut1(jd_ut).unwrap();
     let mean_obliquity = crate::positions::vondrak_mean_obliquity_deg(frame_tt).unwrap();
-    let mean_sidereal = crate::time::public_sidereal::mean_deg(jd_ut, &deltat_at).unwrap();
+    let (mean_sidereal, sidereal_tt) =
+        crate::time::public_sidereal::mean_deg_and_tt(jd_ut, &deltat_at).unwrap();
+    let complementary = crate::time::equinox_complementary_degrees(sidereal_tt).unwrap();
     let inverse = |(dpsi, deps): (f64, f64)| {
         let epsilon = (mean_obliquity + deps.to_degrees()).to_radians();
-        let last = (mean_sidereal + dpsi.to_degrees() * epsilon.cos() + longitude).to_radians();
+        let last = (mean_sidereal + dpsi.to_degrees() * epsilon.cos() + complementary + longitude)
+            .to_radians();
         let (sin_lat, cos_lat) = latitude.to_radians().sin_cos();
         let (sin_az, cos_az) = az_deg.to_radians().sin_cos();
         let (sin_alt, cos_alt) = true_alt_deg.to_radians().sin_cos();

@@ -102,6 +102,16 @@ pub(crate) fn cartesian_angular_rates_on_owned_domain(
     )
 }
 
+/// Spherical degrees and AU per TT day. Only longitude wraps. Use relative
+/// resolution so the radial component keeps its own scale.
+pub(crate) fn spherical_rates(
+    sample: &dyn Fn(f64) -> Result<[f64; 3]>,
+    initial_half_step: f64,
+    support: (f64, f64),
+) -> Result<[f64; 3]> {
+    place_rates(sample, initial_half_step, support, true, false)
+}
+
 /// Differentiate actual Cartesian places in AU per TT day on owned support.
 /// The same fourth-order domain/refinement rule as angular rates applies;
 /// Cartesian components use relative resolution and never wrap or receive an

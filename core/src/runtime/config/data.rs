@@ -77,23 +77,49 @@ pub fn stored_body_coverage(
         return Ok(None);
     }
     let mut bounds: Option<(f64, f64)> = None;
+    // Like CompositeIndex, the first owner shadows later copies within
+    // each tier. Like TieredIndex, select eligible tiers by priority.
+    let mut owners = Vec::new();
     for file in files {
-        let Some((start, end)) = file.body_coverage(body)? else {
+        let Some(range) = file.body_coverage(body)? else {
             continue;
         };
+        let tier =
+            crate::leb::file_tier(file.path().rsplit(['/', '\\']).next().unwrap_or_default());
+        if !owners.iter().any(|(t, _, _)| *t == tier) {
+            owners.push((tier, file, range));
+        }
+    }
+    owners.sort_by_key(|(tier, _, _)| {
+        crate::leb::LebTier::PRIORITY
+            .iter()
+            .position(|t| Some(*t) == *tier)
+            .unwrap_or(usize::MAX)
+    });
+    // An unrelated companion cannot change the trust of a single owner's
+    // interval. A union of several owners has no single digest to report.
+    let unique = owners.len() == 1;
+    for (_, file, (start, end)) in owners {
         bounds = Some(bounds.map_or((start, end), |(a, b)| (a.min(start), b.max(end))));
-        if files.len() == 1 || jd.is_some_and(|jd| start <= jd && jd <= end) {
-            return Ok(crate::leb::BodyCoverage::new(
+        let label = files.len() == 1 || jd.is_some_and(|jd| start <= jd && jd <= end);
+        if label || unique && jd.is_some() {
+            let mut coverage = crate::leb::BodyCoverage::new(
                 body,
                 (start, end),
                 Some(file.path()),
                 Path::new(file.path())
                     .file_name()
                     .and_then(|name| name.to_str())
-                    .and_then(crate::download::asset_by_name)
-                    .is_some_and(|asset| asset.matches_image(file).unwrap_or(false)),
+                    .is_some_and(|name| {
+                        crate::download::reviewed_leb_image(name, file).unwrap_or(false)
+                    }),
             )
-            .map(Into::into));
+            .map(BodyCoverageRecord::from);
+            if let Some(record) = coverage.as_mut().filter(|_| !label) {
+                record.data_file = None;
+                record.group = None;
+            }
+            return Ok(coverage);
         }
     }
     Ok(bounds
@@ -631,8 +657,33 @@ impl Runtime {
 
     /// File/body metadata of the actual configured stored images; no network.
     pub fn leb_inventory(&self) -> Result<crate::download::LebDirInventory> {
-        let session = self.shared_session()?;
-        Ok(crate::download::leb_inventory_for_context_with_verification(session.context(), true))
+        match self.shared_session() {
+            Ok(session) => Ok(
+                crate::download::leb_inventory_for_context_with_verification(
+                    session.context(),
+                    true,
+                ),
+            ),
+            Err(error) => {
+                // Failed explicit admission is not a serving permission;
+                // expose its diagnostic without publishing partial images.
+                let mut ctx = self.effective_context()?;
+                if ctx
+                    .leb_file()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .and_then(crate::download::local_leb_group)
+                    .is_none()
+                {
+                    return Err(error);
+                }
+                ctx.release_leb_images();
+                let mut inventory =
+                    crate::download::leb_inventory_for_context_with_verification(&ctx, false);
+                inventory.error = Some(error.to_string());
+                Ok(inventory)
+            }
+        }
     }
 
     /// Manifest-derived cumulative tier requirements under the native data root.

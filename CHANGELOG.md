@@ -1,6 +1,16 @@
 # Changelog
 
-## 4.1.0 (Python) · 1.1.0 (Rust core) — Unreleased
+## 4.2.0 (Python) · 1.2.0 (Rust core) — Unreleased
+
+- Include the IERS complementary terms at model TT in apparent sidereal time, even for supplied angles. This affects sidtime, sidtime0, sidereal_longterm, houses and Gauquelin sectors, horizontal transforms, rise/set, stored transits, local eclipses and occultations, sol_eclipse_where, lun_occult_where, visibility, time_equ and LMT/LAT conversions. Native transits already included the series. Rust time, Session and horizon calculations share the correction. Mean time is unchanged.
+- Differentiate the true lunar node in its moving output frame. Rust `lunar::TRUE_NODE_HALF_STEP_DAYS` changes from 0.05 to 1/4096 for native rates, with boundary-aware sampling. Descending true and mean nodes now preserve a SPEED3-only request in both TT and UT.
+- Keep the legacy 0.05-day node stencil (`lunar::STORED_TRUE_NODE_HALF_STEP_DAYS`). The node and osculating apogee use compatible samples across LEB tiers. Where a neighboring C1 curve would mix mean and true angles, differentiate the central legacy curve within its own coverage, using a one-sided derivative at the join if needed. A genuinely unavailable legacy node stencil still returns zero nonsidereal rates. Sidereal output can retain the ayanamsha rate.
+- Align ASSIST target and observer clocks in TDB, converting catalogue epochs from TT. Correct light-time range and its TT derivative, barycentric origin, site parallax and apparent deflection. NOGDEFL retains the Earth-surface correction. TRUEPOS suppresses both deflections. A failed rate refinement can leave a valid position-only request.
+- Rust ASSIST projections from a supplied position and velocity also change. The low-level no-site primitive resolves TOPOCTR first and uses the geocenter. Topocentric session calculations require a configured site. Held and integrated suppliers now both apply the final ecliptic J2000 transformation after the sidereal correction for SIDEREAL|J2000.
+- Heliocentric crossings respect stored emission support for named bodies and aliases, validate the angular residual and propagate observer errors. An unsupported root can raise a range or convergence error.
+- Add [optional authenticated LEB groups](docs/local-leb-groups.md) for C1 true-node curves and extended main-belt coverage. The C1 curve stores the osculating node in the mean ecliptic. Rust GeometricState::coord_type() reports the channel selected for the requested epoch. Strict requests outside an explicit C1 curve cannot substitute the legacy node. Published data-v4 and bundled data 1.0.0 are unchanged.
+
+## 4.1.0 (Python) · 1.1.0 (Rust core) — 2026-12-03
 
 - Reduce memory used by SPK records and improve LEB2 coefficient decoding on existing files. Resource usage depends on the reader, cache budget and workload.
 - Preserve automatic SPK planet-center registrations when a kernel image is replaced. This corrects process-dependent results in `auto` for bodies with automatic center offsets.

@@ -469,15 +469,21 @@ pub const GM_EARTH_MOON_AU3_DAY2: f64 = (398_600.435436 * (1.0 + 1.0 / 81.300569
 /// node distance falls back to the conventional mean distance.
 pub const CIRCULAR_ECCENTRICITY_FLOOR: f64 = 1e-15;
 
-/// Ordinary `TRUE_NODE` speed half-step in days.
-pub const TRUE_NODE_HALF_STEP_DAYS: f64 = 0.05;
+/// Ordinary ascending-node speed half-step in TT days. A dyadic interval
+/// keeps the requested displacement representable at planetary-ephemeris JDs.
+/// A much wider interval smooths through the node's short-period stations.
+pub const TRUE_NODE_HALF_STEP_DAYS: f64 = 1.0 / 4096.0;
+/// Established ordinary stored-angular-node sampling interval in TT days.
+/// Unlike the native geometric path, this channel is not qualified for a
+/// shorter stencil (the stored polynomial's derivative error is distinct).
+pub const STORED_TRUE_NODE_HALF_STEP_DAYS: f64 = 0.05;
 /// Ordinary `OSCU_APOG` speed half-step in days.
 pub const OSCULATING_APSE_HALF_STEP_DAYS: f64 = 0.002;
 /// Fine speed half-step in days for `SPEED3`/topocentric requests
 pub const FINE_POINT_HALF_STEP_DAYS: f64 = 0.0001;
 
-/// Select the true-point speed half-step: `fine` mirrors the
-/// `FLG_SPEED3 | FLG_TOPOCTR` branch, `ordinary_half_step_days` is the
+/// Select a fine step for SPEED3 or for topocentric points other than the
+/// native geometric node. `ordinary_half_step_days` is the
 /// per-point ordinary step above. Non-finite steps are refused; the
 /// caller owns positivity.
 pub fn select_true_point_half_step(fine: bool, ordinary_half_step_days: f64) -> Result<f64, Error> {
@@ -676,16 +682,48 @@ pub fn stencil_true_point_speed(
             value: half_step_days,
         });
     }
-    let before = provider(jd_tt - half_step_days);
-    let after = provider(jd_tt + half_step_days);
-    match (before, after) {
-        (Ok(before), Ok(after)) => Ok(central_difference_polar_rates(
-            before,
-            after,
-            half_step_days,
-        )),
-        _ => Ok((0.0, 0.0, 0.0)),
+    Ok(point_rates(provider, jd_tt, half_step_days).unwrap_or_default())
+}
+
+fn point_rates(
+    at: &dyn Fn(f64) -> Result<LunarPosition3, Error>,
+    tt: f64,
+    h: f64,
+) -> Option<LunarPosition3> {
+    match (at(tt - h), at(tt + h)) {
+        (Ok(a), Ok(b)) => Some(central_difference_polar_rates(a, b, h)),
+        _ => None,
     }
+}
+
+/// Near a kernel end, prefer a smaller symmetric stencil. When even this
+/// would lose resolution, use two agreeing quadratic one-sided estimates.
+fn node_edge_rates(
+    at: &dyn Fn(f64) -> Result<LunarPosition3, Error>,
+    tt: f64,
+    center: LunarPosition3,
+    h: f64,
+) -> Option<LunarPosition3> {
+    if let Some(rate) = point_rates(at, tt, h / 2.0) {
+        return Some(rate);
+    }
+    for step in [h, -h] {
+        let (Ok(a), Ok(b), Ok(c)) = (at(tt + step / 2.0), at(tt + step), at(tt + 2.0 * step))
+        else {
+            continue;
+        };
+        let one = |p, q, d| {
+            let u = central_difference_polar_rates(center, p, d / 2.0);
+            let v = central_difference_polar_rates(center, q, d);
+            (2.0 * u.0 - v.0, 2.0 * u.1 - v.1, 2.0 * u.2 - v.2)
+        };
+        let coarse = one(b, c, step);
+        let fine = one(a, b, step / 2.0);
+        if (coarse.0 - fine.0).abs() * 3600.0 < 6e-5 && (coarse.2 - fine.2).abs() < 1e-10 {
+            return Some(fine);
+        }
+    }
+    None
 }
 
 // Osculating lunar geometry from a shared geocentric state.
@@ -1731,31 +1769,61 @@ pub fn shape_true_point_state(
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
-    let no_nut = no_nutation_frame(flags);
-    let (mut lon, lat, dist) = central;
-    if no_nut {
-        lon = (lon - dpsi_rad_at(jd_tt)?.to_degrees()).rem_euclid(360.0);
+    if !half_step_days.is_finite() {
+        return Err(Error::NonFiniteArgument {
+            value: half_step_days,
+        });
     }
-    let (mut dlon, mut dlat, mut ddist) = (0.0, 0.0, 0.0);
-    if (flags & FLG_SPEED) != 0 {
-        (dlon, dlat, ddist) = stencil_true_point_speed(position_at, jd_tt, half_step_days)?;
-        if no_nut {
-            dlon -= nut_rate_at(jd_tt, half_step_days)?;
+    let rates = (flags & FLG_SPEED != 0)
+        .then(|| point_rates(position_at, jd_tt, half_step_days))
+        .flatten();
+    shape_point(
+        central,
+        rates,
+        jd_tt,
+        flags,
+        half_step_days,
+        dpsi_rad_at,
+        nut_rate_at,
+    )
+}
+
+fn shape_point(
+    (mut lon, lat, dist): LunarPosition3,
+    rates: Option<LunarPosition3>,
+    tt: f64,
+    flags: i32,
+    step: f64,
+    dpsi: &dyn Fn(f64) -> Result<f64, Error>,
+    nut_rate: &dyn Fn(f64, f64) -> Result<f64, Error>,
+) -> Result<LunarState6, Error> {
+    let (mut dlon, dlat, ddist) = rates.unwrap_or_default();
+    if no_nutation_frame(flags) {
+        lon = (lon - dpsi(tt)?.to_degrees()).rem_euclid(360.0);
+        if rates.is_some() {
+            dlon -= nut_rate(tt, step)?;
         }
     }
     Ok((lon, lat, dist, dlon, dlat, ddist))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum NodeSource {
+    Native,
+    StoredVectors,
+}
+
 /// Full true-point dispatch over a true-ecliptic-of-date Moon-state
 /// provider.
 ///
-/// The ordinary speed half step is per-point (`0.05` day for the
-/// smooth node curve, `0.002` day for the fast-structured apogee);
-/// `FLG_SPEED3`/`FLG_TOPOCTR` requests use the finer `0.0001`-day
-/// public sampling convention ([`select_true_point_half_step`]).
+/// The ordinary speed half step is per-point ([`TRUE_NODE_HALF_STEP_DAYS`]
+/// for the node, [`OSCULATING_APSE_HALF_STEP_DAYS`] for the apogee);
+/// Explicit `FLG_SPEED3` uses the legacy fine sampling convention.
+/// Native TRUE_NODE keeps its dyadic ordinary step for TOPOCTR alone;
+/// other true points use their established fine topocentric convention.
 /// Side samples re-derive raw positions through the same true-point
-/// geometry, so a provider miss on either side yields zero speeds
-/// while a central miss propagates fail-closed. Anything but
+/// geometry. Native ordinary node rates can use a smaller or one-sided
+/// stencil at an edge. Unavailable rates are zero. Central misses propagate. Anything but
 /// `TRUE_NODE`/`OSCU_APOG` is [`Error::UnknownBody`].
 pub fn true_lunar_point_state(
     body_id: i32,
@@ -1765,14 +1833,42 @@ pub fn true_lunar_point_state(
     dpsi_rad_at: &dyn Fn(f64) -> Result<f64, Error>,
     nut_rate_at: &dyn Fn(f64, f64) -> Result<f64, Error>,
 ) -> Result<LunarState6, Error> {
-    let ordinary_half_step_days = if body_id == TRUE_NODE {
+    true_point_with_rates(
+        body_id,
+        jd_tt,
+        flags,
+        true_state_at,
+        dpsi_rad_at,
+        nut_rate_at,
+        NodeSource::Native,
+    )
+    .map(|(value, _)| value)
+}
+
+/// Select the ordinary node stencil according to the actual state source.
+pub(crate) fn true_point_with_rates(
+    body_id: i32,
+    jd_tt: f64,
+    flags: i32,
+    true_state_at: &dyn Fn(f64) -> Result<EclipticMoonState, Error>,
+    dpsi_rad_at: &dyn Fn(f64) -> Result<f64, Error>,
+    nut_rate_at: &dyn Fn(f64, f64) -> Result<f64, Error>,
+    source: NodeSource,
+) -> Result<(LunarState6, bool), Error> {
+    let native_node = body_id == TRUE_NODE && source == NodeSource::Native;
+    let ordinary_half_step_days = if native_node {
         TRUE_NODE_HALF_STEP_DAYS
+    } else if body_id == TRUE_NODE {
+        STORED_TRUE_NODE_HALF_STEP_DAYS
     } else if body_id == OSCU_APOG {
         OSCULATING_APSE_HALF_STEP_DAYS
     } else {
         return Err(Error::UnknownBody { body_id });
     };
-    let fine = (flags & (FLG_SPEED3 | FLG_TOPOCTR)) != 0;
+    // Native geometric TRUE_NODE does not acquire a site-dependent node.
+    // TOPOCTR alone must not replace its exactly represented dyadic rate
+    // step with the legacy decimal stencil. Keep explicit SPEED3 semantics.
+    let fine = flags & FLG_SPEED3 != 0 || (!native_node && flags & FLG_TOPOCTR != 0);
     let half_step_days = select_true_point_half_step(fine, ordinary_half_step_days)?;
     let raw_at = |jd: f64| -> Result<LunarPosition3, Error> {
         let (r, v) = true_state_at(jd)?;
@@ -1783,15 +1879,30 @@ pub fn true_lunar_point_state(
         }
     };
     let central = raw_at(jd_tt)?;
-    shape_true_point_state(
+    if !jd_tt.is_finite() {
+        return Err(Error::NonFiniteArgument { value: jd_tt });
+    }
+    let rates = if flags & FLG_SPEED == 0 {
+        None
+    } else {
+        point_rates(&raw_at, jd_tt, half_step_days).or_else(|| {
+            if native_node && !fine {
+                node_edge_rates(&raw_at, jd_tt, central, half_step_days)
+            } else {
+                None
+            }
+        })
+    };
+    let state = shape_point(
         central,
-        &raw_at,
+        rates,
         jd_tt,
         flags,
         half_step_days,
         dpsi_rad_at,
         nut_rate_at,
-    )
+    )?;
+    Ok((state, rates.is_some()))
 }
 
 /// Same interpolated-apsis speed-mode selection as the model
@@ -2507,7 +2618,7 @@ mod tests {
     fn half_step_selector_mirrors_the_flag_branch() {
         assert_eq!(
             select_true_point_half_step(false, TRUE_NODE_HALF_STEP_DAYS).expect("finite"),
-            0.05
+            1.0 / 4096.0
         );
         assert_eq!(
             select_true_point_half_step(false, OSCULATING_APSE_HALF_STEP_DAYS).expect("finite"),
@@ -2522,6 +2633,21 @@ mod tests {
             0.0001
         );
         assert!(select_true_point_half_step(false, f64::NAN).is_err());
+    }
+
+    #[test]
+    fn ordinary_node_rate_resolves_a_wrapped_local_reversal() {
+        // A cubic term biases a centred first derivative by h². At the
+        // origin the true rate is negative but the old wide stencil gives
+        // the opposite sign. The samples also straddle the longitude wrap.
+        let position = |tt: f64| {
+            let t = tt - J2000;
+            Ok(((-0.001 * t + t.powi(3)).rem_euclid(360.0), 0.0, 1.0))
+        };
+        let (rate, lat, radius) =
+            stencil_true_point_speed(&position, J2000, TRUE_NODE_HALF_STEP_DAYS).unwrap();
+        assert!((rate + 0.001).abs() < 1e-7);
+        assert_eq!((lat, radius), (0.0, 0.0));
     }
 
     #[test]
@@ -3051,9 +3177,35 @@ mod tests {
     }
 
     #[test]
+    fn native_dispatch_retains_short_stencil_at_node_reversal() {
+        use crate::constants::FLG_SPEED;
+        let state = |tt: f64| {
+            let t = tt - J2000;
+            let angle = (-0.001 * t + t.powi(3)).to_radians();
+            let (s, c) = angle.sin_cos();
+            // Inclined orbit with ascending node along the rotated x axis.
+            Ok((
+                (0.0026 * c, 0.0026 * s, 0.0),
+                (-0.0005 * s, 0.0005 * c, 0.00005),
+            ))
+        };
+        let rate = true_lunar_point_state(
+            TRUE_NODE,
+            J2000,
+            FLG_SPEED,
+            &state,
+            &stub_dpsi_rad,
+            &stub_nut_rate,
+        )
+        .unwrap()
+        .3;
+        assert!((rate + 0.001).abs() < 1e-7, "{rate}");
+    }
+
+    #[test]
     fn true_dispatch_strips_nutation_with_per_point_steps() {
         use crate::constants::{FLG_NONUT, FLG_SPEED, FLG_SPEED3, FLG_TOPOCTR};
-        // Default SPEED: 0.05-day stencil for the node.
+        // Default SPEED uses the node-specific stencil.
         let out = true_lunar_point_state(
             TRUE_NODE,
             J2000,
@@ -3118,24 +3270,52 @@ mod tests {
             ),
             Err(Error::EphemerisRange { .. })
         ));
-        // SPEED 3 selects the fine step; verify via the selector wiring
-        // (the stub is epoch-constant, so all stencils read zero).
-        for flags in [FLG_SPEED | FLG_SPEED3, FLG_SPEED | FLG_TOPOCTR] {
-            let out = true_lunar_point_state(
+        // Observe actual provider epochs; an epoch-constant state alone
+        // cannot distinguish the selected step or TOPOCTR/SPEED3 policies.
+        for (flags, ordinary, expected) in [
+            (
+                FLG_SPEED | FLG_SPEED3,
+                NodeSource::Native,
+                FINE_POINT_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED | FLG_TOPOCTR,
+                NodeSource::Native,
+                TRUE_NODE_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED | FLG_TOPOCTR,
+                NodeSource::StoredVectors,
+                FINE_POINT_HALF_STEP_DAYS,
+            ),
+            (
+                FLG_SPEED,
+                NodeSource::StoredVectors,
+                STORED_TRUE_NODE_HALF_STEP_DAYS,
+            ),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let state = |jd| {
+                calls.borrow_mut().push(jd);
+                stub_true_state(jd)
+            };
+            let (out, available) = true_point_with_rates(
                 TRUE_NODE,
                 J2000,
                 flags,
-                &stub_true_state,
+                &state,
                 &stub_dpsi_rad,
                 &stub_nut_rate,
+                ordinary,
             )
-            .expect("fine");
+            .expect("node stencil");
+            assert!(available);
             assert_eq!((out.3, out.4, out.5), (0.0, 0.0, 0.0));
+            assert_eq!(
+                *calls.borrow(),
+                vec![J2000, J2000 - expected, J2000 + expected]
+            );
         }
-        assert_eq!(
-            select_true_point_half_step(true, TRUE_NODE_HALF_STEP_DAYS).expect("fine"),
-            FINE_POINT_HALF_STEP_DAYS
-        );
         // No SPEED: raw position, zeroed speeds.
         let out = true_lunar_point_state(
             TRUE_NODE,

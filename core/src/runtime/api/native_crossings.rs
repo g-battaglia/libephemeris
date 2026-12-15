@@ -9,7 +9,7 @@ use super::{Error, ErrorCategory, SearchDirection};
 use crate::constants::{FLG_HELCTR, FLG_SPEED, SUN};
 
 /// Angular stopping threshold in degrees; one milliarcsecond.
-const TOLERANCE: f64 = 0.001 / 3600.0;
+pub(super) const TOLERANCE: f64 = 0.001 / 3600.0;
 /// Time-width guard in days for Brent's bisection fallback.
 const BRENT_TIME_EPS: f64 = 1e-8;
 
@@ -106,7 +106,7 @@ fn recoverable(error: &Error) -> bool {
 }
 
 /// A genuine provider coverage failure eligible for range recovery.
-fn is_range_error(error: &Error) -> bool {
+pub(super) fn is_range_error(error: &Error) -> bool {
     matches!(
         error.primary_error(),
         Error::EphemerisRange { .. }
@@ -192,7 +192,11 @@ fn bracket(
         let mut previous = start;
         let mut previous_delta = delta(start)?;
         for i in 1..=samples {
-            let current = start + i as f64 * step;
+            let current = if i == samples {
+                end
+            } else {
+                start + i as f64 * step
+            };
             let current_delta = delta(current)?;
             if previous_delta * current_delta <= 0.0
                 && (current_delta - previous_delta).abs() < 180.0
@@ -849,6 +853,117 @@ fn helio_bracketed(
         return brent(get, target, a, b, TOLERANCE, 200);
     }
     Err(last_error.unwrap_or_else(|| failure("No crossing found")))
+}
+
+/// Approach a support boundary from a known valid point, to the last
+/// representable epoch. A calculation or observer error is never a boundary.
+fn supported_edge(
+    get: &mut impl FnMut(f64) -> Result<(f64, f64), Error>,
+    mut good: f64,
+    mut bad: f64,
+) -> Result<f64, Error> {
+    for _ in 0..64 {
+        let mid = good + (bad - good) / 2.0;
+        if mid == good || mid == bad {
+            break;
+        }
+        match get(mid) {
+            Ok(_) => good = mid,
+            Err(error) if is_range_error(&error) => bad = mid,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(good)
+}
+
+/// Recover from a coverage failure by searching only the available
+/// directional interval. In particular, sample the actual final endpoint
+/// rather than extrapolating Newton's estimate across it.
+pub(super) fn helio_within(
+    sample: &mut impl FnMut(f64, i32) -> Result<[f64; 6], Error>,
+    body: i32,
+    target: f64,
+    start: f64,
+    flags: i32,
+    direction: SearchDirection,
+    bounds: (f64, f64),
+) -> Result<Option<f64>, Error> {
+    let flags = flags | FLG_HELCTR | FLG_SPEED;
+    let mut get = |jd| rate(sample, jd, flags);
+    let requested = start;
+    let (start, (longitude, speed)) = match get(start) {
+        Ok(value) => (start, value),
+        Err(error) if is_range_error(&error) => {
+            // Reception is covered but the emission time can precede the
+            // first record. Find support in the requested direction first.
+            let forward = direction == SearchDirection::Forward;
+            let limit = if forward { bounds.1 } else { bounds.0 };
+            let mut step = if forward { 1.0 / 64.0 } else { -1.0 / 64.0 };
+            let good = loop {
+                let t = (start + step).clamp(bounds.0, bounds.1);
+                match get(t) {
+                    Ok(_) => break t,
+                    Err(e) if is_range_error(&e) && t != limit => step *= 2.0,
+                    Err(e) if is_range_error(&e) => return Err(error),
+                    Err(e) => return Err(e),
+                }
+            };
+            let t = supported_edge(&mut get, good, start)?;
+            (t, get(t)?)
+        }
+        Err(error) => return Err(error),
+    };
+    let at_root = signed(longitude - target).abs() <= TOLERANCE;
+    if at_root && (direction == SearchDirection::Forward || requested != start) {
+        return Ok(Some(start));
+    }
+    let mean = crate::events::helio_typical_speed_deg_day(body)
+        .max(speed.abs())
+        .max(1e-6);
+    let window = 3.0 * 360.0 / mean;
+    let (mut lo, mut hi) = match direction {
+        SearchDirection::Forward => (start, bounds.1.min(start + window)),
+        SearchDirection::Backward => (
+            bounds.0.max(start - window),
+            if at_root {
+                start - backward_exclusion(mean)
+            } else {
+                start
+            },
+        ),
+    };
+    if hi <= lo {
+        return Ok(None);
+    }
+    // A geometric endpoint can lack apparent support because emission
+    // lies outside the trajectory. Locate the last usable sample from the
+    // valid start, without substituting another provider at the edge.
+    for edge in [&mut lo, &mut hi] {
+        match get(*edge) {
+            Ok(_) => continue,
+            Err(error) if is_range_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+        *edge = supported_edge(&mut get, start, *edge)?;
+    }
+    if hi <= lo {
+        return Ok(None);
+    }
+    let samples = sample_count((hi - lo) / 15.0)?.clamp(120, 4000);
+    let pair = match bracket(
+        &mut get,
+        target,
+        lo,
+        hi,
+        samples,
+        direction == SearchDirection::Backward,
+    ) {
+        Ok(pair) => pair,
+        Err(Error::PublicCrossing { cause: None, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let time = brent(&mut get, target, pair.0, pair.1, TOLERANCE, 200)?;
+    Ok(Some(time))
 }
 
 /// Heliocentric longitude crossing in the callback's input time scale.

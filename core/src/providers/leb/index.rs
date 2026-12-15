@@ -2793,8 +2793,21 @@ impl<'a> TieredIndex<'a> {
     /// Decoded index entry serving `body_id` at the highest-priority
     /// candidate (channel metadata only; see [`TieredIndex::serving`]).
     pub fn serving_entry(&self, body_id: i32) -> Option<&BodyEntry> {
-        let pos = self.serving(body_id, None)?;
+        self.serving_entry_at(body_id, None)
+    }
+
+    /// Use the same candidate as eval_body_any, including its range-error fallback.
+    pub(crate) fn serving_entry_at(&self, body_id: i32, jd: Option<f64>) -> Option<&BodyEntry> {
+        let pos = self
+            .serving(body_id, jd)
+            .or_else(|| self.serving(body_id, None))?;
         self.tiers[pos].1.serving_entry(body_id)
+    }
+
+    /// Borrow only a tier that actually covers this epoch, without the
+    /// metadata fallback used to report out-of-range requests.
+    pub(crate) fn selected_composite(&self, body: i32, jd: f64) -> Option<&CompositeIndex<'a>> {
+        self.selected(body, jd).map(|pos| &self.tiers[pos].1)
     }
 
     /// Union of the stored per-body intervals across all installed tiers,

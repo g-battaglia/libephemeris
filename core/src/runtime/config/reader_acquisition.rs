@@ -98,12 +98,8 @@ impl RuntimeState {
 /// A manifest match classifies provenance; a mismatch does not invalidate a
 /// user-generated container. Structural validation remains with the reader.
 fn image_manifest_match(path: &std::path::Path, image: &LebFile) -> Result<bool> {
-    match path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(crate::download::asset_by_name)
-    {
-        Some(asset) => asset.matches_image(image),
+    match path.file_name().and_then(|name| name.to_str()) {
+        Some(name) => crate::download::reviewed_leb_image(name, image),
         None => Ok(false),
     }
 }
@@ -194,9 +190,11 @@ impl Runtime {
         context: &mut EphemerisContext,
         resources: SessionResources,
     ) -> Result<()> {
-        if !matches!(context.mode(), ProviderMode::Auto | ProviderMode::SealedLeb)
-            || !context.leb_files().is_empty()
-        {
+        if !matches!(context.mode(), ProviderMode::Auto | ProviderMode::SealedLeb) {
+            return Ok(());
+        }
+        crate::download::validate_local_selection(context)?;
+        if !context.leb_files().is_empty() {
             return Ok(());
         }
         let policy = context.leb_read_policy();
@@ -213,6 +211,61 @@ impl Runtime {
             state.reader_paths = Some((state.reader_generation, paths.clone()));
             paths
         };
+        // Local research group is selected only via an explicit primary.
+        // These pins are independent of the immutable data-v4 download list.
+        // Acquire the complete group before attaching any image; never turn
+        // a partial group into a different automatic provider choice.
+        if let Some((primary, group)) = context.leb_file().and_then(|p| {
+            let name = p.file_name()?.to_str()?;
+            Some((p, crate::download::local_leb_group(name)?))
+        }) {
+            let members = group.members()?;
+            let mut acquired = Vec::with_capacity(members.len());
+            // A private staging context shares indexed resources across the
+            // members without exposing any partially verified group.
+            let mut staging = context.clone();
+            for (name, expected) in members {
+                let path = primary.with_file_name(&name);
+                let image = if let Some((_, image)) = state.reader.iter().find(|(p, _)| p == &path)
+                {
+                    image.clone()
+                } else {
+                    if std::fs::metadata(&path).is_ok_and(|metadata| {
+                        !crate::download::local_leb_size_may_match(&name, metadata.len())
+                    }) {
+                        return Err(Error::LebCorrupt {
+                            what: format!("group member {name} (size mismatch)"),
+                            offset: 0,
+                        });
+                    }
+                    staging.open_leb_file(&path).map_err(|err| match err {
+                        Error::LebCorrupt { what, offset } => Error::LebCorrupt {
+                            what: format!("member {name} ({what})"),
+                            offset,
+                        },
+                        other => other,
+                    })?
+                };
+                if !crate::download::local_leb_size_may_match(&name, image.len() as u64)
+                    || image.sha256()? != expected
+                {
+                    return Err(Error::LebCorrupt {
+                        what: format!("group member {name} (SHA-256 mismatch)"),
+                        offset: 0,
+                    });
+                }
+                staging.attach_leb_file(image.clone());
+                acquired.push((path, image));
+            }
+            for (path, image) in acquired {
+                state.reader_manifest_matches.insert(path.clone(), true);
+                if !state.reader.iter().any(|(p, _)| p == &path) {
+                    state.reader.push((path, image.clone()));
+                }
+                context.attach_leb_file(image);
+            }
+            return Ok(());
+        }
         #[cfg(feature = "bundled-data")]
         if paths.is_empty() {
             context.attach_leb_file(crate::leb::bundled_base_core()?);

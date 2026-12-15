@@ -465,6 +465,8 @@ impl SessionBuilder {
 
 impl Session {
     /// Own an already configured context without file I/O or data duplication.
+    /// Construction alone does not authenticate attached LEB images. Stored
+    /// operations validate an explicitly selected local group on acquisition.
     pub fn from_context(ctx: EphemerisContext) -> Self {
         Self {
             ctx,

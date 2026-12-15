@@ -224,22 +224,50 @@ fn native_source_result<R>(result: Result<R>, source: &'static str) -> Result<R>
     result
 }
 
-impl StateFrame {
-    /// Classify a stored `coord_type`. Any other value is
-    /// [`Error::LebCorrupt`] (decode accepts any `u32`, but the
-    /// calculation path only serves the five inventoried channels).
-    pub fn from_coord_type(coord_type: u32) -> Result<Self> {
+impl StoredFrame {
+    fn from_coord_type(coord_type: u32) -> Result<Self> {
         match coord_type {
-            COORD_ICRS_BARY => Ok(Self::IcrsBarycentric),
-            COORD_ICRS_BARY_SYSTEM => Ok(Self::IcrsSystemBarycenter),
-            COORD_ECLIPTIC => Ok(Self::EclipticDirect),
-            COORD_GEO_ECLIPTIC => Ok(Self::GeocentricEcliptic),
-            COORD_HELIO_ECL_RETIRED => Ok(Self::HeliocentricEclipticRetired),
+            COORD_ICRS_BARY => Ok(StateFrame::IcrsBarycentric.into()),
+            COORD_ICRS_BARY_SYSTEM => Ok(StateFrame::IcrsSystemBarycenter.into()),
+            COORD_ECLIPTIC => Ok(StateFrame::EclipticDirect.into()),
+            COORD_NODE_MEAN => Ok(Self::MeanEclipticTrueNode),
+            COORD_GEO_ECLIPTIC => Ok(StateFrame::GeocentricEcliptic.into()),
+            COORD_HELIO_ECL_RETIRED => Ok(StateFrame::HeliocentricEclipticRetired.into()),
             other => Err(Error::LebCorrupt {
                 what: format!("LEB body channel (unknown coord_type {other})"),
                 offset: 0,
             }),
         }
+    }
+
+    fn family(self) -> StateFrame {
+        match self {
+            Self::Standard(frame) => frame,
+            Self::MeanEclipticTrueNode => StateFrame::EclipticDirect,
+        }
+    }
+
+    fn coord_type(self) -> u32 {
+        match self {
+            Self::MeanEclipticTrueNode => COORD_NODE_MEAN,
+            Self::Standard(frame) => match frame {
+                StateFrame::IcrsBarycentric => COORD_ICRS_BARY,
+                StateFrame::IcrsSystemBarycenter => COORD_ICRS_BARY_SYSTEM,
+                StateFrame::EclipticDirect => COORD_ECLIPTIC,
+                StateFrame::GeocentricEcliptic => COORD_GEO_ECLIPTIC,
+                StateFrame::HeliocentricEclipticRetired => COORD_HELIO_ECL_RETIRED,
+            },
+        }
+    }
+}
+
+impl StateFrame {
+    /// Classify a stored channel into its public coordinate family.
+    /// `COORD_NODE_MEAN` belongs to `EclipticDirect` but retains its distinct
+    /// exact code in [`GeometricState::coord_type`]. Unknown channel codes
+    /// return [`Error::LebCorrupt`].
+    pub fn from_coord_type(coord_type: u32) -> Result<Self> {
+        StoredFrame::from_coord_type(coord_type).map(StoredFrame::family)
     }
 
     /// True for the two ICRS xyz channels.
@@ -290,9 +318,17 @@ impl GeometricState {
         self.vel
     }
 
-    /// Stored channel frame (component meaning and units).
+    /// Public coordinate family (component layout and units).
+    /// The exact ecliptic convention is distinguished by [`Self::coord_type`].
     pub fn frame(self) -> StateFrame {
-        self.frame
+        self.frame.family()
+    }
+
+    /// Exact stored channel code, including `COORD_NODE_MEAN` (5) for a
+    /// true osculating node in the mean ecliptic. Do not infer whether
+    /// nutation has already been applied from `frame()` alone.
+    pub fn coord_type(self) -> u32 {
+        self.frame.coord_type()
     }
 
     /// True only when a runtime planet-center offset was applied to a
@@ -334,7 +370,13 @@ pub(super) fn build_state(
     tier: Option<LebTier>,
     offset_at: impl Fn(f64) -> Option<[f64; 3]>,
 ) -> Result<GeometricState> {
-    let frame = StateFrame::from_coord_type(entry.coord_type)?;
+    let frame = StoredFrame::from_coord_type(entry.coord_type)?;
+    if frame == StoredFrame::MeanEclipticTrueNode && body_id != TRUE_NODE {
+        return Err(Error::LebCorrupt {
+            what: format!("mean-ecliptic true-node channel used by body {body_id}"),
+            offset: 0,
+        });
+    }
     let ([p0, p1, p2], [v0, v1, v2]) = match (pos, vel) {
         ([p0, p1, p2], [v0, v1, v2]) => ([*p0, *p1, *p2], [*v0, *v1, *v2]),
         _ => {
@@ -748,6 +790,12 @@ impl StateProvider for TieredIndex<'_> {
 
     fn serving_entry_snapshot(&self, body_id: i32) -> Result<EntrySnapshot> {
         self.serving_entry(body_id)
+            .map(EntrySnapshot::of)
+            .ok_or(Error::LebBodyNotFound { body_id })
+    }
+
+    fn serving_entry_snapshot_at(&self, body_id: i32, jd_tt: f64) -> Result<EntrySnapshot> {
+        self.serving_entry_at(body_id, Some(jd_tt))
             .map(EntrySnapshot::of)
             .ok_or(Error::LebBodyNotFound { body_id })
     }
@@ -1691,6 +1739,7 @@ fn local_jpl_lunar_position(
     let dpsi = |jd| crate::erfa::nut06a(jd).map(|(psi, _)| psi);
     let rate =
         |jd: f64, half: f64| Ok((dpsi(jd + half)? - dpsi(jd - half)?).to_degrees() / (2.0 * half));
+    let mut rate_available = false;
     let mut output = match body {
         MEAN_NODE | MEAN_APOG => {
             crate::lunar::mean_lunar_state_with_providers(body, tt, flags, &dpsi, &rate)?
@@ -1700,21 +1749,49 @@ fn local_jpl_lunar_position(
                 crate::lunar::interp_lunar_point_state(body, tt, flags, &dpsi, &rate)?;
             [a, b, c, d, e, f]
         }
-        TRUE_NODE | OSCU_APOG => crate::lunar::true_lunar_state_with_providers(
-            body,
-            tt,
-            flags,
-            &|jd| local_jpl_true_moon_state(leg, jd),
-            &dpsi,
-            &rate,
-        )?,
+        TRUE_NODE | OSCU_APOG => {
+            let ((a, b, c, d, e, f), available) = crate::lunar::true_point_with_rates(
+                body,
+                tt,
+                flags,
+                &|jd| local_jpl_true_moon_state(leg, jd),
+                &dpsi,
+                &rate,
+                crate::lunar::NodeSource::Native,
+            )?;
+            rate_available = available;
+            [a, b, c, d, e, f]
+        }
         _ => return Err(Error::UnknownBody { body_id: body }),
     };
     // SIDEREAL+J2000 subtracts ayanamsha only after the epoch transform.
     if flags & FLG_J2000 == 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;
     }
+    let tangent =
+        if body == TRUE_NODE && rate_available && flags & (FLG_J2000 | FLG_EQUATORIAL) != 0 {
+            let (deps, rate) = if flags & FLG_EQUATORIAL != 0
+                && flags & (FLG_J2000 | FLG_NONUT | FLG_SIDEREAL) == 0
+            {
+                (
+                    crate::erfa::nut06a(tt)?.1,
+                    crate::erfa::nut06a_obliquity_rate(tt)?,
+                )
+            } else {
+                (0.0, 0.0)
+            };
+            Some(super::horizons_output::true_node_frame(
+                output, tt, flags, deps, rate,
+            )?)
+        } else {
+            None
+        };
     local_jpl_lunar_frame(&mut output, tt, flags)?;
+    if let Some(tangent) = tangent {
+        output[3..5].copy_from_slice(&tangent[3..5]);
+    } else if body == TRUE_NODE && !rate_available {
+        output[3..].fill(0.0);
+    }
     if flags & FLG_J2000 != 0 {
         local_jpl_sidereal_word(&mut output, tt, original_ut, flags, ayanamsha_at_ut)?;
     }
@@ -3184,7 +3261,7 @@ pub(super) fn local_jpl_site_clock_support(whole: f64, fraction: f64) -> (f64, f
 /// TT derivative of the actual rotating-site position, including its bundled
 /// UT1 and precession/nutation clocks. This derivative channel does not replace
 /// the site's nominal velocity consumed by the central aberration formula.
-fn local_jpl_topo_velocity_tt(
+pub(crate) fn local_jpl_topo_velocity_tt(
     whole: f64,
     fraction: f64,
     site: (f64, f64, f64),
@@ -3620,6 +3697,8 @@ fn local_jpl_minor_body_servable(leg: &JplLeg<'_>, body: i32, tt: f64, flags: i3
 // output needs the Sun, and a non-SSB center needs its planetary chain even for
 // barycentric output. Geocentric projection also needs Earth and Sun.
 fn minor_requires_main_image(leg: &JplLeg<'_>, body: i32, tt: f64, flags: i32) -> Result<bool> {
+    // Acquisition must resolve the same center priority as computation.
+    let flags = crate::positions::resolve_center_flags(flags);
     let registered = local_jpl_minor_body_servable(leg, body, tt, flags);
     if flags & FLG_HELCTR != 0 {
         return Ok(registered);
@@ -4807,7 +4886,7 @@ impl<'a> LocalSpkStateProvider<'a> {
             jd_tt: epoch.value(),
             pos,
             vel,
-            frame: StateFrame::IcrsSystemBarycenter,
+            frame: StateFrame::IcrsSystemBarycenter.into(),
             planet_center: false,
             tier: None,
         })

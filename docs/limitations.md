@@ -9,9 +9,49 @@ epoch may still be too short. Inspect the selected assets with
 
 - Missing/corrupt explicit LEB data are errors in forced LEB mode. Provision
   the required group or deliberately choose another supported provider.
+- The optional Keplerian minor-body fallback does not implement surface
+  parallax or barycentric origin transformations even when the corresponding
+  flags are returned. Use tracing to identify the selected numerical provider;
+  the ASSIST apparent/origin corrections do not extend to this legacy fallback.
+- The Rust opaque held-state HELCTR projection uses the local heliocentric
+  light-time model without a main Sun trajectory. Unlike the owned trajectory,
+  it does not translate the Sun during light travel. Held and owned positions
+  are therefore not interchangeable at that precision.
+- ASSIST position requests convert TT to TDB for both the target and observer.
+  Rates are per TT day. The standalone propagation API retains its historical
+  clock convention. Light time sets the distance, while deflection and
+  aberration change the direction. The radial speed differentiates that distance.
+  At a correction boundary, the derivative follows the branch at the central
+  epoch. If the samples on that branch fail to converge, request the position
+  without speed. Convergence measures numerical consistency within the orbit
+  model and gives no bound on physical close-encounter uncertainty.
+  An angular coordinate at its pole has no unique longitude rate. Near a
+  kernel endpoint, the centre may be available but not the neighbouring times
+  needed by the light-time and rate models. A valid one-sided derivative
+  requires convergence on the available branch. See the
+  [qualification procedures](../tools/bench/combined-scientific-results.md).
+- The ASSIST model-relative derivative checks retain the existing apparent
+  place conventions: bias-free long-term frame rotations, propagation time
+  expressed as the implemented ephemeris-day clock, and first-order annual
+  aberration. They do not establish equality to a fully relativistic,
+  frame-bias-aware ICRS/TDB apparent-place solution. Clock and frame choices
+  can be significant for very close, rapidly moving targets.
+- The immutable data-v4 angular node retains its 0.05-day ordinary stencil.
+  Its rates can differ from the refined native JPL node, including the sign
+  near a reversal. Explicit native SPEED3 retains its legacy sampling and is
+  not a higher-accuracy promise than ordinary SPEED. Select an authenticated
+  [C1 node group](local-leb-groups.md) for a coherent stored position/derivative.
+  TRUE_NODE's improved frame tangent includes the moving equator; other
+  legacy lunar points and the separate `nod_aps` reducer retain their existing
+  frame/rate conventions, so their reported node rates need not be identical.
 - For minor bodies, enable `set_strict_precision(True)` when an approximate
-  fallback must be refused. An osculating Kepler orbit is not a long-term
-  perturbed trajectory.
+  fallback must be refused on native JPL and explicit local-group routes.
+  Legacy forced `leb` data-v4 retains its historical curated Keplerian fallback
+  even in strict mode; inspect the serving trace in that configuration.
+  An osculating Kepler orbit is not a long-term perturbed trajectory. Forced
+  LEB heliocentric searches for the stored asteroid channels require actual
+  stored apparent support at every accepted sample; a Keplerian fallback is
+  not a valid crossing of the stored trajectory.
 - Some hypothetical-body names have no source-complete model. Unsupported
   calculations fail rather than inventing an orbit.
 - Placidus and some other house definitions can fail at polar latitudes.

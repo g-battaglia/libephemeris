@@ -74,9 +74,18 @@ impl CountingAllocator {
     fn record(counter: &AtomicUsize) {
         // No allocation, callback, reset, thread-local filter or panic. Count
         // attempts too, regardless of the underlying allocator's result.
-        let _ = counter.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
-            Some(value.saturating_add(1))
-        });
+        let mut value = counter.load(Ordering::SeqCst);
+        loop {
+            match counter.compare_exchange_weak(
+                value,
+                value.saturating_add(1),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => break,
+                Err(actual) => value = actual,
+            }
+        }
     }
 
     fn counts(&self) -> AllocationCounts {

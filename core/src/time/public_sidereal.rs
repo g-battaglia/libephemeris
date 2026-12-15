@@ -56,19 +56,29 @@ fn obliquity(tt: f64) -> Result<f64> {
 /// clock, calibration or stored offset is acquired. Provider errors propagate
 /// at the requested epoch; IEEE NaN and consumed trigonometric-domain behavior
 /// retain the public scalar contract. Borrowed callbacks never escape.
+#[cfg(test)]
 pub(crate) fn mean_deg(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Result<f64> {
+    mean_deg_and_tt(ut, delta).map(|(mean, _)| mean)
+}
+
+/// Return the mean angle and the TT observation already consumed for it.
+/// Apparent-time callers reuse this TT for the complementary series rather
+/// than consulting the model clock a second time.
+pub(crate) fn mean_deg_and_tt(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Result<(f64, f64)> {
     let tt = ut + delta(ut)?;
     pole_domain(tt)?;
     if ut.is_nan() {
-        return Ok(f64::NAN);
+        return Ok((f64::NAN, tt));
     }
-    super::canonical_sidereal::mean_degrees(ut, tt)
+    Ok((super::canonical_sidereal::mean_degrees(ut, tt)?, tt))
 }
 
 /// Public Greenwich apparent sidereal hours with caller-supplied angles.
 /// `eps` and `nut` are degrees. The radians/degrees round-trip precedes the
-/// equation of equinoxes. Infinite obliquity fails at cosine after model-clock
-/// acquisition; NaN angles and model offsets propagate through modulo 24.
+/// principal term of the equation of the equinoxes; the complementary
+/// series uses the same TT observation as the mean rotation. Infinite
+/// obliquity fails at cosine after model-clock acquisition; NaN angles and
+/// model offsets propagate through modulo 24.
 pub(crate) fn hours(
     ut: f64,
     eps: f64,
@@ -89,12 +99,18 @@ pub(crate) fn hours_with_longitude(
     nut: f64,
     delta: &dyn Fn(f64) -> Result<f64>,
 ) -> Result<f64> {
-    let gmst = mean_deg(ut, delta)?.to_radians().to_degrees() / 15.0;
+    let (mean, tt) = mean_deg_and_tt(ut, delta)?;
+    let gmst = mean.to_radians().to_degrees() / 15.0;
     let eps_rad = eps.to_radians();
     if eps_rad.is_infinite() {
         return Err(trigonometric_error(eps_rad));
     }
-    let eoe = nut * eps_rad.cos() / 15.0;
+    // Preserve the existing IEEE result when the mean model has already
+    // produced NaN; the complementary series cannot recover a valid angle.
+    if gmst.is_nan() {
+        return Ok(gmst);
+    }
+    let eoe = super::apparent_equinoxes_deg(nut * eps_rad.cos(), tt)? / 15.0;
     let gast = gmst + eoe;
     let last = gast + longitude / 15.0;
     let mut last = positive_mod(last, 24.0);
@@ -116,17 +132,65 @@ pub(crate) fn house_frame_at(ut: f64, delta: &dyn Fn(f64) -> Result<f64>) -> Res
     let tt = ut + delta(ut)?;
     let (dpsi, deps) = crate::erfa::source_nut06a(tt);
     let eps = obliquity(tt)?.to_degrees() + deps.to_degrees();
-    let mean = mean_deg(ut, delta)?;
+    let (mean, sidereal_tt) = mean_deg_and_tt(ut, delta)?;
     let eps_rad = eps.to_radians();
     if eps_rad.is_infinite() {
         return Err(trigonometric_error(eps_rad));
     }
-    let armc = positive_mod(mean + dpsi.to_degrees() * eps_rad.cos() + 0.0, 360.0);
+    if mean.is_nan() {
+        return Ok((mean, eps));
+    }
+    let eoe = super::apparent_equinoxes_deg(dpsi.to_degrees() * eps_rad.cos(), sidereal_tt)?;
+    let armc = positive_mod(mean + eoe + 0.0, 360.0);
     Ok((armc, eps))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn native_supplied_angles_match_erfa_and_preserve_extreme_clock_nan() {
+        let ut = 2451545.0;
+        let actual = super::hours(ut, 23.439279444180595, -0.003869999283419042, &|_| {
+            Ok(64.0 / 86400.0)
+        })
+        .unwrap()
+            * 15.0;
+        assert!((actual - 280.45707236045797).abs() * 3600.0 < 0.00030);
+        assert!(
+            super::hours(ut, 23.4, 0.0, &|_| Ok(1e100))
+                .unwrap()
+                .is_nan()
+        );
+    }
+    #[test]
+    fn supplied_zero_nutation_still_uses_the_model_tt() {
+        let ut = 2451545.0;
+        let delta = |_: f64| Ok(1.0);
+        let mean = super::mean_deg_and_tt(ut, &delta).unwrap().0;
+        let correction = super::hours(ut, 23.4, 0., &delta).unwrap() * 15. - mean;
+        let expected = super::super::equinox_complementary_degrees(ut + 1.).unwrap();
+        let wrong = super::super::equinox_complementary_degrees(ut).unwrap();
+        assert!((expected - wrong).abs() > 1e-11);
+        assert!((correction - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn apparent_paths_preserve_extreme_clock_nan() {
+        let ut = 2451545.0;
+        let dt = super::super::SiderealDeltaT::try_new(1e100, 0.0, 0.0).unwrap();
+        let (armc, _) = house_frame_at(ut, &|_| Ok(1e100)).unwrap();
+        assert!(armc.is_nan());
+        assert!(
+            super::super::apparent_sidereal_time_deg(ut, 0.0, &dt, 0.0, 23.4)
+                .unwrap()
+                .is_nan()
+        );
+        assert!(
+            super::super::greenwich_apparent_sidereal_time_hours(ut, 23.4, 0.0, &dt)
+                .unwrap()
+                .is_nan()
+        );
+    }
     use super::super::{SIDEREAL_MODERN_END_JD, SIDEREAL_MODERN_START_JD};
     use super::*;
     use std::cell::RefCell;

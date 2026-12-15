@@ -2537,11 +2537,11 @@ pub fn mean_sidereal_time_deg(jd_ut1: f64, dt: &SiderealDeltaT) -> Result<f64> {
     canonical_sidereal::mean_degrees(jd_ut1, jd_ut1 + dt.delta_t_days())
 }
 
-/// Equation of the equinoxes in degrees: `dpsi * cos(eps_true)`.
+/// Principal term of the equation of the equinoxes in degrees: `dpsi * cos(eps_true)`.
 ///
-/// This is the apparent-minus-mean correction the model applies inline in
-/// both `apparent_sidereal_time_deg` and `_sidtime_internal`; naming it
-/// lets the two paths share one spelling. Non-finite inputs are
+/// This epoch-independent helper retains its existing contract. Apparent
+/// sidereal time additionally evaluates the IERS complementary series at TT.
+/// Non-finite inputs are
 /// [`Error::NonFiniteArgument`].
 pub fn equation_of_equinoxes_deg(dpsi_deg: f64, eps_true_deg: f64) -> Result<f64> {
     if !dpsi_deg.is_finite() {
@@ -2555,12 +2555,30 @@ pub fn equation_of_equinoxes_deg(dpsi_deg: f64, eps_true_deg: f64) -> Result<f64
     Ok(dpsi_deg * eps_true_deg.to_radians().cos())
 }
 
+/// IERS 2010 complementary equation-of-the-equinoxes series at TT, in degrees.
+/// Preserve NaN propagation in raw scalar callers; checked callers validate
+/// their clocks before reaching this shared correction.
+pub(crate) fn equinox_complementary_degrees(jd_tt: f64) -> Result<f64> {
+    if jd_tt.is_nan() {
+        return Ok(f64::NAN);
+    }
+    crate::positions::reference_frames::equinoxes_complimentary_terms_radians(jd_tt)
+        .map(f64::to_degrees)
+}
+
+/// Combine the principal term and the epoch-dependent IERS series in degrees.
+/// Validation of supplied angles belongs to the checked or raw scalar caller.
+pub(crate) fn apparent_equinoxes_deg(principal: f64, tt: f64) -> Result<f64> {
+    Ok(principal + equinox_complementary_degrees(tt)?)
+}
+
 /// Local Apparent Sidereal Time at `jd_ut1` in degrees `[0, 360)`
 ///
 /// This is the ARMC the house systems use when `longitude_deg` is the
 /// observer's geographic longitude (East positive); longitude `0` gives
 /// Greenwich apparent sidereal time. Nutation is caller-supplied so the
-/// tuned nutation series is reused unchanged.
+/// tuned nutation series is reused unchanged. The IERS complementary terms
+/// apply at model TT even with zero nutation.
 /// Non-finite inputs are [`Error::NonFiniteArgument`].
 pub fn apparent_sidereal_time_deg(
     jd_ut1: f64,
@@ -2579,21 +2597,26 @@ pub fn apparent_sidereal_time_deg(
     }
     let gmst = mean_sidereal_time_deg(jd_ut1, dt)?;
     let eoe = equation_of_equinoxes_deg(dpsi_deg, eps_true_deg)?;
-    Ok((gmst + eoe + longitude_deg).rem_euclid(360.0))
+    if gmst.is_nan() {
+        return Ok(gmst);
+    }
+    let apparent = apparent_equinoxes_deg(eoe, jd_ut1 + dt.delta_t_days())?;
+    Ok((gmst + apparent + longitude_deg).rem_euclid(360.0))
 }
 
 /// Local Apparent Sidereal Time in hours `[0, 24)`.
 ///
 /// `jd_ut` is the Julian day in UT1, `longitude_deg` the geographic
 /// longitude (East positive), `obliquity_deg` the (true) obliquity of the
-/// ecliptic and `nutation_deg` the nutation in longitude. With explicit
+/// ecliptic and `nutation_deg` the nutation in longitude. The IERS
+/// complementary terms at model TT apply even with zero nutation. With explicit
 /// values this is the full public computation; the `None` arms of the
 /// `sidtime` (obliquity/nutation from `calc_ut ... ECL_NUT`) stay
 /// with the serving layer. Non-finite inputs are
 /// [`Error::NonFiniteArgument`].
 ///
 /// Worked value (longitude `0`): at JD `2451545.0` this function
-/// returns `18.697374828694365` h (approximately `18.6974` h) under the
+/// returns `18.697374867706326` h (approximately `18.6974` h) under the
 /// canonical VCW convention. The legacy boundary offsets are not applied.
 ///
 /// ```rust
@@ -2610,7 +2633,7 @@ pub fn apparent_sidereal_time_deg(
 /// let gast =
 ///     greenwich_apparent_sidereal_time_hours(2451545.0, 23.4392911, 0.0, &dt)
 ///         .unwrap();
-/// assert_eq!(gast, 18.697374828694365);
+/// assert!((gast - 18.697374867706326).abs() < 1e-12);
 /// ```
 pub fn local_apparent_sidereal_time_hours(
     jd_ut: f64,
@@ -2700,7 +2723,13 @@ pub(crate) fn greenwich_apparent_sidereal_time_hours_from_angles(
         return Err(Error::NonFiniteArgument { value: jd_ut });
     }
     let gmst_hours = mean_sidereal_time_deg(jd_ut, dt)?.to_radians().to_degrees() / 15.0;
-    let equation_of_equinoxes = nutation_deg * obliquity_deg.to_radians().cos() / 15.0;
+    if gmst_hours.is_nan() {
+        return Ok(gmst_hours);
+    }
+    let equation_of_equinoxes = apparent_equinoxes_deg(
+        nutation_deg * obliquity_deg.to_radians().cos(),
+        jd_ut + dt.delta_t_days(),
+    )? / 15.0;
     Ok(gmst_hours + equation_of_equinoxes)
 }
 
@@ -4826,14 +4855,15 @@ mod tests {
             for (dpsi, eps) in [(0.0, 23.44), (0.0042, 23.4393), (-0.0031, 23.5)] {
                 let mean = mean_sidereal_time_deg(jd, &dt).unwrap();
                 let eoe = equation_of_equinoxes_deg(dpsi, eps).unwrap();
-                let expect = (mean + eoe + 12.5).rem_euclid(360.0);
+                let correction = equinox_complementary_degrees(jd + dt.delta_t_days()).unwrap();
+                let expect = (mean + (eoe + correction) + 12.5).rem_euclid(360.0);
                 assert_eq!(
                     apparent_sidereal_time_deg(jd, 12.5, &dt, dpsi, eps).unwrap(),
                     expect
                 );
             }
         }
-        // Zero nutation is the identity arm.
+        // Zero nutation is the identity for the epoch-independent principal term.
         assert_eq!(equation_of_equinoxes_deg(0.0, 23.44).unwrap(), 0.0);
         // Sign arm: positive dpsi advances apparent time.
         assert!(equation_of_equinoxes_deg(0.01, 23.44).unwrap() > 0.0);
@@ -4845,7 +4875,8 @@ mod tests {
         // Full-domain precision is checked independently against mpmath.
         let dt = sidereal_test_words();
         let gast = greenwich_apparent_sidereal_time_hours(2451545.0, 23.4392911, 0.0, &dt).unwrap();
-        assert_eq!(gast, 18.697374828694365);
+        // The independently evaluated IERS series contributes 3.9011960056069855e-8 h.
+        assert!((gast - 18.697374867706326).abs() < 1e-12);
         // Greenwich is local time at longitude zero.
         assert_eq!(
             gast,
@@ -4897,7 +4928,17 @@ mod tests {
                 0.5577813486623221,
             ),
         ];
-        for (jd, eps_true, nut_lon, expect) in cases {
+        // Independently evaluated complementary terms, ERFA eect00 at the
+        // actual scalar TT used by the model, in sidereal hours.
+        let complementary_hours = [
+            3.9011960056069855e-8,
+            3.0545601328514055e-8,
+            1.4340613370179705e-8,
+        ];
+        for ((jd, eps_true, nut_lon, original), correction) in
+            cases.into_iter().zip(complementary_hours)
+        {
+            let expect = original + correction;
             let gast = greenwich_apparent_sidereal_time_hours(jd, eps_true, nut_lon, &dt).unwrap();
             assert!(
                 (gast - expect).abs() <= 1e-9,

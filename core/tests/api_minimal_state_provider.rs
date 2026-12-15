@@ -12,7 +12,7 @@ use libephemeris_core::constants::{
 use libephemeris_core::errors::Result;
 use libephemeris_core::leb::LebFile;
 use libephemeris_core::positions::{
-    EntrySnapshot, SealedServing, SingleLeb, StateProvider, serving_compute_tt,
+    EntrySnapshot, SealedServing, SingleLeb, StateFrame, StateProvider, serving_compute_tt,
 };
 use libephemeris_core::types::TwoPartEpoch;
 use std::cell::Cell;
@@ -51,6 +51,31 @@ impl StateProvider for MinimalProvider<'_> {
         self.entry_reads.set(self.entry_reads.get() + 1);
         self.inner.serving_entry_snapshot(body)
     }
+}
+
+#[test]
+fn downstream_exhaustive_state_frame_match_remains_source_compatible() {
+    // This is an external consumer of the public enum. Do not add a
+    // wildcard: the five historical arms must continue to compile.
+    fn label(frame: StateFrame) -> u8 {
+        match frame {
+            StateFrame::IcrsBarycentric => 0,
+            StateFrame::EclipticDirect => 1,
+            StateFrame::HeliocentricEclipticRetired => 2,
+            StateFrame::GeocentricEcliptic => 3,
+            StateFrame::IcrsSystemBarycenter => 4,
+        }
+    }
+    for channel in 0..=4 {
+        assert_eq!(
+            label(StateFrame::from_coord_type(channel).unwrap()),
+            channel as u8
+        );
+    }
+    assert_eq!(
+        label(StateFrame::from_coord_type(libephemeris_core::leb::COORD_NODE_MEAN).unwrap()),
+        1
+    );
 }
 
 #[test]
@@ -102,6 +127,10 @@ fn downstream_minimal_provider_keeps_optional_capabilities_and_public_serving() 
     // must preserve the mandatory raw feed exactly, without optional features.
     let raw = provider.inner.eval_raw(MARS, epoch.hi)?;
     let geometric = provider.geometric_state(MARS, epoch.hi)?;
+    assert_eq!(
+        Some(geometric.coord_type()),
+        provider.serving_coord_type(MARS)
+    );
     assert_eq!(
         geometric.pos().map(f64::to_bits).to_vec(),
         raw.0.into_iter().map(f64::to_bits).collect::<Vec<_>>()

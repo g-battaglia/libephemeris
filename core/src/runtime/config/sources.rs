@@ -276,6 +276,21 @@ impl ConfigurationSources {
     /// can continue without it according to its provider policy.
     pub fn leb_paths(&self, context: &EphemerisContext) -> Vec<PathBuf> {
         if let Some(path) = context.leb_file() {
+            // The declared local group includes the node overlay, which is
+            // deliberately absent from ordinary data-v4 discovery. Preserve
+            // its complete attach order even when a member is missing.
+            if let Some(group) = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(crate::download::local_leb_group)
+            {
+                if let Ok(members) = group.members() {
+                    return members
+                        .into_iter()
+                        .map(|(name, _)| path.with_file_name(name))
+                        .collect();
+                }
+            }
             return coefficient_group_paths(path);
         }
         let mut directories = Vec::new();

@@ -34,7 +34,7 @@ material; each chapter links to its translation.
 | Signatures, flags, units and results | [Python](python.md) · [Generated API](api_reference.rst) · [Rust](rust.md) |
 | Datasets, coverage and offline setup | [Data and configuration](data.md) · [CLI](cli.md) |
 | Accuracy, model limits and provenance | [Limitations](limitations.md) · [Scientific sources](sources.md) |
-| Read or generate LEB files | [Binary format](data-format.md) |
+| Read or generate LEB files | [Binary format](data-format.md) · [Local LEB groups](local-leb-groups.md) |
 | Upgrade an existing application | [Migration](../MIGRATION.md) |
 | Build, test or contribute | [Contributing](../CONTRIBUTING.md) |
 | Release on PyPI | [Releasing to PyPI](releasing.md) |

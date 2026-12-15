@@ -36,6 +36,13 @@ fn uncovered_runtime_dates_keep_bounds_without_a_serving_file() {
         );
     }
 
+    // Shadowed copies in a composite leave the effective owner's trust intact.
+    let outside = known.jd_end + 1.;
+    assert_eq!(
+        stored_body_coverage(&[image.clone(), image.clone()], SUN, Some(outside)).unwrap(),
+        runtime.body_coverage(SUN, Some(outside)).unwrap()
+    );
+
     // Undated and covered requests retain their file identity and trust pin.
     for epoch in [None, Some(known.jd_start), Some(known.jd_end)] {
         assert_eq!(

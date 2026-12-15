@@ -151,6 +151,10 @@ pub const COORD_GEO_ECLIPTIC: u32 = 3;
 /// Coordinate type: ICRS system barycenter, AU xyz (runtime COB
 /// correction is POS-pipeline work, not reader work).
 pub const COORD_ICRS_BARY_SYSTEM: u32 = 4;
+/// C1 osculating lunar node in the mean ecliptic of date, deg/deg/AU.
+/// Restricted to TRUE_NODE; the derivatives are those of the stored curve.
+/// Unlike coord type 1, the longitude excludes nutation.
+pub const COORD_NODE_MEAN: u32 = 5;
 
 /// LEB container flavor established by magic, version, and flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

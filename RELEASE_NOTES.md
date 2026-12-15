@@ -1,5 +1,20 @@
 # LibEphemeris release notes
 
+## Python 4.2.0 release preparation
+
+Python 4.2.0 targets Rust core 1.2.0 and unchanged bundled data 1.0.0.
+This candidate completes apparent sidereal rotation with IERS complementary
+terms, improves native geometric true-node rates, and corrects ASSIST
+minor-body apparent, topocentric and barycentric places. ASSIST positions
+now use TDB for target and observer and return rates per TT day. The historical
+data-v4 stored true-node channel retains its ordinary rate stencil. Optional
+local C1 overlays store the true osculating node in the mean ecliptic and
+its derivative consistently across all three tiers. The optional extended
+main-belt companion expands geometric coverage for Ceres, Pallas, Juno and
+Vesta while retaining Chiron and the published data-v4 identities. See
+[construction and selection](docs/local-leb-groups.md) and CHANGELOG.md.
+These locally constructible assets are not included or automatically fetched.
+
 ## Python 4.1.0 release preparation
 
 Python 4.1.0 uses Rust core 1.1.0 and bundled data 1.0.0. It uses the

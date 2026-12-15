@@ -108,6 +108,7 @@ jobs:
           python-version: '3.14'
 
       - name: Build ABI3 wheel
+        id: wheel
         uses: PyO3/maturin-action@v1
         with:
           maturin-version: '1.9.4'
@@ -137,7 +138,6 @@ jobs:
           args: --release --locked --out dist
 
       - name: Test installed wheel on Python 3.12 and 3.14
-        if: github.event_name != 'pull_request'
         shell: bash
         env:
           PYTHON_312: ${{ steps.python312.outputs.python-path }}
@@ -151,9 +151,11 @@ jobs:
           import json
           import os
           from pathlib import Path
-          import shutil
           import subprocess
-          import urllib.request
+          import sys
+          sys.path.insert(0, 'tools/bench')
+          from common import KERNEL_PINS
+          from wheel_check import download_pinned
           import zipfile
 
           root = Path.cwd()
@@ -181,7 +183,7 @@ jobs:
               subprocess.run([interpreter, '-m', 'venv', str(environment)], check=True)
               executable = environment / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
               cli = environment / ('Scripts/libephemeris.exe' if os.name == 'nt' else 'bin/libephemeris')
-              subprocess.run([str(executable), '-m', 'pip', 'install', 'pytest', str(wheel)], check=True)
+              subprocess.run([str(executable), '-m', 'pip', 'install', 'pytest==9.2.0', str(wheel)], check=True)
               child_env = os.environ.copy()
               # Git Bash supplies HOME on Windows; do not hide native Windows
               # discovery bugs that PowerShell/cmd users would encounter.
@@ -202,15 +204,8 @@ jobs:
                                   '--no-progress'], env=child_env, cwd=temporary, check=True)
                   # This public JPL input also enables the direct-SPK tests.
                   kernel = data / 'de440.bsp'
-                  partial = kernel.with_suffix('.part')
                   url = 'https://ssd.jpl.nasa.gov/ftp/eph/planets/bsp/de440.bsp'
-                  with urllib.request.urlopen(url, timeout=120) as source, partial.open('wb') as output:
-                      shutil.copyfileobj(source, output, length=1024 * 1024)
-                  with partial.open('rb') as source:
-                      digest = hashlib.file_digest(source, 'sha256').hexdigest()
-                  assert partial.stat().st_size == 119799808
-                  assert digest == 'a4ce9bf9b3282becc9f4b2ac3cebe03a2ae7599981aabd7265fd8482fff7c4b5'
-                  partial.replace(kernel)
+                  download_pinned(kernel, url, KERNEL_PINS[kernel.name])
               child_env['LIBEPHEMERIS_TEST_DATA_DIR'] = str(data)
               child_env['LIBEPHEMERIS_TEST_LEB2'] = str(root / 'core/data/leb2/base_core.leb2')
               result = subprocess.run([
@@ -226,6 +221,7 @@ jobs:
           PY
 
       - name: Compare wheel outputs with the selected reference
+        if: "!cancelled() && steps.wheel.outcome == 'success'"
         shell: bash
         env:
           BITDIFF_PROFILE: ${{ inputs.bitdiff_profile || 'smoke' }}
@@ -261,15 +257,27 @@ jobs:
           fi
           "$PYTHON_312" tools/bench/wheel_check.py "${args[@]}"
 
-      - name: Test sealed LEB registry on Linux
-        if: runner.os == 'Linux'
-        run: cargo test --locked -p libephemeris-core --lib leb::sealed_snapshot::tests
+      - name: Run Rust library tests on Linux
+        if: "!cancelled() && runner.os == 'Linux'"
+        env:
+          LIBEPHEMERIS_TEST_LEB2: ${{ github.workspace }}/core/data/leb2/base_core.leb2
+          LIBEPHEMERIS_TEST_DATA_V3_LEB2: ${{ runner.temp }}/data-v3/base_core.leb2
+        run: |
+          # Historical reference words require the original, separately pinned data-v3 image.
+          PYTHONPATH=tools/bench python - <<'PY'
+          import os
+          from pathlib import Path
+          from wheel_check import download_pinned
+          download_pinned(
+              Path(os.environ['LIBEPHEMERIS_TEST_DATA_V3_LEB2']),
+              'https://raw.githubusercontent.com/g-battaglia/libephemeris/ea052c5bc46b7ec866eceee4644e3df4fb7a0c07/libephemeris/data/leb2/base_core.leb2',
+              '5d708bdbe3e799e0802ba575984e57a3c5e44720dbfa1b4a01cf826640e0cb82',
+          )
+          PY
+          cargo test --locked -p libephemeris-core --all-features --lib
 
-      # Type-check test-only native code too; ignored tests still have to
-      # compile on Windows. Do not block independent Python diagnostics, and
-      # do not execute the Rust test suite.
       - name: Check Rust test portability on Windows
-        if: always() && runner.os == 'Windows' && github.event_name != 'pull_request'
+        if: "!cancelled() && runner.os == 'Windows'"
         shell: bash
         run: cargo check --locked --all-features --all-targets -p libephemeris-core
 

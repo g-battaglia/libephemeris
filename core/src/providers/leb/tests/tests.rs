@@ -460,6 +460,30 @@ fn malformed_body_entries_are_corrupt() {
 }
 
 #[test]
+fn mean_node_channel_requires_node_and_three_components() {
+    for (body, components, valid) in [(11, 3, true), (10, 3, false), (11, 2, false)] {
+        let bytes = pack_body_leb2(
+            body,
+            COORD_NODE_MEAN,
+            2,
+            0.0,
+            2.0,
+            1.0,
+            1,
+            components,
+            500,
+            10,
+            96,
+        );
+        let result = BodyEntry::decode(&bytes, 0, 10_000, LebFormat::Leb2V2);
+        assert_eq!(result.is_ok(), valid);
+        if !valid {
+            assert!(matches!(result, Err(Error::LebCorrupt { .. })));
+        }
+    }
+}
+
+#[test]
 fn leb2_body_entry_carries_blob_sizes() {
     let entry_bytes = pack_body_leb2(
         5,
@@ -2399,6 +2423,16 @@ fn two_part_eval_rejects_bad_inputs() {
 // holding a constant value over [jd_start, jd_end]. Evaluates to
 // pos = [value; 3], vel = [0; 3] everywhere inside the range.
 fn leb1_const_image(body_id: i32, value: f64, jd_start: f64, jd_end: f64) -> Vec<u8> {
+    single_body_image(body_id, COORD_ICRS_BARY, jd_start, jd_end, &[value])
+}
+
+fn single_body_image(
+    body_id: i32,
+    channel: u32,
+    jd_start: f64,
+    jd_end: f64,
+    coefficients: &[f64],
+) -> Vec<u8> {
     let mut file = pack_header(&MAGIC_LEB1, 1, 1, 1, jd_start, jd_end, 0.0, 0);
     let dir_at = file.len();
     let body_at = dir_at + SECTION_DIR_SIZE;
@@ -2410,19 +2444,60 @@ fn leb1_const_image(body_id: i32, value: f64, jd_start: f64, jd_end: f64) -> Vec
     ));
     file.extend_from_slice(&pack_body_leb1(
         body_id,
-        COORD_ICRS_BARY,
+        channel,
         1,
         jd_start,
         jd_end,
         jd_end - jd_start,
-        0,
+        (coefficients.len() - 1) as u32,
         3,
         blob_at as u64,
     ));
     for _ in 0..3 {
-        push_f64(&mut file, value);
+        for &value in coefficients {
+            push_f64(&mut file, value);
+        }
     }
     file
+}
+
+#[test]
+fn legacy_lunar_stencil_uses_compatible_data_across_tiers() {
+    use crate::constants::{FLG_SPEED, OSCU_APOG, TRUE_NODE};
+    use crate::context::{EphemerisContext, ProviderMode, Tier};
+    let t = 2451545.0;
+    for (body, inner, outer) in [
+        (TRUE_NODE, COORD_ECLIPTIC, COORD_ECLIPTIC),
+        (TRUE_NODE, COORD_NODE_MEAN, COORD_ECLIPTIC),
+        (TRUE_NODE, COORD_ECLIPTIC, COORD_NODE_MEAN),
+        (OSCU_APOG, COORD_ECLIPTIC, COORD_ECLIPTIC),
+    ] {
+        let mut ctx = EphemerisContext::new()
+            .with_mode(ProviderMode::SealedLeb)
+            .with_tier(Tier::Medium);
+        // Same linear function on both legacy intervals. The C1 value
+        // deliberately disagrees and must never enter a legacy difference.
+        for (name, width, channel) in [("base", 1., inner), ("medium", 2., outer)] {
+            let value = if channel == COORD_NODE_MEAN { 20. } else { 1. };
+            let image =
+                single_body_image(body, channel, t - width, t + width, &[value, width * 0.125]);
+            ctx.attach_leb_file(LebFile::from_bytes(format!("{name}_core.leb"), image).unwrap());
+        }
+        let session = ctx.primary_session_builder().build().unwrap();
+        for sign in [-1., 1.] {
+            for d in [0.999, 1., 1.001] {
+                let tt = t + sign * d;
+                let channel = if d <= 1. { inner } else { outer };
+                let flags = if channel == COORD_NODE_MEAN {
+                    crate::constants::FLG_NONUT
+                } else {
+                    0
+                };
+                let pv = session.calc(tt, body, FLG_SPEED | flags).unwrap().values;
+                assert!((pv[3] - 0.125).abs() < 2e-8, "{body} {inner} {tt} {pv:?}");
+            }
+        }
+    }
 }
 
 #[test]
