@@ -34,9 +34,9 @@ If you are building a commercial application, a SaaS, or prefer to keep the code
 
 Your app consumes LibEphemeris calculations as an external service rather than importing the AGPL library directly — no server setup, no copyleft concerns. Subscribing directly supports the ongoing development of this open-source project.
 
-No Swiss Ephemeris license needed for hosted API use. [Licensing details](https://kerykeion.net/astrologer-api/licensing).
+Our hosted API is independent of Swiss Ephemeris and is not affiliated with its developers. No separate software licenses are required for hosted API use. [Licensing details](https://kerykeion.net/astrologer-api/licensing?utm_source=chatgpt.com).
 
-**[Full API Documentation](https://www.kerykeion.net/astrologer-api)**
+[**Full API Documentation**](https://www.kerykeion.net/astrologer-api?utm_source=chatgpt.com)
 
 ## Why LibEphemeris
 
