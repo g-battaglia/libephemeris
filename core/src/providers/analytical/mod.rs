@@ -12,16 +12,18 @@ use crate::types::TwoPartEpoch;
 use std::cell::RefCell;
 use std::f64::consts::TAU;
 
-/// The public interval is strictly interior to the Fourier continuation.
-/// Allow a day of support for emission and stencil samples at either edge.
-pub(crate) const START: f64 = 625_332.5;
-pub(crate) const END: f64 = 2_817_152.5;
+/// First public JD TT, matching the extended core.
+pub(crate) const START: f64 = -3_100_015.5;
+/// Last public JD TT, inclusive.
+pub(crate) const END: f64 = 8_000_016.5;
+/// Distinguish the harmonic trajectory from legacy analytical point models.
 pub(crate) const SOURCE: &str = "DE441-H1";
-const ORIGIN: f64 = 1_721_425.5;
-const OMEGA: f64 = TAU / 4_400_000.0;
+/// One full-period series followed by twelve pairs of end windows.
+const LEVELS: usize = 13;
+/// Fraction of the Earth–Moon system mass contributed by the Moon.
 const LUNAR_FRACTION: f64 = 1.0 / (1.0 + 81.300_568_221_497_22);
 
-/// Cartesian ICRS position, velocity and acceleration in AU and TT days.
+/// Cartesian ICRS state in AU; derivatives use TDB days until clock conversion.
 #[derive(Clone, Copy, Default)]
 struct Motion {
     position: [f64; 3],
@@ -41,34 +43,68 @@ impl Motion {
     }
 }
 
-/// Calculate the taper and two derivatives with respect to the fundamental
-/// phase. For s=sin²(phase/2), dw/ds = -140 s³ (1-s)³.
-fn taper(phase: f64) -> (f64, f64, f64) {
-    let (sin, cos) = phase.sin_cos();
-    let s = 0.5 * (1.0 - cos);
-    let value = (1.0 - s).powi(4) * (1.0 + s * (4.0 + s * (10.0 + 20.0 * s)));
-    let product = s * (1.0 - s);
-    let first = -140.0 * product.powi(3);
-    let second = -420.0 * product.powi(2) * cos;
-    (
-        value,
-        first * sin * 0.5,
-        second * sin * sin * 0.25 + first * cos * 0.5,
-    )
+/// Select an immutable series via the little-endian byte offsets before the payload.
+fn layer(data: &[u8], index: usize) -> &[u8] {
+    let header = (2 * LEVELS + 2) * 4;
+    let offset =
+        |i: usize| header + u32::from_le_bytes(data[i * 4..][..4].try_into().unwrap()) as usize;
+    &data[offset(index)..offset(index + 1)]
 }
 
-/// Evaluate the windowed vector and its phase derivatives in one pass.
-/// Adjacent retained harmonics share a rotation; restart periodically to
-/// avoid propagating roundoff across long contiguous runs.
-fn evaluate(records: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
-    let tdb = crate::time::tt_to_tdb_two_part(tt)?;
-    let phase = ((tdb.hi - ORIGIN) + tdb.lo) * OMEGA;
-    let (ds, dc) = phase.sin_cos();
+/// Evaluate the last eight-day Chebyshev fit, retaining both derivatives.
+/// The half-width is four days. Only internal light-time and rate samples
+/// may use a short continuation beyond the public interval.
+fn endpoint(bytes: &[u8], x: f64) -> Motion {
+    let mut result = Motion::default();
+    let mut previous = (1., 0., 0.);
+    let mut current = (x, 0.25, 0.);
+    for row in bytes.chunks_exact(24) {
+        for (i, word) in row.chunks_exact(8).enumerate() {
+            let c = f64::from_le_bytes(word.try_into().unwrap());
+            result.position[i] += c * previous.0;
+            result.velocity[i] += c * previous.1;
+            result.acceleration[i] += c * previous.2;
+        }
+        let next = (
+            2. * x * current.0 - previous.0,
+            2. * x * current.1 + 0.5 * current.0 - previous.1,
+            2. * x * current.2 + current.1 - previous.2,
+        );
+        previous = current;
+        current = next;
+    }
+    result
+}
+
+/// Blend the position functions, not the three state components independently.
+/// The quintic and its first two derivatives join exactly at both boundaries.
+fn blend(inner: Motion, outer: Motion, x: f64, dx: f64) -> Motion {
+    let weight = x.powi(3) * (10. + x * (6. * x - 15.));
+    let first = 30. * x.powi(2) * (1. - x).powi(2) * dx;
+    let second = 60. * x * (1. - x) * (1. - 2. * x) * dx * dx;
+    let diff = outer.add_scaled(inner, -1.);
+    let mut result = inner.add_scaled(diff, weight);
+    for i in 0..3 {
+        result.velocity[i] += first * diff.position[i];
+        result.acceleration[i] += second * diff.position[i] + 2. * first * diff.velocity[i];
+    }
+    result
+}
+
+/// Stream a fixed-width run directly from read-only pages. Adjacent harmonics
+/// share a rotation; restart periodically to limit propagation of roundoff.
+fn accumulate<const WIDTH: usize>(
+    state: &mut Motion,
+    records: &[u8],
+    phase: f64,
+    ds: f64,
+    dc: f64,
+) {
     let mut previous = u32::MAX;
     let (mut sin, mut cos) = (0.0, 0.0);
-    let mut state = Motion::default();
-    for row in records.chunks_exact(36) {
-        let bin = u32::from_le_bytes(row[..4].try_into().unwrap());
+    for row in records.chunks_exact(4 + WIDTH * 6) {
+        let header = u32::from_le_bytes(row[..4].try_into().unwrap());
+        let bin = header & 0x00ff_ffff;
         let k = f64::from(bin);
         if bin % 64 != 0 && previous == bin - 1 {
             (sin, cos) = (sin * dc + cos * ds, cos * dc - sin * ds);
@@ -76,34 +112,88 @@ fn evaluate(records: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
             (sin, cos) = (phase * k).sin_cos();
         }
         previous = bin;
-        let scale = f64::from_le_bytes(row[4..12].try_into().unwrap());
-        let word = |start: usize| {
-            scale
-                * f64::from(i32::from_le_bytes(
-                    row[start..start + 4].try_into().unwrap(),
-                ))
+        let scale = f64::from_bits((u64::from(header >> 24) + 1023 - 128) << 52);
+        let word = |i: usize| {
+            let bytes = &row[4 + i * WIDTH..];
+            // WIDTH is constant for the entire loop; no per-term tag branch.
+            if WIDTH == 2 {
+                scale * f64::from(i16::from_le_bytes(bytes[..2].try_into().unwrap()))
+            } else {
+                scale * f64::from(i32::from_le_bytes(bytes[..4].try_into().unwrap()))
+            }
         };
         for axis in 0..3 {
-            let c = word(12 + axis * 4);
-            let s = word(24 + axis * 4);
+            let c = word(axis);
+            let s = word(3 + axis);
             let offset = c * cos + s * sin;
             state.position[axis] += offset;
             state.velocity[axis] += k * (s * cos - c * sin);
             state.acceleration[axis] -= k * k * offset;
         }
     }
+}
+
+/// Recover the position function and both derivatives from one tapered fit.
+fn fourier(records: &[u8], phase: f64, omega: f64) -> Motion {
+    let wide_bytes = u32::from_le_bytes(records[..4].try_into().unwrap()) as usize;
+    let (wide, narrow) = records[4..].split_at(wide_bytes);
+    let (ds, dc) = phase.sin_cos();
+    let mut state = Motion::default();
+    accumulate::<4>(&mut state, wide, phase, ds, dc);
+    accumulate::<2>(&mut state, narrow, phase, ds, dc);
     // Undo the product w * r before changing the derivative clock. Using
     // r'' = ((wr)'' - 2w'r' - w''r) / w avoids numerical differentiation.
-    let (w, dw, ddw) = taper(phase);
-    let rate = OMEGA * crate::time::source_tdb_rate(tt.hi, tt.lo);
-    let curvature = OMEGA * crate::time::tdb_acceleration(tt);
+    let u = (1. + dc) * 0.5;
+    let w = u.powi(3);
+    let dw = -1.5 * u * u * ds;
+    let ddw = 1.5 * u * (ds * ds - u * dc);
     for axis in 0..3 {
         let r = state.position[axis] / w;
         let dr = (state.velocity[axis] - dw * r) / w;
         let ddr = (state.acceleration[axis] - 2.0 * dw * dr - ddw * r) / w;
         state.position[axis] = r;
-        state.velocity[axis] = dr * rate;
-        state.acceleration[axis] = ddr * rate * rate + dr * curvature;
+        state.velocity[axis] = dr * omega;
+        state.acceleration[axis] = ddr * omega * omega;
+    }
+    state
+}
+
+/// Evaluate at most two series. Every nested interval shares the nearest
+/// endpoint, so only level zero can cross the midpoint of the full domain.
+fn evaluate(data: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
+    let tdb = crate::time::tt_to_tdb_two_part(tt)?;
+    let right = tdb.hi > (START + END) * 0.5;
+    let direction = if right { -1. } else { 1. };
+    let edge = if right { END } else { START };
+    let distance = ((tdb.hi - edge) + tdb.lo) * direction;
+    let at = |level: usize| {
+        let index = (2 * level).saturating_sub(usize::from(!right));
+        let bytes = layer(data, index);
+        if level == LEVELS {
+            return endpoint(bytes, direction * (distance / 4. - 1.));
+        }
+        let period = (END - START) / 3_usize.pow(level as u32) as f64;
+        let phase = direction * TAU * (distance / period - 0.5);
+        fourier(bytes, phase, TAU / period)
+    };
+    let mut level = 0;
+    let mut period = END - START;
+    while level < LEVELS && distance < 0.22 * period {
+        level += 1;
+        period /= 3.;
+    }
+    let mut state = at(level);
+    if level < LEVELS && distance < 0.25 * period {
+        let width = 0.03 * period;
+        let x = (distance - 0.22 * period) / width;
+        state = blend(at(level + 1), state, x, direction / width);
+    }
+    let rate = crate::time::source_tdb_rate(tt.hi, tt.lo);
+    let curvature = crate::time::tdb_acceleration(tt);
+    for axis in 0..3 {
+        state.acceleration[axis] =
+            state.acceleration[axis] * rate * rate + state.velocity[axis] * curvature;
+        state.velocity[axis] *= rate;
     }
     Ok(state)
 }
@@ -112,9 +202,15 @@ fn evaluate(records: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
 /// depend solely on channel and exact epoch, never site, flags or session.
 #[derive(Default)]
 struct Samples {
-    slots: [Option<(TwoPartEpoch, Motion)>; 8],
+    /// Reception, two light-time updates and one recent supporting sample.
+    slots: [Option<(TwoPartEpoch, Motion)>; 4],
+    /// Circular replacement index; no heap allocation or growing date map.
     next: usize,
 }
+
+// Bound the entire per-thread cache independently of the number of dates,
+// sessions or charts. The harmonic coefficients themselves are shared.
+const _: () = assert!(std::mem::size_of::<[Samples; 11]>() <= 5 * 1024);
 
 thread_local! {
     static CACHE: RefCell<[Samples; 11]> = RefCell::new(std::array::from_fn(|_| Samples::default()));
@@ -139,7 +235,7 @@ pub(crate) fn check_epoch(body: i32, tt: f64, margin: f64) -> Result<()> {
     if !tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: tt });
     }
-    if !(START - margin..END + margin).contains(&tt) {
+    if !(START - margin..=END + margin).contains(&tt) {
         return Err(Error::EphemerisRange {
             requested_jd: tt,
             start_jd: START,
@@ -184,8 +280,7 @@ impl StateProvider for Harmonics {
     }
 
     fn body_coverage(&self, body: i32) -> Option<(f64, f64)> {
-        self.has_body(body)
-            .then_some((START, f64::from_bits(END.to_bits() - 1)))
+        self.has_body(body).then_some((START, END))
     }
 
     fn serving_coord_type(&self, body: i32) -> Option<u32> {
