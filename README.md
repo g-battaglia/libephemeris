@@ -1,8 +1,19 @@
 # LibEphemeris
 
-Calculate planetary positions, speeds and houses offline in Python or Rust.
-The Python wheel includes a high-precision ephemeris for modern charts and a
-compact approximation to NASA/JPL DE441 for dates far outside that window.
+<p>
+  <a href="https://pypi.org/project/libephemeris/"><img src="https://img.shields.io/pypi/v/libephemeris.svg" alt="PyPI version"></a>
+  <a href="https://pypi.org/project/libephemeris/"><img src="https://img.shields.io/pypi/pyversions/libephemeris.svg" alt="Python versions"></a>
+  <a href="https://pepy.tech/project/libephemeris"><img src="https://static.pepy.tech/badge/libephemeris/month" alt="Monthly downloads"></a>
+  <a href="https://pepy.tech/project/libephemeris"><img src="https://static.pepy.tech/personalized-badge/libephemeris?period=total&units=INTERNATIONAL_SYSTEM&left_color=GREY&right_color=BLUE&left_text=downloads/total" alt="Total downloads"></a>
+  <a href="https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+</p>
+
+**Astronomical and astrological ephemerides for Python and Rust.**
+
+LibEphemeris calculates planetary positions and speeds, lunar nodes, astrological
+houses and chart angles offline. The Python wheel includes a high-precision
+ephemeris for modern charts and a compact approximation to NASA/JPL DE441
+for dates far outside that window.
 You don't need to install a multi-gigabyte kernel to calculate a historical
 planetary position.
 
