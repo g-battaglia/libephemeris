@@ -1,15 +1,15 @@
 # Installation
 
-Python requires **3.12+**. This stable preparation uses Python `4.2.0` and Rust
-core `1.2.0` with data `1.0.0`. These instructions do not imply that the packages have already
+Python requires **3.12+**. This stable preparation uses Python `5.0.0` and Rust
+core `2.0.0` with base data and harmonics `1.0.0`. These instructions do not imply that the packages have already
 been published to PyPI or crates.io; those are separate maintainer actions.
 
 ## Python wheel
 
-After publication, select v4 explicitly:
+After publication, select v5 explicitly:
 
 ```sh
-python -m pip install "libephemeris==4.2.0"
+python -m pip install "libephemeris==5.0.0"
 ```
 
 Before publication, install a locally built wheel using the instructions below.
@@ -21,7 +21,7 @@ print(libephemeris.__version__)
 print(libephemeris.__file__)
 ```
 
-A wheel contains the native engine and modern base coefficients; NumPy is its
+A wheel contains the native engine, modern base coefficients and DE441-H1; NumPy is its
 Python runtime dependency. It does not include all JPL kernels or data tiers.
 The release wheel matrix covers macOS ARM64, manylinux2014 x86_64/aarch64 and
 Windows x86_64. Other platforms, including Intel macOS, require a source build;
@@ -56,12 +56,13 @@ After registry publication:
 
 ```toml
 [dependencies]
-libephemeris-core = { version = "1.2.0", features = ["bundled-data"] }
+libephemeris-core = { version = "2.0.0", features = ["bundled-data", "analytical"] }
 ```
 
 Before publication, use `path = "/path/to/libephemeris/core"` instead of the
 registry version. The crate imports as `libephemeris_core`. Default features
-are empty; `bundled-data` embeds the base image, while `nbody` enables native
+are empty; `bundled-data` embeds the base image, `analytical` embeds the
+independent harmonic tables, and `nbody` enables native
 integration. See the [Rust example](rust.md#first-calculation) for resource setup.
 
 ## Build from source
@@ -73,7 +74,7 @@ compiler for Zstandard. From the repository root:
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python maturin==1.9.4
 .venv/bin/maturin build --release --locked --interpreter .venv/bin/python --out dist
-uv pip install --python .venv/bin/python dist/libephemeris-4.2.0-*.whl
+uv pip install --python .venv/bin/python dist/libephemeris-5.0.0-*.whl
 cargo build --locked -p libephemeris-core --release
 ```
 
