@@ -2,7 +2,11 @@
 
 Run from a source checkout. The timing driver and the wheel comparison use the
 Python standard library. The native timing example uses the existing Rust
-workspace dependencies. Artifacts belong under `target/bench/` locally.
+workspace dependencies. For `--mode analytical`, run the driver with the
+matching wheel installed even for native timings. It inverts the SMH-2016
+clock at both TT endpoints to generate the same UT1 window for both workers,
+then applies the three-day support margin. This is outside the timed region.
+Artifacts belong under `target/bench/` locally.
 
 ## Isolated environments
 

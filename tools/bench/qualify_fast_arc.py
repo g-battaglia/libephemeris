@@ -13,7 +13,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from common import SITE, assist_reference, assist_state, digest
+from common import SITE, assist_reference, assist_state, command, digest, identity
 
 
 def ecliptic(position, rate):
@@ -65,10 +65,12 @@ def qualify(eph, records, flags):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', required=True, type=Path)
+    parser.add_argument('--wheel', type=Path, required=True, help='wheel installed for this run')
     parser.add_argument('--projection', required=True, type=Path)
     parser.add_argument('--holdout', action='store_true')
     args = parser.parse_args()
     eph, inputs = assist_reference(args.data.resolve(strict=True))
+    build = identity(args.wheel, command('git', 'rev-parse', 'HEAD'))
     packet = json.loads(args.projection.read_text())
     for name, pin in packet['inputs'].items():
         if digest(Path(name)) != pin:
@@ -86,7 +88,7 @@ def main():
     if not args.holdout and not any(axis == 1 and lo <= 2462240.4534800546 <= hi
                                     for axis, lo, hi in results['equator']['brackets']):
         raise ValueError('reported declination reversal not bracketed')
-    print(json.dumps(dict(inputs=inputs, projection=digest(args.projection), results=results),
+    print(json.dumps(dict(build=build, inputs=inputs, projection=digest(args.projection), results=results),
                      indent=2, allow_nan=False))
 
 

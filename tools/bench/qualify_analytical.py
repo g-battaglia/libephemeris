@@ -14,7 +14,7 @@ import erfa
 import numpy as np
 from jplephem.spk import SPK
 
-from common import DE441_SHA256, digest, select_data
+from common import DE441_SHA256, command, digest, identity, select_data
 from historical_states import states
 from planetary_states import AU_KM, CHAINS, clocks, residuals
 from scientific_check import summary
@@ -47,6 +47,7 @@ def longitude(vectors):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kernel', type=Path, required=True)
+    parser.add_argument('--wheel', type=Path, required=True, help='wheel installed for this run')
     parser.add_argument('--count', type=int, default=10000)
     args = parser.parse_args()
     if args.count < 10000 or digest(args.kernel) != DE441_SHA256:
@@ -55,6 +56,7 @@ def main():
     with tempfile.TemporaryDirectory() as empty, SPK.open(args.kernel) as kernel:
         select_data(Path(empty))
         import libephemeris as eph
+        build = identity(args.wheel, command('git', 'rev-parse', 'HEAD'))
         eph.set_calc_mode('analytical')
         eph.set_network_policy('sealed')
         eph.set_iers_delta_t_enabled(False)
@@ -86,7 +88,7 @@ def main():
                 delta = (longitude(actual) - longitude(expected) + 180) % 360 - 180
                 limit = {eph.MOON: 3., eph.PLUTO: 5.}.get(body, 1.)
                 angular = summary(delta * 3600, tt)
-                rows.append(dict(era=name, body=body, count=len(tt), limit_arcsec=limit,
+                rows.append(dict(build=build, era=name, body=body, count=len(tt), limit_arcsec=limit,
                                  longitude_arcsec=angular, **residuals(actual, expected, tt)))
                 print(json.dumps(rows[-1], allow_nan=False), flush=True)
     if any(row['longitude_arcsec']['max'] > row['limit_arcsec'] for row in rows):

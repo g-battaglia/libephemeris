@@ -35,13 +35,32 @@ POSITION_WORKLOADS = ("seq_position", "time_series", "topo")
 SERIES = 100_000
 
 
+def analytical_ut_bounds(tier):
+    """Invert TT = UT1 + ΔT(UT1) at the two comparison-window endpoints."""
+    import libephemeris as eph
+
+    # The endpoints are outside observed IERS coverage. Use the same fallback
+    # clock as the workers, not an arbitrary extra margin in the distant future.
+    configure(eph, 'analytical', tier)
+    start, end = {'base': (2396757.5, 2506332.5), 'medium': (2287184.5, 2688953.5),
+                  'extended': (-3100015.5, 8000016.5)}[tier]
+
+    def to_ut(tt):
+        ut = tt
+        for _ in range(10):
+            delta = eph.deltat(ut)
+            if abs(ut + delta - tt) <= math.ulp(tt):
+                return ut
+            ut = tt - delta
+        raise PrerequisiteError(f'UT1 inversion failed for TT {tt}')
+
+    return to_ut(start), to_ut(end)
+
+
 def dates(inventory, tier, mode, workload, count, seed, window):
     ranges = []
     if mode == "analytical":
-        # Explicit harmonic runs stage no kernels. Preserve the benchmark's
-        # tier-specific comparison windows and its three-day support margin.
-        ranges.append({"base": (2396757.5, 2506332.5), "medium": (2287184.5, 2688953.5),
-                       "extended": (-3100015.5, 8000016.5)}[tier])
+        ranges.append(analytical_ut_bounds(tier))
     elif mode not in ("jpl", "skyfield"):
         bodies = inventory[f"leb/{tier}_core.leb2"]["coverage"]["bodies"]
         ranges.extend((e["start"], e["stop"]) for e in bodies if e["body"] in CHART_BODIES)

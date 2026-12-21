@@ -18,7 +18,7 @@ import time
 import numpy as np
 from jplephem.spk import SPK
 
-from common import MANIFEST, ROOT, configure, digest, select_data
+from common import MANIFEST, ROOT, command, configure, digest, identity, select_data
 from node_tier_reference_trial import PINS, reference
 from scientific_check import summary
 
@@ -100,6 +100,7 @@ def capture(args, tier, spec):
     select_data(args.data, args.reader)
     import libephemeris as eph
 
+    build = identity(args.wheel, command('git', 'rev-parse', 'HEAD'))
     configure(eph, args.mode, tier)
     eph.set_strict_precision(True)
     overlay = args.role == 'candidate'
@@ -113,7 +114,7 @@ def capture(args, tier, spec):
     inventory = eph.get_leb_inventory()
     if not inventory['ready'] or not all(row['reviewed'] for row in inventory['files']):
         raise ValueError('incomplete or unreviewed admission')
-    result = dict(admission_s=time.perf_counter() - start, version=eph.__version__,
+    result = dict(build=build, admission_s=time.perf_counter() - start, version=eph.__version__,
                   primary=primary.name, tier=tier, mode=args.mode, reader=args.reader)
     flags = eph.FLG_SPEED | eph.FLG_NONUT
     controls = (eph.SUN, eph.MOON, eph.MEAN_NODE, eph.MEAN_APOG)
@@ -128,6 +129,7 @@ def capture(args, tier, spec):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--data', type=Path, required=True)
+    parser.add_argument('--wheel', type=Path, required=True, help='wheel installed for this run')
     parser.add_argument('--groups', type=Path, help='omit for a data-v4-only measurement')
     parser.add_argument('--group', choices=GROUPS['groups'], required=True)
     parser.add_argument('--reader', choices=('owned', 'indexed'), required=True)
@@ -143,8 +145,8 @@ def main():
         return capture(args, spec['tier'], spec)
     records = {}
     for role in ('original', 'candidate', 'restored'):
-        command = [sys.executable, __file__, *sys.argv[1:], '--role', role]
-        records[role] = json.loads(subprocess.check_output(command, text=True))
+        worker = [sys.executable, __file__, *sys.argv[1:], '--role', role]
+        records[role] = json.loads(subprocess.check_output(worker, text=True))
     old, new, restored = records.values()
     def deterministic(row):
         result = {**row, 'admission_s': None}
@@ -154,6 +156,8 @@ def main():
 
     if deterministic(old) != deterministic(restored):
         raise ValueError('cold rollback changed a result')
+    if old['build'] != new['build']:
+        raise ValueError('candidate used a different build')
     if old['controls'] != new['controls']:
         raise ValueError('unrelated state or flags changed')
     if spec['belt']:

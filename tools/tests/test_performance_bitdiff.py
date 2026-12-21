@@ -331,6 +331,42 @@ def test_linux_residency_counts_only_low_bits_and_partial_final_page(tmp_path):
         assert linux_resident_bytes(stream.fileno(), mincore) == mmap.PAGESIZE
 
 
+def test_analytical_coverage_draws_use_ut_not_tt(tmp_path):
+    """Seed 4 used to cross the DE441-H1 TT end on draw 14,383."""
+    import subprocess
+    from common import environment
+
+    # Configure the actual benchmark clock without changing this test runner.
+    script = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import benchmark
+import libephemeris as eph
+samples, (lower, upper) = benchmark.dates({}, 'extended', 'analytical', 'memory',
+                                         100_000, 4, 'coverage')
+for ut, tt in ((lower - 3, -3100015.5), (upper + 3, 8000016.5)):
+    assert abs(ut + eph.deltat(ut) - tt) <= 1e-9
+for jd in (min(samples), max(samples), samples[14383]):
+    assert -3100015.5 <= jd + eph.deltat(jd) <= 8000016.5
+    eph.calc_ut(jd, eph.PLUTO, eph.FLG_SPEED)
+'''
+    subprocess.run([sys.executable, '-I', '-c', script, str(ROOT / 'tools/bench')],
+                   env=environment(tmp_path), cwd=tmp_path, check=True)
+
+
+def test_qualification_rejects_a_different_extension(tmp_path):
+    """The version and extension filename alone cannot identify a build."""
+    from zipfile import ZipFile
+    from libephemeris import _core
+    from common import identity
+
+    wheel = tmp_path / 'different.whl'
+    with ZipFile(wheel, 'w') as archive:
+        archive.writestr('libephemeris/' + Path(_core.__file__).name, b'not this build')
+    with pytest.raises(PrerequisiteError, match='installed extension differs'):
+        identity(wheel)
+
+
 def test_worker_does_not_discover_home_assist(tmp_path, monkeypatch):
     from common import environment
     import subprocess

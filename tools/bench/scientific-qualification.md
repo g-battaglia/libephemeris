@@ -3,7 +3,12 @@
 Run each installed wheel in a separate CPython 3.12 environment with
 NumPy 2.5.5, jplephem 2.24 and PyERFA 2.0.1.5. The `qualification` group
 includes mpmath for high-precision GMST. Keep the LEB generator and its
-tests in the pinned 4.0.0b1 environment.
+tests in the pinned 4.0.0b1 environment. Set `WHEEL` to the exact candidate
+archive installed in the active environment. `qualify_analytical.py`,
+`qualify_fast_arc.py` and `qualify_local_groups.py` require `--wheel` and
+compare its native extension with the installed bytes before measuring.
+The report records both hashes and the qualification checkout's Git HEAD;
+keep the build log to establish which revision produced the wheel.
 
 Set `D` to the local data directory. In a fresh process, `scientific_check.py`
 stages and authenticates DE440s and the data-v4 base core before importing
@@ -51,7 +56,7 @@ artifacts into a download directory. Repeat for `leb` and `auto`, `owned` and
 worker (`/usr/bin/time -l` on macOS, `-v` on Linux).
 
 ```sh
-python tools/bench/qualify_local_groups.py --data "$D" --groups "$G" \
+python tools/bench/qualify_local_groups.py --wheel "$WHEEL" --data "$D" --groups "$G" \
   --group extended_v4_node_c1_belt_v1 --reader indexed --mode leb
 LIBEPHEMERIS_TEST_LOCAL_GROUPS="$G" python -m pytest python/tests/test_local_leb_groups.py
 ```
@@ -249,7 +254,7 @@ cargo test --locked --release --all-features -p libephemeris-core fast_arc_force
 python tools/bench/check_fast_arc_forces.py "$R/forces.json"
 python tools/bench/check_fast_arc_projection.py --ivp "$R/ivp.json" --capture "$R/inputs.json" \
   --kernel "$D/de440.bsp" --output "$R/independent.json"
-python tools/bench/qualify_fast_arc.py --projection "$R/independent.json" --data "$D"
+python tools/bench/qualify_fast_arc.py --wheel "$WHEEL" --projection "$R/independent.json" --data "$D"
 python tools/bench/check_fast_arc_frames.py --data "$D"
 python tools/bench/check_fast_arc_frames.py --data "$D" --truepos
 python tools/bench/check_pallas_projection.py --data "$D"
