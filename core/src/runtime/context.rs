@@ -465,8 +465,8 @@ impl EphemerisContext {
         self.leb_read_policy
     }
 
-    /// Effective policy for future file acquisitions. Unix and Windows default
-    /// to indexed reads; select `Owned` before opening mutable input files.
+    /// Returns the policy for future acquisitions. Unix defaults to indexed
+    /// reads; select `Owned` before opening mutable input files.
     pub fn leb_read_policy(&self) -> crate::leb::LebReadPolicy {
         self.leb_read_policy.unwrap_or_default()
     }

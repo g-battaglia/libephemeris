@@ -2039,7 +2039,7 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
-    /// Switching the default to a snapshot and back must not reopen retained handles.
+    /// Switching storage policies must not reopen retained handles.
     #[test]
     fn indexed_policy_changes_future_acquisitions_not_existing_snapshots() {
         use crate::leb::LebReadPolicy;
@@ -2061,7 +2061,9 @@ mod tests {
         let retained_bytes = snapshot.bytes().unwrap();
         assert!(!retained_bytes.is_empty());
         let expected_inventory = runtime.leb_inventory().unwrap();
-        runtime.set_leb_read_policy(None).unwrap();
+        runtime
+            .set_leb_read_policy(Some(LebReadPolicy::Indexed(Default::default())))
+            .unwrap();
         let indexed = runtime.session().unwrap();
         assert!(
             indexed.context().leb_files()[0]
@@ -2338,7 +2340,7 @@ mod tests {
                 .unwrap()
                 .reviewed
         );
-        assert!(file.indexed_resource_usage().is_some());
+        assert_eq!(file.indexed_resource_usage().is_some(), cfg!(unix));
 
         // The disappeared directory must not be probed again by warm calls.
         // All calls use the retained immutable image, including its digest.

@@ -94,7 +94,7 @@ comparison to opt the candidate into the private snapshot. Run with a
 writable temporary directory on the same APFS filesystem as the staged
 coefficient file. Pass `--leb-reader owned` for a controlled snapshot
 comparison on both sides. Without an override, 5.0 defaults to indexed reads
-and earlier releases may use owned snapshots. `--leb-reader indexed` selects
+on Unix; Windows and earlier releases use snapshots by default. `--leb-reader indexed` selects
 the independently budgeted positional reader on both sides.
 
 On Linux, use `bitdiff.py run --profile leb-medium --candidate-shared-leb`

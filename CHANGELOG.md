@@ -6,7 +6,8 @@
 - Route automatic planetary position misses to local JPL then embedded harmonics.
   Require explicit Horizons selection and reject invalid explicit LEB primaries.
 - Accept `jpl` alongside the `skyfield` alias. Default external runtime LEB
-  reads to `indexed` on Unix and Windows, including explicit primaries.
+  reads to `indexed` on Unix, including explicit primaries. Windows retains
+  `owned` by default so open readers do not block inventory replacement.
   Keep `owned` snapshots available and expose `LebReader.indexed` in Python.
   Preserve the existing base image and data-v4 distribution.
 - Document the C1 and belt opt-in decisions and add independent scientific

@@ -58,9 +58,11 @@ pub enum LebReadPolicy {
 }
 
 impl Default for LebReadPolicy {
-    /// Bound memory on targets with positional I/O. Other targets need a snapshot.
+    /// Prefer positional I/O where an open file permits atomic replacement.
     fn default() -> Self {
-        if cfg!(any(unix, windows)) {
+        // Windows supports indexed reads, but a retained handle can prevent
+        // replacing the file or renaming its parent during an inventory update.
+        if cfg!(unix) {
             Self::Indexed(IndexedLimits::default())
         } else {
             Self::Owned

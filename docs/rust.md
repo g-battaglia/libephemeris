@@ -53,7 +53,7 @@ and acquisition, use `config::Runtime`; `Runtime::primary_session()` exposes
 its configured snapshot through the primary API.
 
 The runtime and `LebReadPolicy::default()` use indexed file reads on Unix
-and Windows. For an owned snapshot use `LebReadPolicy::Owned`, or call
+and owned snapshots elsewhere. For a snapshot use `LebReadPolicy::Owned`, or call
 `LebFile::open` / `open_leb` directly. Changing the runtime policy affects
 future acquisitions, never images already attached to a context. See
 [immutable files and indexed limits](data.md#large-leb-files).

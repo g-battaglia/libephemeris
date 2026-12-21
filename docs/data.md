@@ -130,7 +130,7 @@ this uses `USERPROFILE` and the native profile API, not the working directory.
 | `LIBEPHEMERIS_IERS_DELTA_T` | IERS clock selection |
 | `LIBEPHEMERIS_AUTO_SPK` | Automatic minor-body SPK acquisition |
 | `LIBEPHEMERIS_STRICT_PRECISION` | Guard minor-body and local-group fallback; use `leb` or `jpl` to exclude planetary harmonics |
-| `LIBEPHEMERIS_LEB_READER` | `indexed` (default on Unix and Windows) or `owned` |
+| `LIBEPHEMERIS_LEB_READER` | `indexed` (default on Unix) or `owned` (default elsewhere) |
 | `LIBEPHEMERIS_LEB_APFS_SNAPSHOT` | Set to `1` on macOS to opt into a private snapshot of the pinned medium core |
 | `LIBEPHEMERIS_LEB_SHARED_DIR` | Linux opt-in directory for sharing the pinned medium core across processes |
 
@@ -146,7 +146,7 @@ not itself start it. Avoid global configuration changes during concurrent work.
 
 ## Large LEB files
 
-**Version 5 defaults to `indexed` for external files on Unix and Windows.**
+**Version 5 defaults to `indexed` for external files on Unix, including Linux and macOS.**
 This applies to both `auto` and forced `leb`, discovered inventories and
 explicit primaries, including Python contexts. The Rust runtime and the
 bindings use the same policy. It changes how bytes are acquired, not the
@@ -165,6 +165,11 @@ new immutable directory or atomically replace a pathname with a new inode;
 reload configuration or start new workers, and let old sessions finish.
 Use `owned` if this cannot be guaranteed. Never update a multi-file group
 one member at a time.
+
+Windows keeps `owned` by default: an open descriptor can block replacement
+of the file or a rename of its parent directory. For an immutable installation,
+Windows users can opt into `LIBEPHEMERIS_LEB_READER=indexed`. Close all
+readers before updating the installation or switch to a new versioned directory.
 
 To opt into snapshots, set the variable before Python imports the library or
 before Rust captures the environment:

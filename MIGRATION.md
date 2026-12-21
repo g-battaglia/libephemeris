@@ -14,8 +14,9 @@
 - `analytical` is independent of installed data. It reports `DE441-H1` for
   harmonic states, not the existing `Analytical` trace of model points. Do
   not assume direct JPL accuracy, planet-centre offsets or event coverage.
-- External LEB files now default to `indexed` on Unix and Windows, including
-  `leb` mode and explicitly selected paths. Keep each open file immutable.
+- External LEB files now default to `indexed` on Unix, including `leb` mode
+  and explicitly selected paths. Keep each open file immutable. Windows keeps
+  `owned` to allow live pathname replacement; `indexed` is opt-in there.
   Use `LIBEPHEMERIS_LEB_READER=owned` or Rust `LebReadPolicy::Owned` for
   snapshots, mutable sources or legacy frames exceeding the indexed limits.
   `LebFile::open` remains an explicit snapshot constructor. Review the

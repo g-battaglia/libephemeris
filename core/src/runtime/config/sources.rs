@@ -673,7 +673,11 @@ mod tests {
     fn indexed_defaults_respect_limits_without_a_reader_name() {
         use crate::leb::{IndexedLimits, LebReadPolicy};
         let mut context = EphemerisContext::new();
-        let default = LebReadPolicy::Indexed(IndexedLimits::default());
+        let default = if cfg!(unix) {
+            LebReadPolicy::Indexed(IndexedLimits::default())
+        } else {
+            LebReadPolicy::Owned
+        };
         assert_eq!(context.leb_read_policy(), default);
         let directory = Directory::new();
         std::fs::write(

@@ -70,6 +70,7 @@ mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
 
+    /// Only owned discovery may substitute the exact embedded bytes.
     #[test]
     fn discovered_base_reuses_only_an_exact_snapshot() {
         struct Directory(std::path::PathBuf);
@@ -85,6 +86,9 @@ mod tests {
         std::fs::write(&path, BASE).unwrap();
 
         let mut context = crate::context::EphemerisContext::new();
+        context
+            .set_leb_read_policy(Some(crate::leb::LebReadPolicy::Owned))
+            .unwrap();
         let discovered = context.open_leb_file(&path).unwrap();
         assert_eq!(discovered.path(), path.to_string_lossy());
         assert_eq!(discovered.allocated_image_bytes(), 0);

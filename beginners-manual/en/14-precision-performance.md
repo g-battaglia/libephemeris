@@ -192,6 +192,8 @@ The native Rust JPL/SPK route performs several steps for each `calc_ut()` reques
 
 **LEB** (LibEphemeris Binary) is a precomputed ephemeris format that stores approximations with **Chebyshev polynomials** for every celestial body and every time interval. A `.leb` or `.leb2` file stores polynomial channels and auxiliary data for efficient local access. Raw channels still require appropriate apparent-place reductions; LEB does not skip all physics after one polynomial evaluation. Chunked LEB2 can reduce I/O, while indexed reading bounds decoded coefficient storage.
 
+On Linux and macOS, leave external files unchanged while they are open. If another program rewrites them in place, set `LIBEPHEMERIS_LEB_READER=owned` before starting Python and keep the files stable while they load. Windows uses this snapshot policy by default.
+
 Compare LEB with the native JPL route using the same epoch, frame and settings. This example needs a local JPL kernel as well as LEB data. It measures one longitude difference, not the worst error over every body and date:
 
 ```python

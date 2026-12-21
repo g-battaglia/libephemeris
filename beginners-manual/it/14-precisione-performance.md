@@ -192,6 +192,8 @@ Il percorso nativo Rust JPL/SPK compie diversi passaggi per ogni richiesta `calc
 
 **LEB** (LibEphemeris Binary) è un formato di efemeridi precompilate che memorizza approssimazioni con **polinomi di Chebyshev** per ogni corpo celeste, ogni intervallo temporale. Un file `.leb` o `.leb2` memorizza canali polinomiali e dati ausiliari per un accesso locale efficiente. I canali grezzi richiedono ancora le riduzioni apparenti appropriate: LEB non elimina tutta la fisica dopo una sola valutazione. I blocchi LEB2 possono ridurre l'I/O; la lettura indicizzata limita lo spazio per i coefficienti decodificati.
 
+Su Linux e macOS non modificare i file esterni finché sono aperti. Se un altro programma li riscrive sul posto, imposta `LIBEPHEMERIS_LEB_READER=owned` prima di avviare Python e mantieni i file invariati durante il caricamento. Su Windows questa modalità è già quella predefinita.
+
 Confronta LEB e JPL nativo alla stessa epoca, con gli stessi frame e impostazioni. Questo esempio richiede un kernel JPL locale oltre ai dati LEB. Misura una differenza di longitudine, non l'errore massimo su tutti i corpi e tutte le date:
 
 ```python

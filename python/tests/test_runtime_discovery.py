@@ -31,7 +31,7 @@ def run_isolated(code, data_dir, *args):
 
 @pytest.mark.parametrize('mode', ['leb', 'auto'])
 @pytest.mark.parametrize('explicit', [False, True])
-def test_indexed_default_and_owned_override_share_the_same_results(tmp_path, mode, explicit):
+def test_platform_default_and_reader_overrides_share_the_same_results(tmp_path, mode, explicit):
     """Check actual acquired images, including contexts and retained readers."""
     run_isolated('''
 import os, shutil, sys
@@ -45,12 +45,15 @@ e.set_calc_mode(mode)
 if explicit == 'True':
     e.set_leb_file(str(primary))
 previous = None
-for policy in (None, 'owned', 'indexed'):
+default = 'indexed' if os.name == 'posix' else 'owned'
+other = 'owned' if default == 'indexed' else 'indexed'
+for policy in (None, other, default):
     if policy:
         os.environ['LIBEPHEMERIS_LEB_READER'] = policy
         e.reload_configuration()
     reader = e.get_leb_reader()
-    assert reader.indexed == (policy != 'owned') and Path(reader.path) == primary
+    assert reader.indexed == ((policy or default) == 'indexed')
+    assert Path(reader.path) == primary
     ctx = e.EphemerisContext()
     assert ctx.get_leb_reader().indexed == reader.indexed
     states = []
