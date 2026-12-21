@@ -14,6 +14,15 @@ their providers' terms. Conditions on included third-party material apply to
 that material; they do not determine ownership of independently authored
 project code.
 
+## DE441-H1 derived planetary series
+
+Source: NASA/JPL Solar System Dynamics, DE441 planetary and lunar ephemeris,
+https://ssd.jpl.nasa.gov/ (Park et al., 2021). The project sampled and
+modified these public-domain data to create its own truncated, quantized
+harmonic series and endpoint approximations. The packaged coefficients are
+not JPL kernels. NASA, Caltech and JPL do not endorse this derived model.
+Data-use statement: https://ssd.jpl.nasa.gov/faq.html.
+
 ## Code and numerical data included in the project
 
 | Component | Path | Origin | Terms |

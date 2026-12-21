@@ -29,6 +29,51 @@ def run_isolated(code, data_dir, *args):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize('mode', ['leb', 'auto'])
+@pytest.mark.parametrize('explicit', [False, True])
+def test_platform_default_and_reader_overrides_share_the_same_results(tmp_path, mode, explicit):
+    """Check actual acquired images, including contexts and retained readers."""
+    run_isolated('''
+import os, shutil, sys
+from pathlib import Path
+import libephemeris as e
+root, fixture, mode, explicit = sys.argv[1:]
+primary = Path(root) / 'leb/base_core.leb2'
+primary.parent.mkdir()
+shutil.copyfile(fixture, primary)
+e.set_calc_mode(mode)
+if explicit == 'True':
+    e.set_leb_file(str(primary))
+previous = None
+default = 'indexed' if os.name == 'posix' else 'owned'
+other = 'owned' if default == 'indexed' else 'indexed'
+for policy in (None, other, default):
+    if policy:
+        os.environ['LIBEPHEMERIS_LEB_READER'] = policy
+        e.reload_configuration()
+    reader = e.get_leb_reader()
+    assert reader.indexed == ((policy or default) == 'indexed')
+    assert Path(reader.path) == primary
+    ctx = e.EphemerisContext()
+    assert ctx.get_leb_reader().indexed == reader.indexed
+    states = []
+    for body in (e.SUN, e.MOON, e.MERCURY, e.JUPITER, e.TRUE_NODE):
+        token = e.start_tracing()
+        try:
+            state = e.calc(2451545., body, e.FLG_SPEED)
+            assert e.get_trace_results()[body] == 'LEB'
+            assert ctx.calc(2451545., body, e.FLG_SPEED) == state
+            states.append(state)
+        finally:
+            token.reset()
+    if previous:
+        old, expected = previous
+        assert old.indexed != reader.indexed and states == expected
+        assert old.eval_body(e.SUN, 2451545.) == reader.eval_body(e.SUN, 2451545.)
+    previous = reader, states
+''', tmp_path, tmp_path, PUBLISHED_CORE_LEB, mode, explicit)
+
+
 @pytest.mark.parametrize('fixture', [CORE_LEB, PUBLISHED_CORE_LEB], ids=['current', 'published'])
 def test_warm_discovery_uses_retained_images_and_reload_opens_new_owner(tmp_path, fixture):
     run_isolated(
@@ -150,9 +195,15 @@ shutil.copyfile(fixture, root / 'leb/base_core.leb2')
 selected = root / 'selected.leb2'
 e.set_leb_file(str(selected))
 e.set_calc_mode('auto')
-assert e.get_leb_reader() is None
-selected.write_bytes(b'corrupt')
-assert e.get_leb_reader() is None
+for invalid in (None, b'corrupt'):
+    if invalid is not None:
+        selected.write_bytes(invalid)
+    for query in (e.get_leb_reader, lambda: e.calc(2451545., e.MARS, 0)):
+        try:
+            query()
+        except e.Error:
+            continue
+        raise AssertionError('auto must not bypass an invalid explicit primary')
 shutil.copyfile(fixture, selected)
 assert e.get_leb_reader().path == str(selected)
 """,

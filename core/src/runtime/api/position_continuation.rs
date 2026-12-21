@@ -63,7 +63,45 @@ impl Session {
                 )
             });
         }
+        let source_body = crate::lunar::south_node_north_source(body).unwrap_or(body);
+        let planetary_auto = self.ctx.mode() == ProviderMode::Auto
+            && (positions::is_leb_stored_state_body(body)
+                || crate::lunar::is_lunar_point(source_body));
+        if planetary_auto {
+            positions::validate_barycentric_moseph(
+                input_flags,
+                if is_ut { "calc_ut" } else { "calc" },
+            )?;
+            if !selected_local_main(&self.ctx, main_image) {
+                if let Some(name) = self.ctx.ephemeris_file_override() {
+                    return Err(Error::SpkFileNotFound {
+                        path: name.to_owned(),
+                    });
+                }
+                return self.analytical_position(request);
+            }
+        }
         let native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
+        // Seal only the BSP opener, even if the file disappears after selection.
+        // The native entry rebinds its receipt to native_ctx before any clock
+        // lookup, so the shared IERS cache retains the caller's network policy.
+        let local_open = |ctx: &EphemerisContext| {
+            let sealed = ctx
+                .clone()
+                .with_network_policy(Some(crate::context::NetworkPolicy::Sealed));
+            match main_image {
+                Some(opener) => opener.acquire(&sealed),
+                None => positions::acquire_current_main_image(&sealed),
+            }
+        };
+        // A direct Session with a registered Sun already owns its main image.
+        let main_image = if planetary_auto
+            && (main_image.is_some() || self.ctx.spk_registry().body_for_naif_target(10).is_none())
+        {
+            Some(&local_open as &dyn MainImageAcquisition)
+        } else {
+            main_image
+        };
         let native_request = positions::ServingRequest {
             ctx: &native_ctx,
             delta_t_model: self.delta_t_model(),
@@ -97,11 +135,23 @@ impl Session {
                 main_image,
             )
         };
-        let remote = self.ctx.mode() == ProviderMode::HorizonsRemote
-            || (self.ctx.mode() == ProviderMode::Auto
-                && !selected_local_main(&self.ctx, main_image));
-        if !remote {
-            return native(jd, body, input_flags, is_ut);
+        if self.ctx.mode() != ProviderMode::HorizonsRemote {
+            return match native(jd, body, input_flags, is_ut) {
+                Err(error)
+                    if planetary_auto
+                        && cfg!(feature = "analytical")
+                        && matches!(
+                            error.primary_error(),
+                            Error::SpkOutOfRange { .. }
+                                | Error::EphemerisRange { .. }
+                                | Error::SpkUnregisteredBody { .. }
+                                | Error::SpkBodyNotFound { .. }
+                        ) =>
+                {
+                    self.analytical_position(request)
+                }
+                outcome => outcome,
+            };
         }
         let remote_ctx = if self.ctx.horizons_client().is_some() {
             self.ctx.clone()
@@ -133,16 +183,7 @@ fn selected_local_main(
     ctx: &EphemerisContext,
     main_image: Option<&dyn MainImageAcquisition>,
 ) -> bool {
-    let filename =
-        positions::select_de_kernel(ctx.ephemeris_file_override(), None, None, ctx.tier());
-    let file = std::path::Path::new(filename);
-    let present = if file.is_absolute() {
-        file.is_file()
-    } else {
-        [ctx.jpl_data_dir(), ctx.paths().jpl_dir.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|directory| directory.join(file).is_file())
-    };
-    present || main_image.is_some_and(|acquire| acquire.has_current(ctx))
+    positions::selected_main_file_present(ctx)
+        || main_image.is_some_and(|acquire| acquire.has_current(ctx))
+        || (main_image.is_none() && ctx.spk_registry().body_for_naif_target(10).is_some())
 }

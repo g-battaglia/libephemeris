@@ -17,7 +17,7 @@
 //! state; close also retires retained images without invalidating resources
 //! already owned by active calculations.
 //!
-//! The public provider spelling `skyfield` selects [`ProviderMode::NativeJpl`],
+//! Both `jpl` and its historical alias `skyfield` select [`ProviderMode::NativeJpl`],
 //! the native JPL/SPK route. Sidereal modes, warnings, automatic sentinels
 //! and numeric domains are documented on their corresponding entries.
 
@@ -127,7 +127,7 @@ impl Tier {
 ///
 /// LEB reads only locally bound data. Native JPL uses owned SPK chains, and
 /// Horizons uses the network policy configured for the request. The public
-/// mode spelling `skyfield` selects the native JPL implementation.
+/// mode spellings `jpl` and `skyfield` select the same native JPL implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProviderMode {
     /// Sealed local LEB data only.
@@ -136,9 +136,9 @@ pub enum ProviderMode {
     NativeJpl,
     /// Explicit remote Horizons provider (NET transport).
     HorizonsRemote,
-    /// Routed selection per the accepted `auto` contract (route-planning layer):
-    /// sealed LEB when bound, remote Horizons exactly when no local JPL
-    /// source exists, native JPL otherwise. This is the release default.
+    /// Embedded planetary and lunar harmonic series, with no external data.
+    Analytical,
+    /// Prefer LEB, then local JPL and finally the embedded harmonic series.
     #[default]
     Auto,
 }
@@ -150,11 +150,12 @@ fn normalized_calc_mode_name(value: &str) -> String {
 
 impl ProviderMode {
     /// Public calculation-mode name.
-    /// `skyfield` is the retained spelling for the native JPL/SPK route.
+    /// For an explicitly configured alias, see [`EphemerisContext::calc_mode_name`].
     pub fn as_calc_mode_name(self) -> &'static str {
         match self {
             Self::SealedLeb => "leb",
-            Self::NativeJpl => "skyfield",
+            Self::NativeJpl => "jpl",
+            Self::Analytical => "analytical",
             Self::HorizonsRemote => "horizons",
             Self::Auto => "auto",
         }
@@ -169,7 +170,8 @@ impl ProviderMode {
     pub fn from_calc_mode_name(name: &str) -> Option<Self> {
         match normalized_calc_mode_name(name).as_str() {
             "auto" => Some(Self::Auto),
-            "skyfield" => Some(Self::NativeJpl),
+            "jpl" | "skyfield" => Some(Self::NativeJpl),
+            "analytical" => Some(Self::Analytical),
             "leb" => Some(Self::SealedLeb),
             "horizons" => Some(Self::HorizonsRemote),
             _ => None,
@@ -179,14 +181,14 @@ impl ProviderMode {
 
 /// Process network policy.
 ///
-/// `"auto"` seals the sealed-LEB mode and allows
+/// `"auto"` seals the LEB and analytical modes and allows
 /// every other mode; `"sealed"` and `"allow"` are explicit overrides.
 /// The `download` provisioning command selects `"allow"` because a
 /// download is an explicit provisioning action, not calculation-time
 /// egress (the download-provisioning layer owns that call site).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkPolicy {
-    /// Mode-dependent default: sealed under sealed LEB, allowed otherwise.
+    /// Mode-dependent default: sealed for LEB and analytical, allowed otherwise.
     #[default]
     Auto,
     /// Network access is permitted.
@@ -357,6 +359,8 @@ pub struct EphemerisContext {
     sidereal: SiderealConfig,
     tier: Tier,
     mode: ProviderMode,
+    // Presentation only: a legacy name must never select a separate backend.
+    legacy_jpl_name: bool,
     paths: DataPaths,
     angles_cache: HashMap<String, f64>,
     user_delta_t_days: Option<f64>,
@@ -461,8 +465,8 @@ impl EphemerisContext {
         self.leb_read_policy
     }
 
-    /// Effective native file policy; unresolved contexts default to owned.
-    /// Runtime configuration resolution may select an indexed override.
+    /// Returns the policy for future acquisitions. Unix defaults to indexed
+    /// reads; select `Owned` before opening mutable input files.
     pub fn leb_read_policy(&self) -> crate::leb::LebReadPolicy {
         self.leb_read_policy.unwrap_or_default()
     }
@@ -508,7 +512,7 @@ impl EphemerisContext {
     }
 
     /// Default context: no observer (geocentric), tropical, medium tier
-    /// routed `auto` mode (the route-planning layer plans LEB → Horizons → native-JPL from the
+    /// routed `auto` mode (the route-planning layer plans LEB → local JPL → analytical from the
     /// bound stores), no data paths, and every Delta-T/refraction
     /// override unset (automatic).
     pub fn new() -> Self {
@@ -578,13 +582,29 @@ impl EphemerisContext {
     pub fn with_mode(mut self, mode: ProviderMode) -> Self {
         self.leb_provider = Default::default();
         self.mode = mode;
+        self.legacy_jpl_name = false;
         self.refresh_iers_source();
         self
     }
 
-    /// Set the provider mode by release calc-mode name (normalized
-    /// Unicode lowercase/Unicode-whitespace-insensitive: `"auto"` / `"skyfield"` / `"leb"`
-    /// / `"horizons"`). Normalization uses Unicode lowercase and source strip; unknown spellings are [`Error::InvalidCalcMode`]
+    /// Preserve the user's normalized spelling without changing the route.
+    pub(crate) fn with_jpl_spelling(mut self, name: &str) -> Self {
+        self.legacy_jpl_name =
+            self.mode == ProviderMode::NativeJpl && normalized_calc_mode_name(name) == "skyfield";
+        self
+    }
+
+    /// Resolved mode name, retaining `skyfield` for legacy configuration round trips.
+    pub fn calc_mode_name(&self) -> &'static str {
+        if self.legacy_jpl_name {
+            "skyfield"
+        } else {
+            self.mode.as_calc_mode_name()
+        }
+    }
+
+    /// Set the provider mode by its normalized name.
+    /// Unknown spellings are [`Error::InvalidCalcMode`]
     /// naming `set_calc_mode` as the source, mirroring the release
     /// `ValueError`.
     pub fn with_mode_name(mut self, name: &str) -> Result<Self> {
@@ -595,7 +615,7 @@ impl EphemerisContext {
             })?;
         self.leb_provider = Default::default();
         self.refresh_iers_source();
-        Ok(self)
+        Ok(self.with_jpl_spelling(name))
     }
 
     /// Attach a Horizons network configuration (consuming builder for
@@ -1934,7 +1954,7 @@ pub fn effective_network_policy(
         NetworkPolicy::Allow => EffectiveNetworkPolicy::Allow,
         NetworkPolicy::Sealed => EffectiveNetworkPolicy::Sealed,
         NetworkPolicy::Auto => match mode {
-            ProviderMode::SealedLeb => EffectiveNetworkPolicy::Sealed,
+            ProviderMode::SealedLeb | ProviderMode::Analytical => EffectiveNetworkPolicy::Sealed,
             _ => EffectiveNetworkPolicy::Allow,
         },
     }
@@ -2224,7 +2244,8 @@ mod tests {
     fn calc_mode_names_normalize_and_round_trip() {
         for (mode, name) in [
             (ProviderMode::Auto, "auto"),
-            (ProviderMode::NativeJpl, "skyfield"),
+            (ProviderMode::NativeJpl, "jpl"),
+            (ProviderMode::Analytical, "analytical"),
             (ProviderMode::SealedLeb, "leb"),
             (ProviderMode::HorizonsRemote, "horizons"),
         ] {
@@ -3959,11 +3980,13 @@ mod calc_mode_normalization_tests {
     use super::*;
 
     #[test]
-    fn unicode_whitespace_and_lowercase_preserve_four_names() {
+    fn unicode_whitespace_and_lowercase_preserve_modes_and_alias() {
         for whitespace in ['\t', '\n', '\u{0085}', '\u{00a0}', '\u{2007}', '\u{3000}'] {
             for (name, mode) in [
                 ("AUTO", ProviderMode::Auto),
                 ("SKYFIELD", ProviderMode::NativeJpl),
+                ("JPL", ProviderMode::NativeJpl),
+                ("ANALYTICAL", ProviderMode::Analytical),
                 ("LEB", ProviderMode::SealedLeb),
                 ("HORIZONS", ProviderMode::HorizonsRemote),
             ] {
@@ -3983,7 +4006,7 @@ mod calc_mode_normalization_tests {
             "ſkyfield",
             "SKYFİELD",
             "native_jpl",
-            "jpl",
+            "jpl2",
             "moşeph",
             "AUTO\u{200b}",
         ] {

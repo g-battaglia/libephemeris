@@ -111,6 +111,9 @@
 
 #![deny(missing_docs)]
 
+#[cfg(feature = "analytical")]
+#[path = "providers/analytical/mod.rs"]
+mod analytical;
 #[path = "runtime/primary_api/mod.rs"]
 pub mod api;
 #[path = "bodies/arabic_parts.rs"]

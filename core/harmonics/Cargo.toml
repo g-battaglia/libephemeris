@@ -1,0 +1,8 @@
+[package]
+name = "libephemeris-harmonics"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.86"
+license = "AGPL-3.0"
+description = "Offline DE441-H1 harmonic coefficients for LibEphemeris"
+repository = "https://github.com/g-battaglia/libephemeris"

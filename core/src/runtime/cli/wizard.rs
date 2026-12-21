@@ -416,7 +416,7 @@ struct WizardFile {
 /// List files for the selected tier and calculation mode without I/O.
 ///
 /// `auto` and `leb` list a required LEB2 core and optional companions.
-/// `auto` lists the DE kernel as a fallback; `skyfield` requires it.
+/// `auto` lists the DE kernel as a fallback; `jpl` requires it.
 /// Planet centers are a fallback in `auto`, optional in `horizons`, and
 /// required in other modes.
 fn wizard_required_files(tier: &str, mode: &str) -> Vec<WizardFile> {
@@ -436,7 +436,10 @@ fn wizard_required_files(tier: &str, mode: &str) -> Vec<WizardFile> {
             });
         }
     }
-    if mode == "auto" || mode == "skyfield" {
+    if mode == "analytical" {
+        return files;
+    }
+    if matches!(mode, "auto" | "jpl" | "skyfield") {
         let (name, size) = wizard_de_kernel(tier);
         files.push(WizardFile {
             filename: name.to_string(),
@@ -570,7 +573,7 @@ fn run_wizard_post(
         if config.mode == "auto" || config.mode == "leb" {
             writeln!(out, "    libephemeris download leb2-{}", config.precision).ok();
         }
-        if config.mode == "auto" || config.mode == "skyfield" {
+        if matches!(config.mode.as_str(), "auto" | "jpl" | "skyfield") {
             writeln!(out, "    libephemeris download {}", config.precision).ok();
         }
     }
@@ -665,16 +668,17 @@ fn run_wizard_io(
             input,
             out,
             &[
-                ("auto", "LEB -> Horizons -> Skyfield (recommended)"),
-                ("leb", "Precomputed polynomials (~14x faster)"),
-                ("skyfield", "DE kernel via Skyfield"),
+                ("auto", "LEB -> local JPL -> available embedded series"),
+                ("leb", "Local polynomial coefficients"),
+                ("jpl", "Native JPL/SPK kernel (alias: skyfield)"),
                 ("horizons", "NASA JPL API (requires internet)"),
+                ("analytical", "Embedded planetary series (no kernel)"),
             ],
             0,
         ));
 
         writeln!(out, "\nMinor bodies").ok();
-        let auto_spk_default = mode == "auto" || mode == "skyfield";
+        let auto_spk_default = matches!(mode.as_str(), "auto" | "jpl" | "skyfield");
         match mode.as_str() {
             "auto" | "leb" => {
                 writeln!(
@@ -689,7 +693,10 @@ fn run_wizard_io(
                 .ok();
                 writeln!(out, "  body you request (e.g. Eros, Sedna)?").ok();
             }
-            "skyfield" => {
+            "analytical" => {
+                writeln!(out, "  Analytical mode covers major bodies only.").ok();
+            }
+            "jpl" | "skyfield" => {
                 writeln!(
                     out,
                     "  The DE kernel only contains the major planets and the Moon."
@@ -711,7 +718,8 @@ fn run_wizard_io(
                 writeln!(out, "  SPK kernels are only useful as an offline fallback.").ok();
             }
         }
-        let auto_spk = ask!(ask_yes_no(input, out, "auto_spk", auto_spk_default));
+        let auto_spk =
+            mode != "analytical" && ask!(ask_yes_no(input, out, "auto_spk", auto_spk_default));
         if auto_spk {
             writeln!(
                 out,
@@ -760,12 +768,13 @@ fn run_wizard_io(
             )
             .ok();
         }
-        let iers = ask!(ask_yes_no(
-            input,
-            out,
-            "download IERS data",
-            mode == "horizons"
-        ));
+        let iers = mode != "analytical"
+            && ask!(ask_yes_no(
+                input,
+                out,
+                "download IERS data",
+                mode == "horizons"
+            ));
         if !iers {
             writeln!(out, "  (iers_delta_t skipped - requires IERS data)").ok();
         }
@@ -794,7 +803,7 @@ fn run_wizard_io(
         let mut config = WizardConfig {
             precision: tier.clone(),
             mode: mode.clone(),
-            network_policy: if mode == "leb" {
+            network_policy: if mode == "leb" || mode == "analytical" {
                 "sealed".to_string()
             } else {
                 "auto".to_string()
@@ -837,19 +846,15 @@ fn run_wizard_io(
             if !spk.trim().is_empty() {
                 config.spk_dir = Some(spk.trim().to_string());
             }
-            if mode == "auto" || mode == "skyfield" {
+            if matches!(mode.as_str(), "auto" | "jpl" | "skyfield") {
                 writeln!(out, "  DE kernel filename override (leave empty for auto).").ok();
                 let eph = ask!(ask_text(input, out, "ephemeris", ""));
                 if !eph.trim().is_empty() {
                     config.ephemeris = Some(eph.trim().to_string());
                 }
             }
-            if mode == "skyfield" {
-                writeln!(
-                    out,
-                    "  Path to .leb/.leb2 file (not needed in skyfield mode"
-                )
-                .ok();
+            if matches!(mode.as_str(), "jpl" | "skyfield") {
+                writeln!(out, "  Path to .leb/.leb2 file (not needed in jpl mode").ok();
                 writeln!(
                     out,
                     "  unless you plan to switch to auto or leb mode later)."

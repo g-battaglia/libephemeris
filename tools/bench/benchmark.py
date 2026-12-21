@@ -35,12 +35,36 @@ POSITION_WORKLOADS = ("seq_position", "time_series", "topo")
 SERIES = 100_000
 
 
+def analytical_ut_bounds(tier):
+    """Invert TT = UT1 + ΔT(UT1) at the two comparison-window endpoints."""
+    import libephemeris as eph
+
+    # The endpoints are outside observed IERS coverage. Use the same fallback
+    # clock as the workers, not an arbitrary extra margin in the distant future.
+    configure(eph, 'analytical', tier)
+    start, end = {'base': (2396757.5, 2506332.5), 'medium': (2287184.5, 2688953.5),
+                  'extended': (-3100015.5, 8000016.5)}[tier]
+
+    def to_ut(tt):
+        ut = tt
+        for _ in range(10):
+            delta = eph.deltat(ut)
+            if abs(ut + delta - tt) <= math.ulp(tt):
+                return ut
+            ut = tt - delta
+        raise PrerequisiteError(f'UT1 inversion failed for TT {tt}')
+
+    return to_ut(start), to_ut(end)
+
+
 def dates(inventory, tier, mode, workload, count, seed, window):
     ranges = []
-    if mode != "skyfield":
+    if mode == "analytical":
+        ranges.append(analytical_ut_bounds(tier))
+    elif mode not in ("jpl", "skyfield"):
         bodies = inventory[f"leb/{tier}_core.leb2"]["coverage"]["bodies"]
         ranges.extend((e["start"], e["stop"]) for e in bodies if e["body"] in CHART_BODIES)
-    if mode != "leb":
+    if mode in ("jpl", "skyfield", "auto"):
         segments = inventory[KERNELS[tier]]["coverage"]["segments_tdb"]
         ranges.extend((start, stop) for _, _, start, stop in segments)
     lower = max(a for a, _ in ranges) + 3
@@ -134,7 +158,8 @@ def worker(path, *, probe=False):
             routes = eph.get_trace_results()
         finally:
             token.reset()
-        expected = "Skyfield" if spec["mode"] == "skyfield" else "LEB"
+        expected = {"analytical": "DE441-H1", "skyfield": "Skyfield",
+                    "jpl": "Skyfield"}.get(spec["mode"], "LEB")
         if any(routes.get(body) != expected for body in bodies):
             raise PrerequisiteError(f"unexpected provider for {workload}: {routes}")
         if shared_medium:
@@ -494,7 +519,7 @@ def main():
     cli.add_argument("--leb-reader", choices=("owned", "indexed"))
     cli.add_argument("--indexed-cache-mib", type=int)
     cli.add_argument("--shared-leb-medium", action="store_true")
-    cli.add_argument("--mode", choices=MODES, action="append")
+    cli.add_argument("--mode", choices=(*MODES, "jpl", "analytical"), action="append")
     cli.add_argument("--tier", choices=LEB_TIERS, action="append")
     cli.add_argument("--workload", choices=WORKLOADS, action="append")
     cli.add_argument("--window", choices=("1900-2100", "1550-2650", "coverage"), default="1900-2100")

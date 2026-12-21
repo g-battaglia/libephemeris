@@ -16,7 +16,8 @@ impl Session {
     /// IDs. Output is degrees/degrees/AU and daily rates; XYZ/RADIANS, SPEED,
     /// astrometric center-bit mapping and sidereal frames retain the existing
     /// planetocentric engine. SealedLeb uses its explicit stored-vector path
-    /// and never invokes `main_image`. Other modes consume the actual current
+    /// and never invokes `main_image`. Analytical mode rejects this operation
+    /// before acquisition. Other modes consume the actual current
     /// main provider directly; no LEB fast retry or Horizons vector request is
     /// introduced. The owner remains alive through all split samples.
     ///
@@ -67,6 +68,15 @@ impl Session {
         rows: Option<&dyn crate::stars::AnchorRowAcquisition>,
         main_image: Option<&dyn MainImageAcquisition>,
     ) -> Result<Position, Error> {
+        if self.ctx.mode() == ProviderMode::Analytical {
+            if !jd_tt.is_finite() {
+                return Err(Error::NonFiniteArgument { value: jd_tt });
+            }
+            return Err(Error::ConfigurationMissing {
+                missing_config: "calc_pctr provider",
+                suggestion: "calc_pctr is unavailable in analytical mode; select leb or jpl",
+            });
+        }
         let anchors = rows.map(|rows| PositionAnchors {
             session: self,
             rows: Some(rows),
@@ -319,6 +329,23 @@ mod tests {
             assert_eq!(actual, marker);
             assert_eq!(count.get(), 1);
         }
+    }
+
+    /// An unsupported reduction must not invoke even an available main opener.
+    #[test]
+    fn analytical_pctr_refuses_before_main_acquisition() {
+        let session =
+            Session::from_context(EphemerisContext::new().with_mode(ProviderMode::Analytical));
+        let main = |_: &EphemerisContext| -> Result<MainImageOwner, Error> {
+            panic!("analytical mode must not open a main image")
+        };
+        assert!(matches!(
+            session.calc_pctr_with_main_image(2451545.0, MARS, EARTH, FLG_SWIEPH, &main),
+            Err(Error::ConfigurationMissing {
+                missing_config: "calc_pctr provider",
+                ..
+            })
+        ));
     }
 
     #[test]

@@ -26,6 +26,41 @@ quantities. The compiled catalog contains 1,447 stars; Spica uses Hipparcos H5
 Johnson V = 0.98. Mean lunar points, osculating geometry and interpolated
 passages likewise represent distinct constructions.
 
+## Embedded DE441-H1 planetary model
+
+NASA/JPL Solar System Dynamics supplies the [DE441 planetary solution](https://ssd.jpl.nasa.gov/doc/Park.2021.AJ.DE440.pdf).
+The project generates **modified**, sparse, tapered Fourier approximations
+from its geometric ICRF states, not original JPL coefficients. This is not a
+separate orbit determination. See the [JPL reuse terms](https://ssd.jpl.nasa.gov/faq.html),
+[model format](../core/harmonics/README.md) and [input and output identities](../core/harmonics/data/manifest.json).
+
+The solar reflex trajectory is barycentric, the planetary and Earth–Moon
+barycentre series heliocentric, and the Moon series geocentric. Use DE441's
+Earth/Moon mass ratio to recover the two barycentric endpoints. Analytic
+first and second derivatives include the taper, blend and TDB-to-TT chain
+rule. Emission or rate samples can require a short continuation at the ends;
+no public epoch outside the interval is admitted. No external theory tables
+are copied. Generate only in a maintenance environment, never at import.
+For qualification, activate a fresh CPython 3.12 environment and set `WHEEL`
+to the candidate wheel path. The generator's isolated dependencies do not
+carry over to the independent checks:
+
+```sh
+uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with jplephem==2.24 \
+  python tools/generators/gen_analytical.py /data/de441.bsp /tmp/harmonics
+uv pip install --python "$(command -v python)" "$WHEEL" numpy==2.5.5 pyerfa==2.0.1.5 jplephem==2.24
+python tools/bench/qualify_analytical.py --wheel "$WHEEL" --kernel /data/de441.bsp
+python tools/bench/benchmark.py --data /data --mode analytical --tier extended \
+  --window coverage --workload memory --workload threads --workers 4 \
+  --memory-calls 128 --calls 128 --output /tmp/analytical.json
+```
+
+The qualification command checks the **installed** engine with independent
+SPK evaluation at held-out dates, including all transition regions. Its
+geometric longitude comparison is not an apparent-place, event, lunar-node
+rate or physical accuracy guarantee. Generator budgets refer to discarded
+windowed power, not a bound on the final observable.
+
 ## Numerical snapshots and regeneration
 
 Generators are in [`tools/generators/`](../tools/generators/). Retained snapshot

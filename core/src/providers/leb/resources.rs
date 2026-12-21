@@ -62,7 +62,8 @@ pub(crate) struct IndexedResources {
     pub(super) metadata: Arc<ByteBudget>,
     pub(super) retained: Arc<ByteBudget>,
     pub(super) working: Arc<ByteBudget>,
-    pub(super) decode_gate: Mutex<()>,
+    /// Weak peers let a new tier reclaim idle chunks without extending file lifetimes.
+    pub(super) decode_gate: Mutex<Vec<std::sync::Weak<super::LebChunkCache>>>,
 }
 impl IndexedResources {
     pub(crate) fn new(limits: IndexedLimits) -> Arc<Self> {
@@ -74,7 +75,7 @@ impl IndexedResources {
                 "LEB live coefficients and decode workspace",
                 limits.working_bytes,
             ),
-            decode_gate: Mutex::new(()),
+            decode_gate: Mutex::new(Vec::new()),
         })
     }
 }

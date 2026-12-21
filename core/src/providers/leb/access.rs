@@ -48,14 +48,26 @@ impl Default for IndexedLimits {
 
 /// Storage policy for future LEB file acquisitions. Existing explicitly
 /// attached images and already acquired Session snapshots are never reopened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LebReadPolicy {
-    /// Whole-file immutable snapshot; safe for arbitrary regular input files.
-    #[default]
+    /// Whole-file snapshot for files that may change after acquisition.
     Owned,
     /// Positional reads under the immutable-inode and resource contracts of
     /// [`LebFile::open_indexed`]. No automatic owned-buffer fallback is allowed.
     Indexed(IndexedLimits),
+}
+
+impl Default for LebReadPolicy {
+    /// Prefer positional I/O where an open file permits atomic replacement.
+    fn default() -> Self {
+        // Windows supports indexed reads, but a retained handle can prevent
+        // replacing the file or renaming its parent during an inventory update.
+        if cfg!(unix) {
+            Self::Indexed(IndexedLimits::default())
+        } else {
+            Self::Owned
+        }
+    }
 }
 
 impl LebReadPolicy {
@@ -125,9 +137,7 @@ impl PositionalFile {
         if identity.len() > isize::MAX as u64 {
             return Err(corrupt("file length", usize::MAX));
         }
-        let cache = Arc::new(LebChunkCache::with_indexed_resources(Arc::clone(
-            &resources,
-        )));
+        let cache = LebChunkCache::with_indexed_resources(Arc::clone(&resources));
         Ok(Self {
             file,
             identity,

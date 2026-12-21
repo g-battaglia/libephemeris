@@ -25,10 +25,14 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 
 ## 1. Prepare the release commit
 
-1. This preparation targets Python `4.2.0` and Rust core `1.2.0`. The
-   bundled data crate stays at `1.0.0`. Keep the internal dependency pins
+1. This preparation targets Python `5.0.0` and Rust core `2.0.0`. The new
+   `libephemeris-harmonics` crate is version `1.0.0`; its archive must be
+   checked separately. Both it and the existing bundled data crate `1.0.0`
+   must resolve from the registry or an exact staged source **before** the
+   [extracted-core test build](../CONTRIBUTING.md#release-checklist), not
+   just before core publication. Keep the internal dependency pins
    and workspace records in `Cargo.lock` aligned with the manifests.
-2. Pin the new Python and Rust core source links to `python-v4.2.0`.
+2. Pin the new Python and Rust core source links to `python-v5.0.0`.
    The data crate and optional tools keep their respective source tags.
    The script and Sphinx read the source tag from the `Documentation` URL in
    `pyproject.toml`; release-link tests must agree.
@@ -91,7 +95,7 @@ them after any file is published. Verify the installed release separately:
 
 ```bash
 uv run --isolated --no-project --refresh --python 3.12 \
-  --with libephemeris==4.2.0 python -I -c 'import libephemeris; print(libephemeris.__version__)'
+  --with libephemeris==5.0.0 python -I -c 'import libephemeris; print(libephemeris.__version__)'
 ```
 
 Do not claim that a source preparation, tag or local wheel establishes registry
@@ -104,7 +108,7 @@ The steps are the same; only the branch changes.
 | | From `main` | From a dedicated branch |
 |---|---|---|
 | Use for | regular releases | preparation before merging or an older release line |
-| Start | merge the qualified release PR, then `git switch main && git pull --ff-only` | create and push `release/4.2.0` from the commit to release |
+| Start | merge the qualified release PR, then `git switch main && git pull --ff-only` | create and push `release/5.0.0` from the commit to release |
 | Afterwards | nothing | merge the qualified branch into `main` if its changes belong there |
 
 Do not rebuild already published files after a merge. The immutable source tag

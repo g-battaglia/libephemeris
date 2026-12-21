@@ -70,7 +70,7 @@ def observed_calls(lib, tt, body, flags, mode):
     import numpy as np
     data = np.empty((len(tt), 6))
     expected_flags = flags | lib.FLG_NOABERR | lib.FLG_NOGDEFL
-    wanted = 'LEB' if mode == 'leb' else 'Skyfield'
+    wanted = {'leb': 'LEB', 'analytical': 'DE441-H1', 'jpl': 'Skyfield', 'skyfield': 'Skyfield'}[mode]
     token = lib.start_tracing()
     try:
         for i, t in enumerate(tt):

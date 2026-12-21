@@ -197,26 +197,32 @@ impl ConfigurationSources {
 
     /// Resolve storage policy before acquisition. A complete explicit policy
     /// overrides captured sources; indexed limits otherwise come from TOML.
-    fn leb_read_policy(&self, context: &EphemerisContext) -> Result<crate::leb::LebReadPolicy> {
+    fn leb_read_policy(
+        &self,
+        context: &EphemerisContext,
+    ) -> Result<Option<crate::leb::LebReadPolicy>> {
         use crate::errors::Error;
         use crate::leb::{IndexedLimits, LebReadPolicy};
         if let Some(policy) = context.leb_read_policy_override() {
             policy.validate()?;
-            return Ok(policy);
+            return Ok(Some(policy));
         }
         let invalid = |value: String| Error::InvalidLebReader { value };
         let name = if let Some(value) = self.environment("LIBEPHEMERIS_LEB_READER") {
             value
         } else {
             match self.table.get("leb_reader") {
-                None => "owned",
+                // A limits-only configuration must not silently lose its budget
+                // when the default reader is selected.
+                None if self.table.contains_key("leb_limits") => "indexed",
+                None => return Ok(None),
                 Some(value) => value
                     .as_str()
                     .ok_or_else(|| invalid("leb_reader must be a string".into()))?,
             }
         };
         if name == "owned" {
-            return Ok(LebReadPolicy::Owned);
+            return Ok(Some(LebReadPolicy::Owned));
         }
         if name != "indexed" {
             return Err(invalid(format!(
@@ -251,7 +257,7 @@ impl ConfigurationSources {
         }
         let policy = LebReadPolicy::Indexed(limits);
         policy.validate()?;
-        Ok(policy)
+        Ok(Some(policy))
     }
 
     /// Native logging threshold from environment, dotenv, TOML and default.
@@ -272,8 +278,7 @@ impl ConfigurationSources {
     /// Directory/file presence is probed, but images are not opened or verified.
     ///
     /// Returns candidate paths, not an admission result. The consuming runtime
-    /// reports an unavailable explicit primary as an error in LEB mode; Auto
-    /// can continue without it according to its provider policy.
+    /// reports an unavailable explicit primary as an error in both LEB and Auto.
     pub fn leb_paths(&self, context: &EphemerisContext) -> Vec<PathBuf> {
         if let Some(path) = context.leb_file() {
             // The declared local group includes the node overlay, which is
@@ -349,13 +354,23 @@ impl ConfigurationSources {
         tier: Option<Tier>,
     ) -> Result<EphemerisContext> {
         let policy = self.leb_read_policy(explicit)?;
+        let env_mode = self.environment("LIBEPHEMERIS_MODE");
+        let file_mode = self.text("mode");
+        let resolved = context::resolve_calc_mode(mode, env_mode, file_mode)?;
+        // Carry only the winning spelling. An overridden legacy setting must
+        // not leak into a later explicit `jpl` selection or retained Session.
+        let spelling = if mode.is_some() {
+            explicit.calc_mode_name()
+        } else {
+            env_mode
+                .filter(|name| !name.trim().is_empty())
+                .or(file_mode)
+                .unwrap_or_default()
+        };
         let mut result = explicit
             .clone()
-            .with_mode(context::resolve_calc_mode(
-                mode,
-                self.environment("LIBEPHEMERIS_MODE"),
-                self.text("mode"),
-            )?)
+            .with_mode(resolved)
+            .with_jpl_spelling(spelling)
             .with_tier(context::resolve_tier(
                 tier,
                 self.environment("LIBEPHEMERIS_PRECISION"),
@@ -427,6 +442,23 @@ impl ConfigurationSources {
         if explicit.spk_cache_dir().is_none() {
             result.set_spk_cache_dir(self.configured_path("LIBEPHEMERIS_SPK_DIR", "spk_dir"));
         }
+        // Keep explicit platform snapshot requests working for discovered
+        // medium cores only. Reader settings and indexed limits take priority.
+        let policy = policy.unwrap_or_else(|| {
+            let snapshot = (cfg!(target_os = "macos")
+                && self.environment("LIBEPHEMERIS_LEB_APFS_SNAPSHOT") == Some("1"))
+                || (cfg!(target_os = "linux")
+                    && self.environment("LIBEPHEMERIS_LEB_SHARED_DIR").is_some());
+            if snapshot
+                && result.mode() == ProviderMode::SealedLeb
+                && result.tier() == Tier::Medium
+                && result.leb_file().is_none()
+            {
+                crate::leb::LebReadPolicy::Owned
+            } else {
+                crate::leb::LebReadPolicy::default()
+            }
+        });
         result.set_leb_read_policy(Some(policy))?;
         Ok(result)
     }
@@ -633,6 +665,46 @@ mod tests {
                 .tier(),
             Tier::Medium
         );
+    }
+
+    /// Native and resolved contexts share a default, including explicit primaries.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn indexed_defaults_respect_limits_without_a_reader_name() {
+        use crate::leb::{IndexedLimits, LebReadPolicy};
+        let mut context = EphemerisContext::new();
+        let default = if cfg!(unix) {
+            LebReadPolicy::Indexed(IndexedLimits::default())
+        } else {
+            LebReadPolicy::Owned
+        };
+        assert_eq!(context.leb_read_policy(), default);
+        let directory = Directory::new();
+        std::fs::write(
+            directory.0.join("libephemeris-config.toml"),
+            "[libephemeris.leb_limits]\ncache_bytes=0\n",
+        )
+        .unwrap();
+        let limited = ConfigurationSources::load(BTreeMap::new(), Some(&directory.0), None);
+        for path in [None, Some(directory.0.join("extended_core.leb2"))] {
+            context.set_leb_file(path);
+            for mode in [ProviderMode::Auto, ProviderMode::SealedLeb] {
+                let resolved = ConfigurationSources::default()
+                    .resolve(&context, Some(mode), Some(Tier::Extended))
+                    .unwrap();
+                assert_eq!(resolved.leb_read_policy(), default);
+                let selected = limited
+                    .resolve(&context, Some(mode), Some(Tier::Extended))
+                    .unwrap();
+                assert_eq!(
+                    selected.leb_read_policy(),
+                    LebReadPolicy::Indexed(IndexedLimits {
+                        cache_bytes: 0,
+                        ..IndexedLimits::default()
+                    })
+                );
+            }
+        }
     }
 
     #[test]

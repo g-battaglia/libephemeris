@@ -112,6 +112,7 @@ impl BackendLeg {
             Self::Leb => "LEB",
             Self::NativeJpl => "NativeJpl",
             Self::Horizons => "Horizons",
+            Self::Analytical => "DE441-H1",
         }
     }
 }
@@ -153,8 +154,8 @@ impl RoutePlan {
 ///
 /// Sealed LEB offers only stored data; native JPL offers only local SPK.
 /// Horizons offers its remote leg then native JPL on an eligible miss.
-/// Auto offers available LEB first, remote vectors when no local JPL image
-/// is available, then native JPL. The effective network policy is enforced
+/// Auto offers LEB, local JPL and the built-in analytical provider in order.
+/// A request still needs coverage at each leg. The network policy is enforced
 /// by acquisition; planning itself reads no files, sockets or mutable globals.
 pub fn plan_route(
     mode: ProviderMode,
@@ -170,6 +171,7 @@ pub fn plan_route(
     match mode {
         ProviderMode::SealedLeb => push(BackendLeg::Leb),
         ProviderMode::NativeJpl => push(BackendLeg::NativeJpl),
+        ProviderMode::Analytical => push(BackendLeg::Analytical),
         ProviderMode::HorizonsRemote => {
             push(BackendLeg::Horizons);
             push(BackendLeg::NativeJpl);
@@ -178,10 +180,12 @@ pub fn plan_route(
             if avail.leb_ready {
                 push(BackendLeg::Leb);
             }
-            if !avail.local_jpl_ready {
-                push(BackendLeg::Horizons);
+            if avail.local_jpl_ready {
+                push(BackendLeg::NativeJpl);
             }
-            push(BackendLeg::NativeJpl);
+            if cfg!(feature = "analytical") {
+                push(BackendLeg::Analytical);
+            }
         }
     }
     RoutePlan { legs, len, net }
@@ -378,6 +382,12 @@ pub fn require_leb(leb_ready: bool) -> Result<()> {
 /// Reject native JPL/SPK acquisition in sealed LEB mode.
 /// Only the active stored reader and declared analytical models are eligible.
 pub fn forbid_jpl_in_sealed_mode(mode: ProviderMode) -> Result<()> {
+    if mode == ProviderMode::Analytical {
+        return Err(Error::ConfigurationMissing {
+            missing_config: "jpl_source_access",
+            suggestion: "analytical mode does not open kernels; select jpl for SPK access",
+        });
+    }
     if mode != ProviderMode::SealedLeb {
         return Ok(());
     }

@@ -103,6 +103,9 @@ def check(path: Path) -> list[str]:
                     manifest = tomllib.loads(stream.read().decode("utf-8"))
                 if manifest["package"]["name"] == "libephemeris-core-data":
                     required.add("leb2/base_core.leb2")
+                elif manifest["package"]["name"] == "libephemeris-harmonics":
+                    required.add("data/manifest.json")
+                    required.update(f"data/{target}.bin" for target in (*range(1, 11), 301))
                 elif manifest["package"]["name"] == "libephemeris-core":
                     required.add("tests/fixtures/local-group-pins.json")
             else:
@@ -113,6 +116,9 @@ def check(path: Path) -> list[str]:
                              "docs/installation.md", "docs/conf.py", "docs/index.rst",
                              "beginners-manual/README.md", "beginners-manual/COPYING",
                              "beginners-manual/COPYING.LESSER"}
+                required |= {"core/harmonics/Cargo.toml", "core/harmonics/src/lib.rs",
+                             "core/harmonics/data/manifest.json"}
+                required.update(f"core/harmonics/data/{target}.bin" for target in (*range(1, 11), 301))
                 # Require both complete books, not merely their landing pages.
                 for language in ("it", "en"):
                     required.add(f"beginners-manual/{language}/README.md")

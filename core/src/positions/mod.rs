@@ -196,6 +196,13 @@ pub trait StateProvider {
     /// when the body is unserved.
     fn body_coverage(&self, body_id: i32) -> Option<(f64, f64)>;
 
+    /// Internal TT interval for retarded target samples, in Julian days.
+    /// A padded model may support earlier emission without admitting earlier
+    /// observations. Stored providers keep the same bounds for both clocks.
+    fn emission_coverage(&self, body_id: i32) -> Option<(f64, f64)> {
+        self.body_coverage(body_id)
+    }
+
     /// TT bounds of the smooth polynomial containing a body's queried epoch.
     ///
     /// Bounds are Julian days and obey the reader's join ownership. `None`
@@ -749,6 +756,8 @@ pub enum BackendLeg {
     NativeJpl,
     /// Remote Horizons vectors (Horizons request/client layer).
     Horizons,
+    /// Embedded DE441-H1 trigonometric series.
+    Analytical,
 }
 
 /// Which provider sources are provisioned for one routing decision.
@@ -764,8 +773,8 @@ pub struct LegAvailability {
     local_jpl_ready: bool,
 }
 
-/// Ordered backend chain for one calculation: stored LEB, remote Horizons,
-/// and native JPL/SPK, according to the configured mode and availability.
+/// Ordered backend chain for one calculation. Only explicit Horizons
+/// requests can include a remote vector provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoutePlan {
     legs: [BackendLeg; 3],
@@ -1671,8 +1680,8 @@ pub struct SealedServing<'a, P> {
     nutation_at: &'a dyn Fn(f64) -> Result<(f64, f64)>,
     // Only a feed bound to this producer may use its stored nutation derivative.
     stored_nutation_feed: bool,
-    // A source chain containing opaque anchors retains its complete sampled law.
-    force_sampled_derivatives: bool,
+    // Keep opaque anchors, legacy providers and differentiable series distinct.
+    rate_policy: serving::RatePolicy,
     // Private native Session capability, never enabled by public constructors.
     owned_apparent_id: Option<std::num::NonZeroU64>,
     // Only producer-owned immutable readers with their stored nutation feed
@@ -1791,6 +1800,8 @@ pub use routing::{
 };
 pub(crate) use routing::{local_jpl_topo, local_jpl_topo_velocity_tt};
 pub use routing::{serving_model_position, serving_model_position_with_models};
+#[cfg(feature = "analytical")]
+pub(crate) use site_clock::configured_site_ut1_partner;
 pub(crate) use site_clock::configured_site_ut1_partner_with_table;
 mod frames;
 pub use frames::apply_aberration;

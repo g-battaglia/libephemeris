@@ -212,6 +212,37 @@ fn indexed_store_serializes_cold_decode_and_rechecks_the_cache() {
     assert_eq!(resources.working.used(), 0);
 }
 
+/// Switching tiers must not leave the second image permanently uncached.
+#[test]
+fn idle_peer_lends_space_without_sharing_words_or_increasing_the_budget() {
+    let resources = IndexedResources::new(IndexedLimits {
+        cache_bytes: 64,
+        ..IndexedLimits::default()
+    });
+    let near = LebChunkCache::with_indexed_resources(Arc::clone(&resources));
+    let far = LebChunkCache::with_indexed_resources(Arc::clone(&resources));
+    for (cache, value) in [(&near, 1.0), (&far, 2.0), (&near, 1.0)] {
+        cache
+            .get_or_decode_tracked((0, 0), || {
+                Ok(TrackedVec {
+                    values: vec![value; 8],
+                    _allocation: Some(resources.working.reserve(64)?),
+                })
+            })
+            .unwrap();
+        let hit = cache
+            .get_or_decode_tracked((0, 0), || panic!("second lookup missed"))
+            .unwrap();
+        assert_eq!(hit[0], value);
+        assert_eq!(resources.retained.used(), 64);
+        assert_eq!(resources.working.used(), 64);
+    }
+    drop(near);
+    drop(far);
+    assert_eq!(resources.retained.used(), 0);
+    assert_eq!(resources.working.used(), 0);
+}
+
 #[test]
 fn shared_retention_limit_never_hides_live_uncached_allocations() {
     let resources = IndexedResources::new(IndexedLimits {

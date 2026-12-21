@@ -88,6 +88,8 @@ def test_sdist_requires_both_complete_manuals_and_their_license_notices(tmp_path
         "Cargo.toml", "COPYING", "THIRD_PARTY_NOTICES.md", "pyproject.toml",
         "python/Cargo.toml", "core/Cargo.toml", "core/src/lib.rs",
         "core/data/leb2/base_core.leb2", "core/tests/fixtures/local-group-pins.json",
+        "core/harmonics/Cargo.toml", "core/harmonics/src/lib.rs", "core/harmonics/data/manifest.json",
+        *(f"core/harmonics/data/{target}.bin" for target in (*range(1, 11), 301)),
         "tools/release/check_minimal.py",
         "tools/leb_generation/pyproject.toml", "docs/installation.md",
         "docs/conf.py", "docs/index.rst", "beginners-manual/README.md",

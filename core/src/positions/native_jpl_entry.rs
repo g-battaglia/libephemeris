@@ -319,9 +319,12 @@ fn calc_native_jpl_entry_with_owned_minor(
     } else {
         false
     };
+    // A descending node needs exactly the same main image as its ascending
+    // source. Keep the requested ID for tracing and the single antipode step.
+    let source = crate::lunar::south_node_north_source(body).unwrap_or(body);
     let acquired = if req.ctx.mode() == ProviderMode::NativeJpl
         && (matches!(body, SUN..=PLUTO | EARTH | CUPIDO..=WALDEMATH)
-            || crate::lunar::is_lunar_point(body)
+            || crate::lunar::is_lunar_point(source)
             || needs_minor_observer)
     {
         if let Some(main_image) = main_image {

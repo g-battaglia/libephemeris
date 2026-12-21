@@ -21,6 +21,12 @@ pub fn with_sealed_serving_stack<'c, R>(
     f: impl FnOnce(&ServingStack<'_, 'c>) -> Result<R>,
 ) -> Result<R> {
     let mode = ctx.mode();
+    if mode == ProviderMode::Analytical {
+        return Err(Error::ConfigurationMissing {
+            missing_config: "ephemeris provider",
+            suggestion: "this operation is unavailable in analytical mode; select leb or jpl",
+        });
+    }
     if !matches!(mode, ProviderMode::SealedLeb | ProviderMode::Auto) {
         return Err(Error::ConfigurationMissing {
             missing_config: "non_leb_leg_wiring",

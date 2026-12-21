@@ -1,4 +1,37 @@
-# Migrating from v3 to v4
+# Migrating to LibEphemeris 5
+
+## From Python 4 and Rust core 1
+
+- Use `jpl` for the native SPK reader. `skyfield` remains accepted in the
+  environment, configuration and setters. The getter preserves the selected
+  spelling. `calc`, `calc_ut`, existing ephemeris flags and tuple layouts are
+  unchanged. A flag is not proof of the provider; inspect the trace.
+- Planetary `auto` now tries stored coefficients, a **local** JPL kernel,
+  then the embedded harmonic model. A previously failing call may succeed
+  or return different values. Force `leb` or `jpl` to exclude this fallback.
+  `strict_precision` still guards minor-body and local-group fallback; even
+  when enabled (the default), it does not exclude planetary harmonics.
+  Invalid explicit inputs are not ordinary coverage misses. `auto` no longer
+  supplies a Horizons client; select `horizons` explicitly for remote calls.
+- `analytical` is independent of installed data. It reports `DE441-H1` for
+  harmonic states, not the existing `Analytical` trace of model points. Do
+  not assume direct JPL accuracy, planet-centre offsets or event coverage.
+  `calc_pctr` is unsupported in `analytical`: choose `leb` or `jpl` explicitly.
+- External LEB files now default to `indexed` on Unix, including `leb` mode
+  and explicitly selected paths. Keep each open file immutable. Windows keeps
+  `owned` to allow live pathname replacement; `indexed` is opt-in there.
+  Use `LIBEPHEMERIS_LEB_READER=owned` or Rust `LebReadPolicy::Owned` for
+  snapshots, mutable sources or legacy frames exceeding the indexed limits.
+  `LebFile::open` remains an explicit snapshot constructor. Review the
+  [storage and replacement rules](docs/data.md#large-leb-files) before upgrading.
+- Rust: add `ProviderMode::Analytical` and `BackendLeg::Analytical` to
+  exhaustive matches. Enable `analytical` for embedded series independently
+  of `bundled-data`. Python wheels include both; the data-v4 files are unchanged.
+
+See [data and configuration](docs/data.md) for precise domains and the
+[offline chart](docs/offline-chart.md) for an explicit base calculation.
+
+## Migrating from v3 to v4
 
 See the [v4 release notes](RELEASE_NOTES.md) for the Rust rewrite,
 independent implementation and published data-v4 inventory.
@@ -6,7 +39,7 @@ independent implementation and published data-v4 inventory.
 The import remains `import libephemeris`. Calculations now run in Rust through
 PyO3; Python names, argument order, flags and ordinary result layouts remain
 familiar. Python requires 3.12+. Use [installation](docs/installation.md) to
-select 4.2.0 explicitly after publication, or build the prepared source locally.
+build from source or select the intended release explicitly.
 
 | Previous assumption | v4 behavior / action |
 | --- | --- |

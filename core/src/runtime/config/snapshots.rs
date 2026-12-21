@@ -26,8 +26,8 @@ impl Runtime {
     }
 
     /// Acquire a calculation snapshot, opening the selected LEB file once.
-    /// LEB mode propagates missing/unreadable/invalid container errors; auto
-    /// continues without that optional reader. Resource-policy failures always
+    /// Both stored modes propagate invalid explicit containers. Auto can
+    /// continue after a discovered image disappears. Resource-policy failures always
     /// propagate. A failed open is not cached; calculations hold no settings lock.
     pub fn session(&self) -> Result<Session> {
         self.shared_session().map(|session| (*session).clone())
@@ -51,6 +51,17 @@ impl Runtime {
         let (mut state, mut context) = self.reader_snapshot_selected(resources)?;
         if let Some(client) = remote_client {
             context = context.with_shared_horizons_client(client);
+        }
+        // Do not reopen dormant SPKs (even explicit, now missing files)
+        // for an analytical-only session. The runtime keeps their definitions.
+        if context.mode() == ProviderMode::Analytical {
+            context.spk_registry_mut().clear();
+            let session = Arc::new(Session::from_context(context));
+            state.cached_session = Some(CachedSession {
+                session: Arc::clone(&session),
+                resources: SessionResources::All,
+            });
+            return Ok(session);
         }
         for (body, (path, target)) in state.spk_definitions.clone() {
             if state.context.spk_registry().body_info(body).is_none() {
@@ -92,7 +103,9 @@ impl Runtime {
             }
         }
         let cacheable = context.mode() != ProviderMode::Auto || !context.leb_files().is_empty();
-        let resources = if context.mode() == ProviderMode::SealedLeb {
+        // Both stored modes may have deferred unrelated partitions. Never
+        // reuse a narrowed planetary snapshot for a later inventory request.
+        let resources = if matches!(context.mode(), ProviderMode::SealedLeb | ProviderMode::Auto) {
             resources
         } else {
             SessionResources::All

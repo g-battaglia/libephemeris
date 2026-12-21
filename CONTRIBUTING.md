@@ -7,7 +7,7 @@ project code is [AGPL-3.0](COPYING).
 
 ## Workspace
 
-- `core/`: Rust engine, tests, examples and optional immutable data crate.
+- `core/`: Rust engine, tests, examples and optional `data/` and `harmonics/` crates.
 - `python/`: PyO3 argument/result conversion, imports, stubs and Python tests.
 - `tools/generators/`: reproducible numerical tables and retained snapshots.
 - `tools/leb_generation/`: optional offline ephemeris tools.
@@ -118,8 +118,20 @@ and the Python package have independent versions; the binding's Cargo version
 historical prereleases). Package versions are independent of scientific model
 identifiers. Never move a tag or replace a published version.
 
+**Before running `--compile-core-tests`**, verify that the registry used by
+Cargo can resolve both `libephemeris-core-data = 1.0.0` and
+`libephemeris-harmonics = 1.0.0`. The extracted core uses its packaged
+lockfile outside the workspace: adjacent `.crate` archives do not satisfy
+registry dependencies, even for `--no-default-features`. For `--offline`,
+prepopulate the index and archive cache for all locked dependencies or use a
+staged source replacement with the exact registry checksums. Without staging,
+run the archive check without `--compile-core-tests` first, then repeat with
+that flag after the separately approved data-crate publication and before
+publishing the core. These checks do not publish anything.
+
 ```sh
-cargo package --locked --all-features -p libephemeris-core-data -p libephemeris-core
+cargo package --locked -p libephemeris-core-data
+cargo package --locked --all-features -p libephemeris-harmonics -p libephemeris-core
 .venv/bin/maturin build --release --locked --interpreter .venv/bin/python --out dist
 .venv/bin/maturin sdist --out dist
 uv build --out-dir dist/offline-tools tools/leb_generation
@@ -135,8 +147,8 @@ notices, stubs, entry points, bundled data and beginner manuals. Caches, local
 repositories and scientific comparison environments must not ship.
 
 Publication needs explicit maintainer approval. For a coordinated registry
-release, publish the data crate first, then its exact dependent core, then
-Python and optional tools. Python wheels/sdist contain the Rust sources or
+release, make sure both pinned data crates are available before publishing
+the core, then Python and optional tools. Do not republish unchanged versions. Python wheels/sdist contain the Rust sources or
 compiled engine and can be released independently without uploading crates.
 Verify registry installs separately; dry runs do not establish acceptance. Use distinct
 Rust/Python tags and new prerelease versions for corrections, never overwrite

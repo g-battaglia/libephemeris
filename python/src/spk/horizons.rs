@@ -266,8 +266,7 @@ fn horizons_calc_ut(
 
 /// Return the default runtime's shared HorizonsClient when its mode needs one.
 ///
-/// Return None in forced LEB/native-JPL modes, or in auto when the selected
-/// local main file/current main owner exists. Otherwise initialize lazily
+/// Return None unless the mode is explicitly 'horizons'. Initialize lazily
 /// without contacting Horizons. Configuration errors can raise. reset_session()
 /// or close() retires the runtime's reference, not this returned client's
 /// lifetime or ongoing requests; subsequent misses obey the current policy.

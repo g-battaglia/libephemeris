@@ -169,9 +169,11 @@ impl Runtime {
             state.reader_generation = acquisition.reader_generation;
             state.reader_paths = acquisition.reader_paths;
             state.reader_manifest_matches = acquisition.reader_manifest_matches;
-            // Latest observer/clock/model settings are frozen with the current
-            // registry below. This pass reuses the just-published image cache.
-            self.attach_readers_selected(&mut state, &mut latest, resources)?;
+            // Reattach only a successful selection. Retrying a failed optional
+            // inventory here would reopen it under the lock and warn twice.
+            if !context.leb_files().is_empty() {
+                self.attach_readers_selected(&mut state, &mut latest, resources)?;
+            }
             return Ok((state, latest));
         }
     }
@@ -292,8 +294,7 @@ impl Runtime {
             if matches!(
                 resources,
                 SessionResources::PlanetaryCore | SessionResources::LunarCore
-            ) && context.mode() == ProviderMode::SealedLeb
-                && context.leb_file().is_none_or(|primary| primary != &path)
+            ) && context.leb_file().is_none_or(|primary| primary != &path)
                 && partition_is_unused(
                     &path,
                     state
@@ -362,6 +363,7 @@ impl Runtime {
                         }
                         Err(error)
                             if context.mode() == ProviderMode::Auto
+                                && context.leb_file().is_none()
                                 && matches!(
                                     error,
                                     Error::LebFileNotFound { .. }
@@ -378,6 +380,8 @@ impl Runtime {
                             // retried on the next acquisition, without discovery
                             // substituting a different bundled coefficient set.
                             context.release_leb_images();
+                            state.reader.clear();
+                            state.reader_manifest_matches.clear();
                             return Ok(());
                         }
                         Err(error) => return Err(error),

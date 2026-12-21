@@ -1996,7 +1996,7 @@ pub fn leb_inventory_for_context_with_verification(
         EffectiveNetworkPolicy::Sealed => "sealed",
     };
     let mut inventory = LebDirInventory {
-        mode: ctx.mode().as_calc_mode_name().to_string(),
+        mode: ctx.calc_mode_name().to_string(),
         precision_tier: ctx.tier().as_name().to_string(),
         network_policy_configured: ctx
             .network_policy_override()

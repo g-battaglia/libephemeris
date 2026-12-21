@@ -3,7 +3,12 @@
 Run each installed wheel in a separate CPython 3.12 environment with
 NumPy 2.5.5, jplephem 2.24 and PyERFA 2.0.1.5. The `qualification` group
 includes mpmath for high-precision GMST. Keep the LEB generator and its
-tests in the pinned 4.0.0b1 environment.
+tests in the pinned 4.0.0b1 environment. Set `WHEEL` to the exact candidate
+archive installed in the active environment. `qualify_analytical.py`,
+`qualify_fast_arc.py` and `qualify_local_groups.py` require `--wheel` and
+compare its native extension with the installed bytes before measuring.
+The report records both hashes and the qualification checkout's Git HEAD;
+keep the build log to establish which revision produced the wheel.
 
 Set `D` to the local data directory. In a fresh process, `scientific_check.py`
 stages and authenticates DE440s and the data-v4 base core before importing
@@ -40,6 +45,36 @@ not historic Earth-rotation accuracy. See [IERS Conventions, Chapter 5](https://
 
 Fix tolerances in advance and retain failures. These checks supplement
 provider, contract, boundary, minor-body, memory and event suites.
+
+## Local-group comparison and rollback (#101, #102)
+
+Use a new private directory `G` with the [explicit groups](../../docs/local-leb-groups.md)
+in subdirectories named for the five entries in `local-groups-v1.json`.
+Without `--groups`, the same command measures data-v4 only. Never copy these
+artifacts into a download directory. Repeat for `leb` and `auto`, `owned` and
+`indexed`, retaining each JSON receipt and the peak resident size of its
+worker (`/usr/bin/time -l` on macOS, `-v` on Linux).
+
+```sh
+python tools/bench/qualify_local_groups.py --wheel "$WHEEL" --data "$D" --groups "$G" \
+  --group extended_v4_node_c1_belt_v1 --reader indexed --mode leb
+LIBEPHEMERIS_TEST_LOCAL_GROUPS="$G" python -m pytest python/tests/test_local_leb_groups.py
+```
+
+For each node group repeat with `--check-frames` to compare mean and true
+longitude, conic radius and their derivatives on the same dates. Retain stderr:
+the checker prints both distributions before enforcing `check_curve` and
+exits nonzero on any missed bound. The [5.0 investigation](../../docs/local-leb-groups.md#reproduction-and-delivery-verdict)
+reports failed delivery gates separately from the cold admission rehearsal.
+
+Compare distributions and signed biases on the same 10,000 random dates and
+two difficult epochs. Admission time includes cold inventory access; traced
+call time excludes the independent oracle and coverage lookup. A process
+restart must reproduce deterministic data-v4 fields, not elapsed times. Use
+the independent generation sweeps for every join, the station census below
+for sign changes, and the separate main-belt seam and Chiron checks. A
+failing legacy rate comparison is evidence against shortening its stencil,
+not permission to relax the C1 criteria.
 
 ## Thirty years of geometric node reversals
 
@@ -188,6 +223,63 @@ has `kind: measurement`, not PASS: model-relative vector residuals do not
 establish historical orbit accuracy and no historical accuracy budget is
 asserted. Optional outer-planet center and apparent/event paths are outside
 this measurement.
+
+## ASSIST fast-arc decision and reproduction (#104)
+
+Keep the analytic reception tangent through the two finite-emission updates
+and differentiate the smooth correction and frame branch. Do not use a
+fixed broad angular stencil or a refusal-based convergence filter. Earlier
+nested trials refused 50/81 epochs; scalar grids disagreed by up to 0.10748
+arcsec/day in RA. Repeated catalogue-to-epoch integrations do not define a
+sub-milliarcsecond/day scalar oracle. The common reception anchor isolates
+projection fidelity; the separate catalogue integration and force checks
+test different errors. Do not interpret either as observational accuracy.
+
+Set `LIBEPHEMERIS_TEST_DATA_DIR` to the authenticated data root, `ASSIST_DIR`
+to its `assist` directory, and `R` to a new scratch directory. Run the
+catalogue-origin check once, separately from the site-specific relative IVP.
+The output file must not already exist. Compare the three step scales at the
+four fixed TT epochs against one another and the recorded production states.
+
+```sh
+export LIBEPHEMERIS_ORBIT_REFERENCE="$R/catalogue.json"
+cargo test --locked --release --all-features -p libephemeris-core --lib fast_arc_catalogue_orbit_reference -- --ignored
+```
+
+For the projection diagnostics select `LIBEPHEMERIS_FAST_ARC_GRID=1`,
+then repeat with `LIBEPHEMERIS_FAST_ARC_HOLDOUT=1`
+instead and add `--holdout` to both projection commands for the second site.
+Use fresh output paths in every pass. The force snapshot and its checker
+apply **only to the two regression epochs in the first grid**. Do not compare
+the shifted holdout against those force epochs.
+
+```sh
+export LIBEPHEMERIS_FAST_ARC_REFERENCE="$R/ivp.json"
+export LIBEPHEMERIS_FAST_ARC_PROJECTION="$R/inputs.json"
+export LIBEPHEMERIS_FAST_ARC_FORCE_OUTPUT="$R/forces.json"
+cargo test --locked --release --all-features -p libephemeris-core fast_arc_relative_ivp_reference -- --ignored
+cargo test --locked --release --all-features -p libephemeris-core capture_fast_arc_projection_inputs -- --ignored
+cargo test --locked --release --all-features -p libephemeris-core fast_arc_force_snapshot -- --ignored
+python tools/bench/check_fast_arc_forces.py "$R/forces.json"
+python tools/bench/check_fast_arc_projection.py --ivp "$R/ivp.json" --capture "$R/inputs.json" \
+  --kernel "$D/de440.bsp" --output "$R/independent.json"
+python tools/bench/qualify_fast_arc.py --wheel "$WHEEL" --projection "$R/independent.json" --data "$D"
+python tools/bench/check_fast_arc_frames.py --data "$D"
+python tools/bench/check_fast_arc_frames.py --data "$D" --truepos
+python tools/bench/check_pallas_projection.py --data "$D"
+```
+
+Repeat the capture and projection with `LIBEPHEMERIS_FAST_ARC_NOGDEFL=1`
+and `--nogdefl` on `check_fast_arc_projection.py` for each site. The qualifier
+reads the deflection choice from the projection. Reuse the same site's IVP,
+not its previous projection. Run the separate frame and Pallas checks once.
+
+Require all eight IVP/fit/grid combinations at every epoch, both frames,
+identical position words with and without speed, ASSIST trace, flags,
+angular spread ≤0.00025 and residual ≤0.001 arcsec/day and radial residual
+<0.01 km/day. Keep the Pallas floor transition and same-branch conjunction
+separate. A discontinuity has no two-sided derivative: use only the retained
+branch at its edge and do not manufacture a station from a policy jump.
 
 ## Planetary states: separate the orbit target from the file format
 

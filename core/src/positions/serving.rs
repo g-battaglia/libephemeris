@@ -1757,23 +1757,20 @@ fn angular_geometry_support<P: StateProvider>(
     emission_tt: f64,
 ) -> Result<(f64, f64)> {
     let mut support = (f64::NEG_INFINITY, f64::INFINITY);
-    let mut include = |body, query| -> Result<()> {
-        for (start, end) in [
-            provider.body_coverage(body),
-            provider.smooth_interval_tt(body, query)?,
-        ]
-        .into_iter()
-        .flatten()
+    let mut include = |body, query, coverage| -> Result<()> {
+        for (start, end) in [coverage, provider.smooth_interval_tt(body, query)?]
+            .into_iter()
+            .flatten()
         {
             support.0 = support.0.max(start - query);
             support.1 = support.1.min(end - query);
         }
         Ok(())
     };
-    include(body, jd_tt)?;
-    include(body, emission_tt)?;
+    include(body, jd_tt, provider.body_coverage(body))?;
+    include(body, emission_tt, provider.emission_coverage(body))?;
     if let Some(observer) = observer {
-        include(observer, jd_tt)?;
+        include(observer, jd_tt, provider.body_coverage(observer))?;
     }
     Ok(support)
 }
@@ -2881,6 +2878,28 @@ pub fn serving_channel_gate<P: StateProvider>(provider: &P, body_id: i32) -> Res
     }
 }
 
+/// Select which rays may use the provider's derivative instead of nearby places.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RatePolicy {
+    /// A chain with opaque anchors must sample the entire reduced place.
+    Sampled,
+    /// Existing providers opt in for aberration-corrected apparent rays only.
+    Apparent,
+    /// The harmonic series also supplies the derivative of its geometric ray.
+    GeometricAndApparent,
+}
+
+#[cfg(feature = "analytical")]
+impl SealedServing<'static, crate::analytical::Harmonics> {
+    /// Bind the native frame feed to the differentiable embedded series.
+    pub(crate) fn harmonic() -> Self {
+        Self {
+            rate_policy: RatePolicy::GeometricAndApparent,
+            ..Self::new(&crate::analytical::Harmonics, &crate::erfa::nut06a)
+        }
+    }
+}
+
 impl<'a, P> SealedServing<'a, P> {
     /// Borrow motion from one trusted native scalar call, with rollback on every exit.
     pub(crate) fn with_output_motion<R>(
@@ -2905,7 +2924,7 @@ impl<'a, P> SealedServing<'a, P> {
             nutation_at: self.nutation_at,
             stored_nutation_feed: self.stored_nutation_feed,
             reuse_immutable_central: self.reuse_immutable_central,
-            force_sampled_derivatives: true,
+            rate_policy: RatePolicy::Sampled,
             owned_apparent_id: None,
             output_motion: OutputMotionCapture::default(),
         }
@@ -2920,7 +2939,7 @@ impl<'a, P> SealedServing<'a, P> {
             reuse_immutable_central: false,
             stored_nutation_feed: false,
             output_motion: OutputMotionCapture::default(),
-            force_sampled_derivatives: false,
+            rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
         }
     }
@@ -2938,7 +2957,7 @@ impl<'a, P> SealedServing<'a, P> {
             reuse_immutable_central: true,
             stored_nutation_feed: true,
             output_motion: OutputMotionCapture::default(),
-            force_sampled_derivatives: false,
+            rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
         }
     }
@@ -2955,7 +2974,7 @@ impl<'a, P> SealedServing<'a, P> {
             reuse_immutable_central: self.reuse_immutable_central,
             stored_nutation_feed: self.stored_nutation_feed,
             output_motion: OutputMotionCapture::default(),
-            force_sampled_derivatives: self.force_sampled_derivatives,
+            rate_policy: self.rate_policy,
             owned_apparent_id: token,
         }
     }
@@ -3387,7 +3406,7 @@ fn serving_position_core_recorded<P: StateProvider>(
         .owned_apparent_id
         .filter(|_| {
             capture.is_none()
-                && !serving.force_sampled_derivatives
+                && serving.rate_policy != RatePolicy::Sampled
                 && calc_flags & FLG_SPEED != 0
                 && calc_flags & FLG_TOPOCTR == 0
                 && matches!(center, ObservationCenter::Geocentric)
@@ -3498,8 +3517,8 @@ fn serving_position_core_recorded<P: StateProvider>(
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
     // Capture only producer-owned scalar samples. Lend them only after the
     // existing complete analytic source/acceleration branch has been selected.
-    let ppn_scalar_samples =
-        (reuse_central && !serving.force_sampled_derivatives).then(PpnScalarSamples::default);
+    let ppn_scalar_samples = (reuse_central && serving.rate_policy != RatePolicy::Sampled)
+        .then(PpnScalarSamples::default);
     let corrected = super::frames::apply_deflection_and_aberration_with_vector_route(
         lt.geo_pos(),
         rel.aberration_vel(),
@@ -3550,7 +3569,7 @@ fn serving_position_core_recorded<P: StateProvider>(
             None,
         )?;
         let acceleration = if do_aber
-            && !serving.force_sampled_derivatives
+            && serving.rate_policy != RatePolicy::Sampled
             && serving.provider.has_analytic_kinematics()
         {
             serving.provider.geometric_acceleration_tt(EARTH, jd_tt)?
@@ -3566,16 +3585,25 @@ fn serving_position_core_recorded<P: StateProvider>(
             light_time: &lt,
             stencil: &stencil_center,
         };
-        if let Some(acceleration) = acceleration {
-            // This borrowed read view is created only after the original
-            // completeness/acceleration gate. It cannot select another route.
+        let motion = if let Some(acceleration) = acceleration {
             let source = super::state_reads::ProviderReads::new(serving.provider);
-            let motion = rates::analytic_apparent_motion(
+            Some(rates::analytic_apparent_motion(
                 &source,
                 &rate_observation,
                 acceleration,
                 ppn_scalar_samples.as_ref(),
-            )?;
+            )?)
+        } else if serving.rate_policy == RatePolicy::GeometricAndApparent
+            && calc_flags & FLG_TRUEPOS != 0
+        {
+            // No emission delay, bending or aberration: the harmonic TT tangent
+            // is already the relative ray derivative. Only frame motion remains.
+            use super::derivative::AngularWord as Word;
+            Some((lt.geo_pos().map(Word::from), lt.geo_vel().map(Word::from)))
+        } else {
+            None
+        };
+        if let Some(motion) = motion {
             if owned_key.is_some() {
                 pending_owned = Some(owned_apparent_words(corrected.pos(), motion));
             }

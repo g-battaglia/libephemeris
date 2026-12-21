@@ -158,6 +158,12 @@ impl LebReader {
             .jd_range()
             .map_err(|error| crate::errors::to_pyerr(py, error))
     }
+    /// Whether this open handle reads indexed file ranges rather than a snapshot.
+    /// False for bundled bytes, owned images and closed handles. No file I/O.
+    #[getter]
+    fn indexed(&self) -> bool {
+        self.image().indexed_resource_usage().is_some()
+    }
     /// Whether this handle has been closed; other image owners are independent.
     #[getter]
     fn closed(&self) -> bool {
@@ -523,14 +529,13 @@ fn get_leb_reader(py: Python<'_>) -> PyResult<Option<LebReader>> {
         .map(|reader| reader.map(LebReader::from_file))
         .map_err(|error| crate::errors::to_pyerr(py, error))
 }
-/// Return the resolved mode: "auto", "leb", "skyfield" or "horizons".
-/// "skyfield" names the native Rust JPL/SPK route, not a Python dependency.
+/// Return the resolved mode, preserving the legacy "skyfield" alias for "jpl".
 /// This resolves settings without acquiring data; invalid configuration raises.
 #[pyfunction]
 fn get_calc_mode(py: Python<'_>) -> PyResult<String> {
     runtime()
         .effective_context()
-        .map(|ctx| ctx.mode().as_calc_mode_name().to_string())
+        .map(|ctx| ctx.calc_mode_name().to_string())
         .map_err(|error| crate::errors::to_pyerr(py, error))
 }
 /// Override automatic minor-body SPK acquisition; None restores configured policy.

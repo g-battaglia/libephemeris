@@ -146,7 +146,8 @@ impl Runtime {
     /// The epoch retains its caller-selected scale: this metadata check performs
     /// no UT/TT conversion. In coefficient mode, a body's stored interval is
     /// authoritative; an absent body is left to its analytical/provider route.
-    /// With no body, the active file range is checked. Other modes acquire the
+    /// With no body, the active file range is checked. Analytical mode checks
+    /// TT against the selected model without opening files. Other modes acquire the
     /// actual main image before inspecting its range. Nonfinite epochs and
     /// outside-range epochs are errors; no extrapolation or network fallback
     /// can override an explicit coefficient-mode selection.
@@ -155,7 +156,31 @@ impl Runtime {
             return Err(Error::NonFiniteArgument { value: jd });
         }
         let context = self.effective_context()?;
-        let bounds = if context.mode() == ProviderMode::SealedLeb {
+        let bounds = if context.mode() == ProviderMode::Analytical {
+            #[cfg(not(feature = "analytical"))]
+            return Err(Error::ConfigurationMissing {
+                missing_config: "analytical",
+                suggestion: "enable the analytical feature of libephemeris-core or select another mode",
+            });
+            #[cfg(feature = "analytical")]
+            {
+                use crate::constants::{ECL_NUT, SUN};
+                use crate::positions::StateProvider;
+                let requested = body.unwrap_or(SUN);
+                let source = crate::lunar::south_node_north_source(requested).unwrap_or(requested);
+                if source == ECL_NUT || crate::lunar::is_mean_lunar_point(source) {
+                    None
+                } else if crate::lunar::is_interp_lunar_point(source) {
+                    crate::lunar::interpolated_apse_model_window(source)
+                } else if crate::lunar::is_true_lunar_point(source)
+                    || crate::analytical::Harmonics.has_body(source)
+                {
+                    Some((crate::analytical::START, crate::analytical::END))
+                } else {
+                    return Err(Error::UnknownBody { body_id: requested });
+                }
+            }
+        } else if context.mode() == ProviderMode::SealedLeb {
             if let Some(body) = body {
                 self.body_coverage(body, Some(jd))?
                     .map(|record| (record.jd_start, record.jd_end))

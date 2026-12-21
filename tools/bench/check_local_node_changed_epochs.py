@@ -53,7 +53,6 @@ def main():
     kernel = args.data / name
     assert digest(kernel) == pin
     dates = []
-    flags = eph.FLG_NONUT | eph.FLG_SPEED
     for old, new in packet['rows']:
         epoch, body, modifier = decode(old[4])
         if body != eph.TRUE_NODE:
@@ -62,6 +61,16 @@ def main():
         dates.append(tt)
     dates = np.array(sorted(set(dates)))
     assert len(dates)
+    metrics = frame_metrics(eph, kernel, dates)
+    report = dict(wheel=packet['build']['wheel'], count=len(dates), tier=args.tier, **metrics)
+    print(json.dumps(report, allow_nan=False))
+    for frame in metrics.values():
+        check_curve(frame)
+
+
+def frame_metrics(eph, kernel, dates):
+    """Measure both frames before enforcing the separate fit and projection gates."""
+    flags = eph.FLG_NONUT | eph.FLG_SPEED
     with SPK.open(kernel) as reader:
         longitude, rate = reference(reader, dates)
         radius = node_radius(reader, dates)
@@ -78,21 +87,28 @@ def main():
             owner = eph.get_body_coverage(eph.TRUE_NODE, float(tt))
             assert owner.reviewed and owner.contains(tt) and owner.group == 'node'
             actual.append(x)
-            apparent.append(eph.calc(float(tt), eph.TRUE_NODE, eph.FLG_SPEED)[0])
+        finally:
+            token.reset()
+        token = eph.start_tracing()
+        try:
+            state, returned = eph.calc(float(tt), eph.TRUE_NODE, eph.FLG_SPEED)
+            assert returned & eph.FLG_SPEED and eph.get_trace_results().get(eph.TRUE_NODE) == 'LEB'
+            assert state[:3] == eph.calc(float(tt), eph.TRUE_NODE, 0)[0][:3]
+            assert state[1] == state[4] == 0
+            apparent.append(state)
         finally:
             token.reset()
     actual = np.asarray(actual)
     apparent = np.asarray(apparent)
-    report = dict(wheel=packet['build']['wheel'], count=len(dates), tier=args.tier)
+    report = {}
     for key, values, lon, speed in (('mean', actual, longitude, rate),
                                     ('true', apparent, longitude+nutation, rate+nutation_rate)):
         metrics = dict(rate_arcsec_day=summary((values[:,3]-speed)*3600, dates),
                        position_arcsec=summary(((values[:,0]-lon+180)%360-180)*3600, dates),
                        radius_au=summary(values[:,2]-radius, dates),
                        radial_rate_au_day=summary(values[:,5]-radial, dates))
-        check_curve(metrics)
         report[key] = metrics
-    print(json.dumps(report, allow_nan=False))
+    return report
 
 
 if __name__ == '__main__':

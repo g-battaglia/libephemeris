@@ -2124,6 +2124,23 @@ fn tdb_rate_at_century(t: f64) -> f64 {
     1.0 + per_century / (DAYS_PER_JULIAN_CENTURY * 86400.0)
 }
 
+/// Second derivative of the same seven-term TDB clock, in inverse TT days.
+#[cfg(feature = "analytical")]
+pub(crate) fn tdb_acceleration(tt: TwoPartEpoch) -> f64 {
+    let t = (tt.hi - TT_TDB_REFERENCE_JD + tt.lo) / DAYS_PER_JULIAN_CENTURY;
+    let harmonic = |a: f64, b: f64, c: f64| -a * b * b * (b * t + c).sin();
+    let b = 628.3076;
+    let phase = b * t + 4.2490;
+    let curvature = harmonic(0.001657, b, 6.2401)
+        + harmonic(0.000022, 575.3385, 4.2970)
+        + harmonic(0.000014, 1256.6152, 6.1969)
+        + harmonic(0.000005, 606.9777, 4.0212)
+        + harmonic(0.000005, 52.9691, 0.4444)
+        + harmonic(0.000002, 21.3299, 5.5431)
+        + 0.000010 * (2.0 * b * phase.cos() - t * b * b * phase.sin());
+    curvature / (DAYS_PER_JULIAN_CENTURY.powi(2) * 86400.0)
+}
+
 /// Representable TT domain whose split TDB images lie inside a closed interval.
 ///
 /// Bounds are Julian days. The same seven-term clock as [`tt_to_tdb_fraction`]
