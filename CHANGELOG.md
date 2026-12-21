@@ -1,6 +1,6 @@
 # Changelog
 
-## 5.0.0 (Python) · 2.0.0 (Rust core) — Unreleased
+## 5.0.0 (Python) · 2.0.0 (Rust core)
 
 - Add the optional DE441-H1 harmonic model and enable it in the Python wheel.
 - Route automatic planetary position misses to local JPL then embedded harmonics.

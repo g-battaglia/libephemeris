@@ -1,6 +1,6 @@
 # LibEphemeris release notes
 
-## Python 5.0.0 / Rust core 2.0.0 preparation
+## Python 5.0.0 / Rust core 2.0.0
 
 `auto` can now return embedded DE441-H1 planetary positions when no local
 precision source covers a request. Force a mode for reproducible comparisons.
@@ -13,7 +13,9 @@ Both readers use the same coefficient data and numerical evaluation.
 
 See [migration](MIGRATION.md) for routing, memory and API changes and
 [scientific provenance](docs/sources.md) for model limits. No data-v4 files
-are replaced. Publication is a separate maintainer decision.
+are replaced. The historical research groups are not included. Release
+checks cover rejection of untrusted overlays and recovery of the original
+inventory with both readers; they do not certify the historical overlays.
 
 ## Python 4.2.0 release preparation
 

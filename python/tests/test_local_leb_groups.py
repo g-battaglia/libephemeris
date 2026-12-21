@@ -5,6 +5,7 @@ base_v4_node_c1_v1 and extended_v4_node_c1_belt_v1 directories. The generated
 assets are optional test inputs, never downloaded by this suite.
 """
 import hashlib
+import json
 import math
 import os
 from pathlib import Path
@@ -233,6 +234,75 @@ else:
 '''
     env = probe_environment(tmp_path)
     subprocess.run([sys.executable, '-I', '-c', script, str(primary), mode], env=env, check=True)
+
+
+@pytest.mark.parametrize('reader', ['owned', 'indexed'])
+def test_released_inventory_rejects_untrusted_group_and_recovers(tmp_path, reader):
+    """Exercise the shipping data and admission rules without a research fit."""
+    from data_paths import DATA_ROOT, LEB_HASHES, run_isolated
+
+    prefix = 'base_v4_node_c1_v1'
+    for part, digest in LEB_HASHES['base'].items():
+        source = DATA_ROOT / 'leb' / f'base_{part}.leb2'
+        if not source.is_file():
+            pytest.skip(f'requires released {source.name}')
+        target = tmp_path / source.name
+        shutil.copyfile(source, target)
+        with target.open('rb') as stream:
+            assert hashlib.file_digest(stream, 'sha256').hexdigest() == digest
+        shutil.copyfile(target, tmp_path / f'{prefix}_{part}.leb2')
+
+    # A parseable image of the right size is not an authenticated overlay.
+    # Pad only a private copy. The registered SHA-256 must still be checked.
+    registry = Path(__file__).resolve().parents[2] / 'core/data/leb2/local-groups-v1.json'
+    size = json.loads(registry.read_text())['nodes']['base']['bytes']
+    impostor = tmp_path / 'impostor.leb2'
+    shutil.copyfile(tmp_path / 'base_asteroids.leb2', impostor)
+    assert impostor.stat().st_size < size
+    with impostor.open('ab') as stream:
+        stream.truncate(size)
+
+    run_isolated(tmp_path, '''
+        import os
+        from pathlib import Path
+        primary = Path('base_v4_node_c1_v1_core.leb2').resolve()
+        member = primary.with_name('base_v4_node_c1_v1_node.leb2')
+        published = Path('base_core.leb2').resolve()
+        e.set_precision_tier('base')
+        e.set_leb_file(str(published))
+        e.set_calc_mode('leb')
+        reference = e.calc(2451545., e.TRUE_NODE, e.FLG_SPEED)
+        assert e.get_leb_reader().indexed == (os.environ['LIBEPHEMERIS_LEB_READER'] == 'indexed')
+
+        def refuse(path, error, diagnostic):
+            e.set_leb_file(str(path))
+            inventory = e.get_leb_inventory()
+            assert not inventory['ready'] and not inventory['files'], inventory
+            assert diagnostic in inventory['error'], inventory
+            try:
+                e.calc(2451545., e.TRUE_NODE, e.FLG_SPEED)
+            except error as exc:
+                assert diagnostic in str(exc), exc
+            else:
+                raise AssertionError('untrusted group produced a position')
+
+        for mode in ('leb', 'auto'):
+            e.set_calc_mode(mode)
+            refuse(primary, e.DataNotFoundError, 'LEB file not found')
+        Path('impostor.leb2').rename(member)
+        for mode in ('leb', 'auto'):
+            e.set_calc_mode(mode)
+            refuse(member, e.ConfigurationError, 'local_leb_group_primary')
+            e.set_precision_tier('medium')
+            refuse(primary, e.ConfigurationError, 'local_leb_group_primary')
+            e.set_precision_tier('base')
+            refuse(primary, e.DataNotFoundError, 'SHA-256 mismatch')
+            e.set_leb_file(str(published))
+            inventory = e.get_leb_inventory()
+            assert inventory['ready'] and len(inventory['files']) == 4
+            assert all(row['reviewed'] for row in inventory['files'])
+            assert e.calc(2451545., e.TRUE_NODE, e.FLG_SPEED) == reference
+    ''', LIBEPHEMERIS_LEB_READER=reader)
 
 
 def fixture_root(group):

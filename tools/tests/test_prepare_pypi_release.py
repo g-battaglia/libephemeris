@@ -158,7 +158,7 @@ def test_generated_publisher_checks_files_head_and_remote_tag_before_uv(tmp_path
     uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$PUBLISH_CAPTURE"\n')
     uv.chmod(0o700)
     environment = dict(os.environ, PATH=str(binary) + os.pathsep + os.environ["PATH"],
-                       UV_PUBLISH_TOKEN="synthetic-test-token", PUBLISH_CAPTURE=str(capture))
+                       PYTHONOPTIMIZE="1", UV_PUBLISH_TOKEN="synthetic-test-token", PUBLISH_CAPTURE=str(capture))
     if problem == "changed_file":
         (upload / "windows.whl").write_bytes(b"unverified replacement")
     if problem == "extra_file":
@@ -227,6 +227,46 @@ def test_downloaded_ci_wheels_are_checked_beyond_the_build_json(tmp_path, monkey
     else:
         with pytest.raises(PREPARE.ReleaseError):
             PREPARE.ci_wheels("owned-test-run", sha, version, tmp_path)
+
+
+def test_release_fixtures_require_production_data_and_fail_closed_on_partial_groups(tmp_path, monkeypatch):
+    monkeypatch.delenv("LIBEPHEMERIS_TEST_DATA_DIR", raising=False)
+    monkeypatch.delenv("LIBEPHEMERIS_TEST_LOCAL_GROUPS", raising=False)
+    with pytest.raises(PREPARE.ReleaseError, match="TEST_DATA_DIR"):
+        PREPARE.numerical_environment()
+    monkeypatch.setenv("LIBEPHEMERIS_TEST_DATA_DIR", str(tmp_path))
+    assert "LIBEPHEMERIS_TEST_LOCAL_GROUPS" not in PREPARE.numerical_environment()
+    for value in ("", str(tmp_path)):
+        monkeypatch.setenv("LIBEPHEMERIS_TEST_LOCAL_GROUPS", value)
+        with pytest.raises(PREPARE.ReleaseError, match="base_v4_node"):
+            PREPARE.numerical_environment()
+    (tmp_path / "base_v4_node_c1_v1").mkdir()
+    with pytest.raises(PREPARE.ReleaseError, match="extended_v4_node"):
+        PREPARE.numerical_environment()
+    (tmp_path / "extended_v4_node_c1_belt_v1").mkdir()
+    assert PREPARE.numerical_environment()["LIBEPHEMERIS_TEST_LOCAL_GROUPS"] == str(tmp_path)
+
+
+@pytest.mark.parametrize("reader", ["owned", "indexed"])
+def test_research_qualification_is_additive_and_never_excuses_product_skips(tmp_path, reader):
+    report = tmp_path / "results.xml"
+    suite = ET.Element("testsuite")
+    product = {name: ET.SubElement(suite, "testcase", name=name) for name in PREPARE.REQUIRED_NUMERICAL_TESTS}
+    research = [ET.SubElement(suite, "testcase", name=name) for name in PREPARE.RESEARCH_GROUP_TESTS]
+    assert len(research) == 6
+    ET.ElementTree(suite).write(report)
+    assert PREPARE.junit_summary(report, numerical=True, local_groups=True)["passed"] == len(suite)
+    for case in research:
+        ET.SubElement(case, "skipped", message="optional staged local group unavailable")
+    ET.ElementTree(suite).write(report)
+    result = PREPARE.junit_summary(report, numerical=True)
+    assert result["passed"] == len(product) and len(result["skipped"]) == 6
+    with pytest.raises(PREPARE.ReleaseError, match="test_local_group_serving"):
+        PREPARE.junit_summary(report, numerical=True, local_groups=True)
+    ET.SubElement(product[f"test_released_inventory_rejects_untrusted_group_and_recovers[{reader}]"], "skipped")
+    ET.ElementTree(suite).write(report)
+    with pytest.raises(PREPARE.ReleaseError, match="test_released_inventory"):
+        PREPARE.junit_summary(report, numerical=True)
 
 
 @pytest.mark.parametrize("omitted", [False, True])

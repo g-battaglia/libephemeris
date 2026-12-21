@@ -43,13 +43,22 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 
 ## 2. Prepare the files
 
-Set LIBEPHEMERIS_TEST_DATA_DIR to the absolute directory with the released
-LEB base set, de440.bsp, de440s.bsp and the two [ASSIST inputs](../tools/bench/scientific-qualification.md)
-under assist/. Set LIBEPHEMERIS_TEST_LOCAL_GROUPS to the parent of the
-[base node and combined extended groups](local-leb-groups.md), each staged
-in its own group-named directory. The macOS and rebuilt wheels must execute
-the numerical regressions, including both reader policies. Missing cases
-and skips block preparation.
+Set `LIBEPHEMERIS_TEST_DATA_DIR` to the directory containing the complete
+released data-v4 base set and the medium core and apogee images under `leb/`,
+`de440.bsp`, `de440s.bsp` and the two [ASSIST inputs](../tools/bench/scientific-qualification.md)
+under `assist/`. The macOS and rebuilt wheels must pass the production
+regressions, including analytical endpoints, stored and native node rates,
+ASSIST and belt crossings. Both readers must reject missing or unauthenticated
+group members and recover the original reviewed inventory. A missing or
+skipped production regression blocks preparation.
+
+The [historical research groups](local-leb-groups.md) are not distributed.
+Leave `LIBEPHEMERIS_TEST_LOCAL_GROUPS` unset for a product release without
+those images. The six research tests remain in the reports as skips, and
+`release.json` records `research_groups_verified: false`. To qualify the
+research inputs too, set the variable to the parent directory containing
+`base_v4_node_c1_v1/` and `extended_v4_node_c1_belt_v1/`. Both groups and all
+six additional tests are then mandatory. Never substitute unregistered images.
 
 ```bash
 .venv/bin/python tools/release/prepare_pypi_release.py

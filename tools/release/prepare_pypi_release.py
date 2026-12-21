@@ -189,6 +189,16 @@ REQUIRED_NUMERICAL_TESTS = {
     "test_assist_origin_offline", "test_assist_observer_offline",
     "test_stored_node_edge", "test_native_node_edges", "test_stored_lunar_tier_seams",
     "test_legacy_belt_crossing_does_not_substitute_keplerian_root",
+    "test_analytical_public_range_and_independent_lunar_models",
+    "test_analytical_anchor_rate_uses_the_same_terminal_cell_as_position",
+    *(f"test_apparent_speed_at_harmonic_endpoints[{mode}]" for mode in ("auto", "analytical")),
+    *(f"test_released_inventory_rejects_untrusted_group_and_recovers[{reader}]"
+      for reader in ("owned", "indexed")),
+}
+
+# Historical overlays are not part of any release artifact or data-v4 download.
+# When staged, require the entire authenticated matrix, not a partial replay.
+RESEARCH_GROUP_TESTS = {
     *(f"test_local_group_serving[{tier}-{group}-{reader}]"
       for tier, group in (("base", "base_v4_node_c1_v1"), ("extended", "extended_v4_node_c1_belt_v1"))
       for reader in ("owned", "indexed")),
@@ -196,7 +206,7 @@ REQUIRED_NUMERICAL_TESTS = {
 }
 
 
-def junit_summary(path: Path, *, numerical=False) -> dict:
+def junit_summary(path: Path, *, numerical=False, local_groups=False) -> dict:
     """Require executed tests with no failures; retain every optional-data skip."""
     cases = list(ET.parse(path).getroot().iter("testcase"))
     failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
@@ -204,8 +214,11 @@ def junit_summary(path: Path, *, numerical=False) -> dict:
                 "reason": case.find("skipped").get("message", "")}
                for case in cases if case.find("skipped") is not None]
     passed = len(cases) - len(failed) - len(skipped)
-    if numerical:
-        missing = REQUIRED_NUMERICAL_TESTS - {case.get("name") for case in cases if case.find("skipped") is None}
+    if numerical or local_groups:
+        required = REQUIRED_NUMERICAL_TESTS
+        if local_groups:
+            required = required | RESEARCH_GROUP_TESTS
+        missing = required - {case.get("name") for case in cases if case.find("skipped") is None}
         if missing:
             raise ReleaseError(f"{path}: required numerical tests absent or skipped: {sorted(missing)}")
     if failed or passed == 0:
@@ -247,10 +260,18 @@ def new_venv(path: Path, python: str) -> Path:
 
 def numerical_environment() -> dict:
     env = dict(os.environ, LIBEPHEMERIS_TEST_LEB2=str(ROOT / "core/data/leb2/base_core.leb2"))
-    for key in ("LIBEPHEMERIS_TEST_DATA_DIR", "LIBEPHEMERIS_TEST_LOCAL_GROUPS"):
-        if not env.get(key) or not Path(env[key]).is_dir():
-            raise ReleaseError(f"stage the numerical release fixtures and set {key}")
-        env[key] = str(Path(env[key]).absolute())
+    data = env.get("LIBEPHEMERIS_TEST_DATA_DIR")
+    if not data or not Path(data).is_dir():
+        raise ReleaseError("stage the numerical release fixtures and set LIBEPHEMERIS_TEST_DATA_DIR")
+    env["LIBEPHEMERIS_TEST_DATA_DIR"] = str(Path(data).absolute())
+
+    # An explicit request must never silently degrade to a product-only run.
+    groups = env.get("LIBEPHEMERIS_TEST_LOCAL_GROUPS")
+    if groups is not None:
+        for group in ("base_v4_node_c1_v1", "extended_v4_node_c1_belt_v1"):
+            if not groups or not (Path(groups) / group).is_dir():
+                raise ReleaseError(f"LIBEPHEMERIS_TEST_LOCAL_GROUPS must contain {group}")
+        env["LIBEPHEMERIS_TEST_LOCAL_GROUPS"] = str(Path(groups).absolute())
     return env
 
 
@@ -259,7 +280,7 @@ def installed_tests(interpreter: Path, work: Path, environment: dict, label: str
     report = work / "reports" / f"pytest-{label}.xml"
     run([interpreter, "-m", "pytest", "-q", "-ra", ROOT / "python/tests",
          f"--junitxml={report}"], cwd=work, env=environment)
-    return junit_summary(report, numerical=True)
+    return junit_summary(report, numerical=True, local_groups="LIBEPHEMERIS_TEST_LOCAL_GROUPS" in environment)
 
 
 def write_publisher(work: Path, sha: str, tag: str) -> None:
@@ -270,7 +291,7 @@ def write_publisher(work: Path, sha: str, tag: str) -> None:
 set -euo pipefail
 set +x
 cd -- "$(dirname -- "$0")"
-{python} - {root} {shlex.quote(sha)} {shlex.quote(tag)} <<'PY'
+{python} -I - {root} {shlex.quote(sha)} {shlex.quote(tag)} <<'PY'
 import hashlib, json, subprocess, sys
 from pathlib import Path
 root, sha, tag = sys.argv[1:]
@@ -335,7 +356,7 @@ def prepare(ci_run: int | None = None) -> None:
             archive.extractall(source, filter="data")
         extracted = one(list(source.iterdir()), "sdist root")
         build_env = dict(os.environ, CARGO_NET_OFFLINE="true", PYO3_PYTHON=str(VENV / "python"),
-                         CARGO_TARGET_DIR=str(ROOT / "target/pypi-sdist-build"))
+                         CARGO_TARGET_DIR=str(work / "sdist-target"))
         run([VENV / "maturin", "build", "--release", "--locked", "--offline", "--out", rebuilt],
             cwd=extracted, env=build_env)
     interpreter = new_venv(work / "venv-sdist", PYTHONS[0])
@@ -357,6 +378,7 @@ def prepare(ci_run: int | None = None) -> None:
     run([VENV / "python", ROOT / "tools/release/check_archives.py", *files])
     record = {"version": version, "sha": sha, "tag": tag, "ci_run": run_id,
               "files": {path.name: sha256(path) for path in files}, "local_tests": tests,
+              "research_groups_verified": "LIBEPHEMERIS_TEST_LOCAL_GROUPS" in environment,
               "de440_sha256": sha256(Path(environment["LIBEPHEMERIS_TEST_DATA_DIR"]) / "de440.bsp")}
     (work / "release.json").write_text(json.dumps(record, indent=2) + "\n")
     sums = "".join(f"{sha256(path)}  upload/{path.name}\n" for path in files)
