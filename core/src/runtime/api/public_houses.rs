@@ -554,7 +554,9 @@ impl Session {
         let (selection, _) = sidereal_selection_for_context(&self.ctx);
         let base = crate::sidereal::strip_to_base_mode(selection.mode());
         let rows = rows.filter(|_| {
-            crate::sidereal::DYNAMIC_AYANAMSHA_MODES.contains(&base)
+            // Analytical positions and houses share the same built-in anchors.
+            self.ctx.mode() != ProviderMode::Analytical
+                && crate::sidereal::DYNAMIC_AYANAMSHA_MODES.contains(&base)
                 && !matches!(base, SIDM_GALALIGN_MARDYKS | SIDM_VALENS_MOON)
         });
         let ayanamsha = SealedAyanamshaServing::new(selection, &delta, None)

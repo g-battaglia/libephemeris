@@ -130,6 +130,18 @@ impl Session {
         if !needs_anchor(selection) {
             return render(&SealedAyanamshaServing::new(selection, delta, None));
         }
+        // Use the same embedded catalogue and Earth/Sun states as a sidereal
+        // analytical position, never a live row cached for another provider.
+        #[cfg(feature = "analytical")]
+        if self.ctx.mode() == crate::context::ProviderMode::Analytical {
+            crate::analytical::check_epoch(crate::constants::EARTH, tt, 0.0)?;
+            let anchors = crate::stars::SealedAnchorProvider::new(&crate::analytical::Harmonics);
+            return render(&SealedAyanamshaServing::new(
+                selection,
+                delta,
+                Some(&anchors),
+            ));
+        }
         if let Some(rows) = rows {
             if self.ctx.mode() == crate::context::ProviderMode::SealedLeb {
                 return crate::positions::star_serving::with_context_live_stored_anchor_provider(
@@ -197,7 +209,9 @@ impl Session {
     ) -> Result<Option<(f64, Option<Warning>)>> {
         if matches!(
             self.ctx.mode(),
-            crate::context::ProviderMode::NativeJpl | crate::context::ProviderMode::HorizonsRemote
+            crate::context::ProviderMode::NativeJpl
+                | crate::context::ProviderMode::HorizonsRemote
+                | crate::context::ProviderMode::Analytical
         ) || !self.ctx.leb_files().iter().any(|file| !file.is_closed())
         {
             return Ok(None);

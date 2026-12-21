@@ -606,6 +606,11 @@ impl Session {
 
     /// Mean ayanamsha in degrees at TT, retaining the established TT inversion.
     pub fn get_ayanamsa(&self, jd_tt: f64) -> Result<f64, Error> {
+        if self.ctx.mode() == ProviderMode::Analytical {
+            return self
+                .public_ayanamsha(jd_tt, 0, false, false)
+                .map(|a| a.value);
+        }
         let (selection, _) = sidereal_selection_for_context(&self.ctx);
         let delta = |ut| self.deltat(ut);
         SealedAyanamshaServing::new(selection, &delta, None)
@@ -616,6 +621,9 @@ impl Session {
     /// Extended TT ayanamsha: degrees, returned flags and producer advisory.
     /// Unsupported dynamic anchors refuse instead of substituting a constant.
     pub fn get_ayanamsa_ex(&self, jd_tt: f64, flags: i32) -> Result<Ayanamsha, Error> {
+        if self.ctx.mode() == ProviderMode::Analytical {
+            return self.public_ayanamsha(jd_tt, flags, false, true);
+        }
         let (selection, _) = sidereal_selection_for_context(&self.ctx);
         let delta = |ut| self.deltat(ut);
         let (returned_flags, value, warning) =
@@ -629,6 +637,11 @@ impl Session {
 
     /// Mean ayanamsha in degrees at UT, preserving selected model/USER epochs.
     pub fn get_ayanamsa_ut(&self, jd_ut: f64) -> Result<f64, Error> {
+        if self.ctx.mode() == ProviderMode::Analytical {
+            return self
+                .public_ayanamsha(jd_ut, 0, true, false)
+                .map(|a| a.value);
+        }
         let (selection, _) = sidereal_selection_for_context(&self.ctx);
         let delta = |jd| self.deltat(jd);
         SealedAyanamshaServing::new(selection, &delta, None)
@@ -639,6 +652,9 @@ impl Session {
     /// Extended flag-aware ayanamsha in degrees at UT, with returned flags
     /// and any producer advisory. Missing required anchors remain errors.
     pub fn get_ayanamsa_ex_ut(&self, jd_ut: f64, flags: i32) -> Result<Ayanamsha, Error> {
+        if self.ctx.mode() == ProviderMode::Analytical {
+            return self.public_ayanamsha(jd_ut, flags, true, true);
+        }
         let (selection, _) = sidereal_selection_for_context(&self.ctx);
         let delta = |jd| self.deltat(jd);
         let (returned_flags, value, warning) =
@@ -872,11 +888,10 @@ impl Session {
         let ayanamsha = SealedAyanamshaServing::new(selection, &delta, None);
         let selection = ayanamsha.selection();
         let extended = |jd, masked| {
-            ayanamsha
-                .ex_ut(jd, masked)
-                .map(|(ret, value, _)| (ret, value))
+            self.get_ayanamsa_ex_ut(jd, masked)
+                .map(|a| (a.returned_flags, a.value))
         };
-        let mean = |jd| ayanamsha.mean_ut(jd).map(|(value, _)| value);
+        let mean = |jd| self.get_ayanamsa_ut(jd);
         let nutation = |tt| crate::erfa::nut06a(tt);
         let (_, t0, _) = selection.full();
         let user_t0_tt = if selection.bits() & SIDBIT_USER_UT != 0 {

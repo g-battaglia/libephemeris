@@ -590,7 +590,7 @@ impl EphemerisContext {
     /// Preserve the user's normalized spelling without changing the route.
     pub(crate) fn with_jpl_spelling(mut self, name: &str) -> Self {
         self.legacy_jpl_name =
-            self.mode == ProviderMode::NativeJpl && name.trim().eq_ignore_ascii_case("skyfield");
+            self.mode == ProviderMode::NativeJpl && normalized_calc_mode_name(name) == "skyfield";
         self
     }
 
