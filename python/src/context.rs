@@ -540,7 +540,8 @@ impl EphemerisContext {
     fn set_leb_file(&self, filepath: Option<PathBuf>) {
         self.inner.set_leb_file(filepath);
     }
-    /// Return an owned reader for the active LEB image, or None when unavailable.
+    /// Return a retained `LebReader` for the active image, or `None` if unavailable.
+    /// Check `reader.indexed` to distinguish positional reads from a snapshot.
     ///
     /// Auto mode can return None for unavailable/invalid optional data; forced
     /// LEB mode propagates file errors. Resource-policy errors always propagate.

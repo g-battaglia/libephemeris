@@ -158,6 +158,13 @@ image already uses read-only program bytes and needs neither disk reader.
 | `indexed` | Immutable local inventories, especially `medium` and `extended` | Retains a descriptor and bounded decoded chunks. Cold lookups can require extra I/O and decompression. |
 | `owned` | Files that might change after opening, repeated random reads on slow storage, or contiguous Rust byte access | Reads a complete snapshot. Memory can approach the sum of all acquired files per process. The source must still be stable during acquisition. |
 
+For a busy service, benchmark the date range and concurrency you actually
+serve. Threads sharing an indexed inventory can reuse decoded chunks, but
+cache misses are decoded one at a time within a shared resource budget.
+Random dates centuries apart can therefore cost much more than nearby dates,
+especially with several threads. Select `owned` when sustained throughput
+matters more than the extra memory. Neither choice changes the fitted data.
+
 **Do not rewrite or truncate an indexed file while any handle, context or
 session retains it.** A read-only descriptor does not prevent other writers.
 Size and modification-time checks catch some mutations, not all. Publish a

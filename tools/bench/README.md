@@ -114,9 +114,9 @@ the installed candidate interpreter with `tools/bench/shared_leb_check.py
 Use `--series-calls` to change the length of the consecutive single-body
 time series, which defaults to 100,000 calls.
 
-To reproduce the README's published-wheel chart cases, use the prepared
-baseline interpreter and run the base-tier chart workloads in all three
-modes. The report retains medians, p95s and raw timing samples.
+For a historical published-wheel comparison, use the prepared baseline
+interpreter and run the base-tier chart workloads in all three legacy modes.
+The report retains medians, p95s and raw timing samples.
 
 ```sh
 target/bench/baseline/bin/python tools/bench/benchmark.py \
@@ -143,7 +143,12 @@ and [residency probe](https://man7.org/linux/man-pages/man2/mincore.2.html).
 
 Each startup sample uses one date for one position call followed by one
 chart. Memory samples perform the same two startup steps before the
-separately counted random-chart workload.
+separately counted random-chart workload. Staging companions does not prove
+that the process opened every partition. To measure a fully acquired service,
+call `get_leb_inventory()` before steady-state sampling and check the number
+and `reviewed` status of its files (4/8/12 for base/medium/extended). Keep
+inventory verification separate from first-call latency. Compare readers on
+the same build and host, not just against a previous release.
 
 Linux uses `/proc/PID/status` and `smaps_rollup`. Sum of PSS apportions shared
 pages and is the available estimate of the group's attributable resident
