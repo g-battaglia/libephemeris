@@ -6,6 +6,9 @@ The bundled published image and non-LEB pins retain their own identities.
 import hashlib
 import os
 from pathlib import Path
+import subprocess
+import sys
+import textwrap
 
 # Product test input pin; independent of the private qualification harness.
 CURRENT_CORE_SHA256 = 'b891de02f82b68346046da67389fd3713aa81ab299287c632cb20cc396397964'
@@ -69,6 +72,14 @@ def probe_environment(root, **settings):
     env.update(LIBEPHEMERIS_DATA_DIR=str(root), LIBEPHEMERIS_CONFIG=str(root/'absent.toml'),
                LIBEPHEMERIS_ENV_FILE=str(root/'absent.env'), **settings)
     return env
+
+
+def run_isolated(tmp_path, source, **settings):
+    """Run an installed provider probe with a sealed, test-owned data root."""
+    environment = probe_environment(tmp_path, LIBEPHEMERIS_NETWORK_POLICY='sealed', **settings)
+    script = 'import libephemeris as e\nimport math\n' + textwrap.dedent(source)
+    subprocess.run([sys.executable, '-I', '-c', script], cwd=tmp_path, env=environment,
+                   check=True, timeout=60)
 
 
 def assist_environment(tmp_path):

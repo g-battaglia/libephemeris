@@ -169,9 +169,11 @@ impl Runtime {
             state.reader_generation = acquisition.reader_generation;
             state.reader_paths = acquisition.reader_paths;
             state.reader_manifest_matches = acquisition.reader_manifest_matches;
-            // Latest observer/clock/model settings are frozen with the current
-            // registry below. This pass reuses the just-published image cache.
-            self.attach_readers_selected(&mut state, &mut latest, resources)?;
+            // Reattach only a successful selection. Retrying a failed optional
+            // inventory here would reopen it under the lock and warn twice.
+            if !context.leb_files().is_empty() {
+                self.attach_readers_selected(&mut state, &mut latest, resources)?;
+            }
             return Ok((state, latest));
         }
     }
@@ -362,7 +364,14 @@ impl Runtime {
                         Err(error)
                             if context.mode() == ProviderMode::Auto
                                 && context.leb_file().is_none()
-                                && matches!(error, Error::LebFileNotFound { .. }) =>
+                                && matches!(
+                                    error,
+                                    Error::LebFileNotFound { .. }
+                                        | Error::LebUnknownFormat { .. }
+                                        | Error::LebUnsupportedVersion { .. }
+                                        | Error::LebUnsupportedCompression { .. }
+                                        | Error::LebCorrupt { .. }
+                                ) =>
                         {
                             warn_optional_leb_open(&path, &error);
                             // A composite is one provider choice. Never retain
@@ -371,6 +380,8 @@ impl Runtime {
                             // retried on the next acquisition, without discovery
                             // substituting a different bundled coefficient set.
                             context.release_leb_images();
+                            state.reader.clear();
+                            state.reader_manifest_matches.clear();
                             return Ok(());
                         }
                         Err(error) => return Err(error),
