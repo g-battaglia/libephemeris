@@ -1,4 +1,6 @@
 """Product source and release archives must not require the private harness."""
+import hashlib
+import json
 from pathlib import Path
 import tomllib
 
@@ -29,6 +31,17 @@ def test_project_license_copies_are_identical():
         assert (ROOT / directory / "THIRD_PARTY_NOTICES.md").read_bytes() == notices
 
 
+def test_embedded_harmonics_match_the_generation_manifest():
+    """Detect truncated, substituted or missing tables before building a wheel."""
+    data = ROOT / "core/harmonics/data"
+    channels = json.loads((data / "manifest.json").read_text())["channels"]
+    assert set(channels) == {str(target) for target in (*range(1, 11), 301)}
+    for target, expected in channels.items():
+        table = (data / f"{target}.bin").read_bytes()
+        assert len(table) == expected["bytes"], target
+        assert hashlib.sha256(table).hexdigest() == expected["sha256"], target
+
+
 def test_distribution_versions_are_deliberately_independent():
     core_manifest = tomllib.loads((ROOT / "core/Cargo.toml").read_text())
     core = core_manifest["package"]
@@ -48,4 +61,4 @@ def test_distribution_versions_are_deliberately_independent():
     assert "Development Status :: 5 - Production/Stable" in python["classifiers"]
     assert not any("Beta" in classifier for classifier in python["classifiers"])
     assert tools["version"] == "4.0.0b1"
-    assert all(item["license"] == "AGPL-3.0" for item in (core, data, binding["package"], python, tools))
+    assert all(item["license"] == "AGPL-3.0" for item in (core, data, harmonics, binding["package"], python, tools))
