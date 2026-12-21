@@ -1,7 +1,9 @@
 # Data and configuration
 
-For optional C1 lunar-node curves and extended main-belt coverage, see
-[building and selecting local LEB groups](local-leb-groups.md).
+The Python wheel can calculate planetary positions offline without additional
+files. Use the default mode for a first calculation. For reproducible work,
+choose a source explicitly and record the data version, epoch, time scale,
+observer and reference frame with your results.
 
 ## Choose a calculation route
 
@@ -13,9 +15,23 @@ For optional C1 lunar-node curves and extended main-belt coverage, see
 | `auto` | Planetary positions: LEB, then local JPL, then DE441-H1; no implicit Horizons vectors |
 | `horizons` | Explicit JPL Horizons network requests and supported routing |
 
-Set Python defaults before creating contexts. A mode selects a route, not a
-precision guarantee. Missing or corrupt explicit LEB files are errors in both
-stored modes; automatic routing does not make every body available.
+In `auto`, a coverage miss for a planet or a supporting body retries the
+whole position calculation with the next source. Missing or corrupt explicitly
+selected LEB files remain errors. No Python Skyfield installation is required.
+
+Set Python defaults before creating contexts. For example, to restrict
+calculations to local LEB data and prohibit network access:
+
+```python
+import libephemeris as ephe
+
+ephe.set_network_policy("sealed")
+ephe.set_calc_mode("leb")
+```
+
+Use `ephe.set_calc_mode("jpl")` to evaluate a local JPL kernel directly or
+`ephe.set_calc_mode("analytical")` to use one model across the full planetary
+interval. A mode selects a route, not a precision guarantee.
 
 For `calc` and `calc_ut`, the harmonic model spans JD TT −3100015.5 to
 8000016.5, inclusive. It returns system barycentres for Mars through Pluto;
@@ -36,11 +52,20 @@ use the same published data-v4 inventory; see the
 JPL kernels, IERS updates and N-body force files are separate. Planet-center
 SPK downloads retain their independent data-v2rc1 release.
 
-| Tier | Default JPL kernel | Nominal years |
-| --- | --- | --- |
-| `base` | `de440s.bsp` | 1850–2150 |
-| `medium` | `de440.bsp` | 1550–2650 |
-| `extended` | `de441.bsp` | −13200–17191 |
+| Tier | Nominal years | Included in the Python wheel | Default JPL kernel (optional) |
+| --- | --- | --- | --- |
+| `base` | 1850–2150 | Base LEB2 and DE441-H1 | `de440s.bsp` |
+| `medium` | 1550–2650 | DE441-H1 plus base LEB2 where covered | `de440.bsp` |
+| `extended` | −13200–17191 | DE441-H1 plus base LEB2 where covered | `de441.bsp` |
+
+Medium and extended LEB2 images are optional. For C1 lunar-node curves and
+extended main-belt coverage, see [building and selecting local LEB groups](local-leb-groups.md).
+
+Rust applications can enable `analytical` and `bundled-data` independently
+in `libephemeris-core`. The engine shares the 2.9 MiB of harmonic coefficients
+across calculations and reads them in place. The harmonic sample cache is
+limited to 5 KiB per thread, not counting other runtime state. See
+[Rust features and concurrency](rust.md#features-and-concurrency).
 
 Check **actual per-file/body coverage**, especially for satellites, minor
 bodies and event searches needing samples around the requested epoch.
@@ -58,6 +83,30 @@ Downloads are explicit operations; `download all --yes` can be large. See
 centres and frames; system-barycentre data are not automatically planet-centre
 positions. A LEB image stores its own coordinates and model choices; see the
 [binary format](data-format.md).
+
+## Validation against JPL ephemerides
+
+The table compares the bundled base ephemeris and DE441-H1, an analytical
+approximation of DE441, with separate evaluations of the corresponding JPL
+kernels. Values are the largest absolute differences in **geometric geocentric
+longitude** in the fixed J2000 ecliptic frame, rounded up. Each row samples
+10,000 TT epochs with the Python 5.0.0 wheel on macOS arm64.
+
+| Embedded model | JPL reference | Years sampled | Sun | Moon |
+| --- | --- | --- | ---: | ---: |
+| Base LEB2 | DE440s | 1850 to 2150 | 0.000025″ | 0.000250″ |
+| DE441-H1 | DE441 | −13200 to +17191 | 0.0171″ | 0.3620″ |
+
+The base comparison used the [planetary state sampler](../tools/bench/planetary_states.py)
+(seed 5502295) and the [DE441 longitude calculation](../tools/bench/qualify_analytical.py).
+The full DE441-H1 comparison (seed 501441) covered 403,920 positions across
+four date ranges and 392 transition and endpoint probes. Among the planets
+tested from Mercury through Neptune, Jupiter had the largest difference
+(0.123″). For Pluto the maximum was 0.155″.
+
+These sample maxima measure agreement with the reference orbits, not
+observational uncertainty or the accuracy of apparent positions, velocities
+or event times. See [interpreting precision](limitations.md#interpreting-precision).
 
 ## Configuration
 

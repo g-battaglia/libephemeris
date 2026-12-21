@@ -8,124 +8,87 @@
   <a href="https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
 </p>
 
-**Astronomical and astrological ephemerides for Python and Rust.**
+**High-precision astronomical and astrological ephemerides for Python and Rust.**
 
-LibEphemeris calculates planetary positions and speeds, lunar nodes, astrological
-houses and chart angles offline. The Python wheel includes a high-precision
-ephemeris for modern charts and a compact approximation to NASA/JPL DE441
-for dates far outside that window.
-You don't need to install a multi-gigabyte kernel to calculate a historical
-planetary position.
+LibEphemeris calculates the positions and velocities of the Sun, Moon and
+planets offline. Its native Rust engine supports **NASA JPL DE440 and DE441**
+and computes both geometric and apparent positions.
 
-**Python 5.0.0 · Rust core 2.0.0** · [Migration from v4](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/MIGRATION.md) · [Documentation](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/README.md) · [License](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/COPYING)
+Find the Moon’s ecliptic longitude, track a planet’s motion in right ascension
+and declination, or calculate sunrise and sunset for a specific location.
 
-## First calculation
+[Python quick start](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/installation.md#first-python-calculation) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/rust.md#first-calculation) · [Documentation](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/README.md) · [Migrating to Python 5.0 / Rust 2.0](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/MIGRATION.md)
 
-Install with Python 3.12 or newer. The command installs the latest published
-wheel; for an unreleased checkout, [build from source](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/installation.md#build-from-source).
+## Calculate planetary positions in Python
+
+Install with Python 3.12 or newer:
 
 ```sh
 python -m pip install libephemeris
 ```
 
-Where was the Moon at noon UTC on 8 April 2024?
+**How close were the Sun and Moon in longitude during the April 8, 2024 solar eclipse?**
+At 18:00 UTC, their apparent geocentric longitudes differed by about **0.203°**.
+Here’s how to calculate that difference offline:
 
 ```python
 import libephemeris as ephe
 
-ephe.set_network_policy("sealed")
-jd_tt, jd_ut1 = ephe.utc_to_jd(2024, 4, 8, 12, 0, 0.0)
+jd_tt, jd_ut1 = ephe.utc_to_jd(2024, 4, 8, 18, 0, 0.0)
+sun, _ = ephe.calc_ut(jd_ut1, ephe.SUN, ephe.FLG_SPEED)
 moon, flags = ephe.calc_ut(jd_ut1, ephe.MOON, ephe.FLG_SPEED)
-print(f"Moon: {moon[0]:.4f}°; speed: {moon[3]:+.4f}°/day")
+
+# Take the shorter arc, even when the longitudes straddle 0°.
+gap = abs((moon[0] - sun[0] + 180) % 360 - 180)
+print(f"Sun: {sun[0]:.4f}°   Moon: {moon[0]:.4f}°   Difference: {gap:.4f}°")
 ```
 
-`calc_ut` takes UT1; `calc` takes TT. By default the six values are apparent
-geocentric longitude, latitude, distance and their daily rates. Angles are in
-degrees and distance is in AU. A negative longitude rate indicates retrograde
-motion. The second return value records the flags used.
+```text
+Sun: 19.3862°   Moon: 19.1832°   Difference: 0.2030°
+```
 
-For the same instant in Rome, pass latitude first, then east-positive
-longitude. `b"P"` selects Placidus houses.
+This is the difference in apparent ecliptic longitude. To find the angular
+separation on the sky, you also need the ecliptic latitudes.
+
+`calc_ut` takes UT1; `calc` takes Terrestrial Time (TT). Both return a
+six-component vector and the flags used. With `FLG_SPEED`, `moon[:3]` gives
+longitude (°), latitude (°) and distance (AU); `moon[3:]` gives their daily
+rates of change.
+
+### From UT1 and geographic coordinates to local angles
+
+At the same instant, the Ascendant and Midheaven depend on the observer’s
+location. For Rome, pass latitude first, then east-positive longitude.
+`b"P"` selects Placidus house cusps.
 
 ```python
 cusps, angles = ephe.houses(jd_ut1, 41.9028, 12.4964, b"P")
-print(f"Ascendant: {angles[0]:.4f}°; Midheaven: {angles[1]:.4f}°")
+print(f"Ascendant: {angles[0]:.4f}°   Midheaven: {angles[1]:.4f}°")
 ```
 
-[Build the full chart](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/offline-chart.md) with zodiac signs, Mercury's motion and a separate Lahiri sidereal context.
+[Compare tropical and Lahiri sidereal longitudes](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/offline-chart.md)
+using separate calculation contexts.
 
-## Choose the data behind a position
+## Astronomy and astrology guides
 
-The default `auto` mode prefers local precision data. For planetary `calc`
-and `calc_ut`, an ordinary coverage miss can move the **whole calculation**
-to the next source. It does not silently request a Horizons vector. Use
-`ephe.set_calc_mode("analytical")` to keep one model across all dates, or
-force a precision source if a missing file should stop the calculation.
+- [Python API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/python.md) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/rust.md) · [Scientific references](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/sources.md) · [Precision and coverage](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/data.md#validation-against-jpl-ephemerides) · [Benchmarks](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/tools/bench/README.md)
+- [English manual](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/README.md) · [Manuale italiano](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/it/README.md) — houses, lunar nodes, fixed stars, eclipses and local sky events.
+- [Python cookbook](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/15-cookbook.md) · [Command-line tools](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/cli.md) · [Changelog](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/CHANGELOG.md)
 
-| Mode | What supplies planetary positions | When to use it |
-| --- | --- | --- |
-| `auto` | LEB → local JPL → embedded harmonics | Charts that must work without extra downloads |
-| `leb` | Local LEB coefficients | Fast repeated work within a known inventory |
-| `jpl` | Native Rust SPK reader | Direct evaluation of a selected JPL kernel |
-| `analytical` | Embedded DE441-H1 series | Small offline installations and long time spans |
-| `horizons` | Explicit JPL Horizons service | Supported remote queries when network policy permits |
+## How Kerykeion uses LibEphemeris
 
-`skyfield` is still accepted as an alias for `jpl`. No Python Skyfield
-installation is required. Set `sealed` to prohibit network access across the
-library, including optional resources outside this planetary route.
+Use **LibEphemeris** when you need numerical ephemeris data: coordinates,
+velocities, lunar nodes, house cusps or event times.
 
-## Coverage and precision
+Use **[Kerykeion](https://github.com/g-battaglia/kerykeion)** to turn those
+calculations into natal charts, aspects, synastry, reports and SVGs.
+Kerykeion uses LibEphemeris as its default ephemeris engine.
+[Astrologer Studio](https://www.astrologerstudio.com/) is professional
+astrology software built on the same engine.
 
-| Dates (approximate) | Included in the wheel | Optional precision data |
-| --- | --- | --- |
-| 1850–2150 | Base LEB2 and DE441-H1 | DE440s and companion files |
-| 1550–2650 | DE441-H1 throughout, base LEB2 where covered | Medium LEB2 or DE440 |
-| −13200 to +17191 | DE441-H1 throughout the extended core interval | Extended LEB2 or DE441 |
-
-The extended interval is **JD TT −3100015.5 through 8000016.5**, not every
-day of the boundary years. The harmonic provider supplies Sun, Moon, Earth
-and Mercury through Pluto. Mars through Pluto use **system barycentres**,
-not separate planet-centre kernels. Geometric lunar points can use the
-harmonic Moon and Earth. Interpolated apsides have their own validity limits.
-These dates are not a promise of asteroid, satellite or event coverage.
-
-**The harmonic model is an approximation, not a smaller lossless JPL file.**
-Use an identified LEB image or direct JPL kernel for precision work. Record
-the actual provider, epoch, centre, frame and clock settings when comparing
-results. Historical Earth rotation and orbit uncertainties are distinct from
-numerical error relative to a chosen solution.
-
-[Data setup](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/data.md) · [Scientific sources](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/sources.md) · [Limitations](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/limitations.md)
-
-## Memory and deployment
-
-The Rust engine reads the embedded harmonic tables in place. It doesn't
-expand the entire model into a heap allocation for each chart or context.
-Automatic discovery uses indexed access for installed LEB files; keep them
-immutable while open. Use `EphemerisContext` for separate observers and
-sidereal settings, and configure shared resources before starting workers.
-
-Rust users can enable `analytical` independently of `bundled-data` in
-`libephemeris-core`. The first includes the harmonic model; the second
-includes the modern base image. Neither requires Python.
-
-## Explore the library
-
-- [Python conventions](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/python.md) and [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/rust.md): flags, frames, contexts and time scales.
-- [English manual](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/README.md) · [Manuale italiano](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/it/README.md): houses, nodes, sidereal zodiacs, fixed stars, eclipses and local sky events.
-- [Cookbook](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/15-cookbook.md) · [CLI](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/cli.md) · [Benchmarks](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/tools/bench/README.md) · [Changelog](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/CHANGELOG.md).
-
-## Ecosystem and hosted API
-
-[Kerykeion](https://github.com/g-battaglia/kerykeion) builds charts, aspects,
-reports and SVGs on LibEphemeris. [Astrologer Studio](https://www.astrologerstudio.com/)
-is professional astrology software built on the same engine.
-
-For commercial, SaaS, mobile or closed-source applications that prefer a
-hosted service, [Astrologer API](https://www.kerykeion.net/astrologer-api)
-provides calculations over HTTP. [Subscribe](https://www.kerykeion.net/astrologer-api/subscribe)
-· [Service licensing](https://kerykeion.net/astrologer-api/licensing)
-· [Coding-agent skill](https://github.com/g-battaglia/Astrologer-API/tree/v5/skills/astrologer-api).
+Prefer an HTTP API for a mobile app, SaaS product or closed-source application?
+[Astrologer API](https://www.kerykeion.net/astrologer-api) provides hosted calculations.
+[Subscribe](https://www.kerykeion.net/astrologer-api/subscribe) · [Service licensing](https://kerykeion.net/astrologer-api/licensing) · [Coding-agent skill](https://github.com/g-battaglia/Astrologer-API/tree/v5/skills/astrologer-api)
 
 ## License
 
