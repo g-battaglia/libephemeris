@@ -69,7 +69,80 @@ owner. Check `get_body_coverage()` and the call trace for each body and epoch.
 
 Each process hashes all members on first admission. Keep indexed files
 immutable while open and stage replacements in a new directory. To roll
-back, select the original data-v4 core in the same process.
+back, point a **new process** at the original immutable data-v4 core. Do not
+replace files beneath retained readers. An existing session keeps its owners;
+a successful cold rollback is not evidence that live replacement is safe.
+
+## Decision: keep both changes opt-in
+
+### True-node rate (#101)
+
+`SPEED` on the C1 overlay means the instantaneous derivative of the same
+interpolated position, **not** an independently fitted rate. A separate rate
+fit can follow the physical model more closely while changing the sign at a
+station of the returned longitude. Reconstructing from a direct Moon state
+would introduce another orbit source and acquisition cost. Neither changes
+the derivative of the existing polynomial. Shortening the legacy stencil
+alone failed at JD TT 2467981.507718939 (0.000234117 arcsec/day); a longer
+reconstruction passed joins but missed a separate holdout (~0.00007029).
+Keep the old 0.05-day estimator on ordinary data-v4. Do not claim C1 limits
+for it, a geometric fallback, or DE441-H1.
+
+Differentiate the unwrapped mean angle and conic radius per TT day; mean
+latitude and its tangent are zero. Add nutation and its derivative for the
+true frame before transforming the vector and its tangent. Wrap the final
+angle, not the difference across 0°. UT1 input selects TT via the configured
+clock; the reference converts TDB velocities to TT. Test `SPEED3` separately
+as a sampled position estimator, and omit rates without moving the center.
+The comparison limits remain 0.000020 at p95 and 0.000060 at maximum in
+arcsec/TT day, relative to the selected orbit and moving frame. They are
+not a physical error budget. Station timing is checked independently.
+
+The companion adds 2,918,120 / 10,699,397 / 295,570,804 bytes for base /
+medium / extended. Reject embedding it in the released cores: doing so would
+force all users to acquire that cost and would invalidate core identities.
+Generation covers all joins, adjacent floats and clipped endpoints; reader
+admission and station checks are separate. See the [replay matrix](../tools/bench/scientific-qualification.md).
+
+### Main-belt delivery (#102)
+
+Use the single five-channel, 161,621,804-byte replacement **only** inside
+an explicitly named local group. A four-channel sidecar would overlap the
+existing first owner of four IDs. Replacing the default companion in place
+would invalidate data-v4. An independent revision would need a new immutable
+manifest and matching runtime support. Retain the SB441 perturber solution
+for this experiment, not as a substitute for an individual target fit; the
+[orbit comparison](../tools/local_leb/main-belt-study.md) reports differences
+of kilometres to thousands of kilometres even for small interpolation errors.
+
+| IDs | Stored inclusive TT JD | Corresponding TDB interval |
+| --- | --- | --- |
+| 17–20 | 1721424.5 … 2817154.5 | TDB(1721424.5) … TDB(2817154.5) |
+| 15, unchanged Chiron | 2305447.5 … 2634166.5 | TDB(2305447.5) … TDB(2634166.5) |
+
+Here TDB(t) = t + `dtdb(floor(t), t−floor(t), 0, 0, 0, 0)` / 86400
+for the independent geocentric ERFA check, not a relabeling of TT. The
+full closed interval is for raw vectors only. For apparent requests require
+both retarded epochs inside the interval; for sampled rates also require
+each displaced reception and emission epoch. A crossing needs every search
+and refinement sample. There is no single constant margin for these APIs.
+A strict request missing support must fail, not extrapolate a stored root.
+
+| Runtime and staged files | Decision |
+| --- | --- |
+| Old runtime + data-v4 | Retain existing supported pair |
+| Old runtime + local revision | Unsupported; never give local members ordinary filenames |
+| Group-aware runtime + data-v4 | Legacy channels, no new ownership |
+| Matching explicit group | Authenticate every member before serving |
+| Mixed, corrupt, missing, interrupted or non-primary selection | Reject the group, including in `auto` |
+| Restart with the original pair | Require original controls, flags, sources and state words |
+
+The runtime owns the compatibility pins. No download endpoint or automatic
+upgrade is authorized. Before distribution require the cold matrix for both
+readers and module/context calls on each target OS, exact retained Chiron
+words, unchanged unrelated files, the existing independent seam gates, and
+separate evidence for every advertised apparent or event domain. A macOS
+result does not establish Linux or Windows support.
 
 The [qualification procedures](../tools/bench/scientific-qualification.md)
 measure numerical agreement with the models. Physical uncertainty at remote
