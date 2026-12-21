@@ -179,6 +179,20 @@ impl Runtime {
         let state = base.lock();
         let sources = state.reloaded_sources.as_ref().unwrap_or(&base.sources);
         let selected = sources.leb_paths(&context);
+        // Attaching even one file disables discovery in the child. Never
+        // promote a planet-only cache into a complete, permanent inventory.
+        let retained_images = || -> Option<Vec<_>> {
+            selected
+                .iter()
+                .map(|path| {
+                    state
+                        .reader
+                        .iter()
+                        .find(|(loaded, _)| loaded == path)
+                        .map(|(_, image)| image.clone())
+                })
+                .collect()
+        };
         let local_group = context
             .leb_file()
             .and_then(|p| p.file_name())
@@ -209,17 +223,7 @@ impl Runtime {
                     .iter()
                     .all(|path| state.reader_manifest_matches.get(path) == Some(&true))
             {
-                let images: Option<Vec<_>> = selected
-                    .iter()
-                    .map(|path| {
-                        state
-                            .reader
-                            .iter()
-                            .find(|(loaded, _)| loaded == path)
-                            .map(|(_, image)| image.clone())
-                    })
-                    .collect();
-                if let Some(images) = images {
+                if let Some(images) = retained_images() {
                     group.validate_attached(context.leb_file().unwrap(), &images)?;
                     context.release_leb_images();
                     for image in images {
@@ -227,11 +231,12 @@ impl Runtime {
                     }
                 }
             }
-        } else if context.leb_files().is_empty() {
-            for (path, image) in &state.reader {
-                if selected.contains(path) && state.reader_policy == Some(context.leb_read_policy())
-                {
-                    context.attach_leb_file(image.clone());
+        } else if context.leb_files().is_empty()
+            && state.reader_policy == Some(context.leb_read_policy())
+        {
+            if let Some(images) = retained_images() {
+                for image in images {
+                    context.attach_leb_file(image);
                 }
             }
         }
@@ -1272,6 +1277,16 @@ mod tests {
             .unwrap();
         assert_eq!(planetary.context().leb_files().len(), 1);
         assert_eq!(runtime.lock().reader.len(), 1);
+        let child = Runtime::independent_context(&runtime, None, "de440.bsp").unwrap();
+        assert!(
+            child
+                .session()
+                .unwrap()
+                .context()
+                .leb_files()
+                .iter()
+                .any(|image| image.path() == companion.to_string_lossy())
+        );
         let original = planetary
             .calc_ut(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED)
             .unwrap();
@@ -1339,7 +1354,8 @@ mod tests {
                 .any(|file| file.path() == companion.to_string_lossy())
         );
         runtime.set_leb_file(None);
-        std::fs::write(&companion, b"corrupt").unwrap();
+        std::fs::write(&replacement, b"corrupt").unwrap();
+        std::fs::rename(&replacement, &companion).unwrap();
         assert!(
             runtime
                 .shared_session_for(SessionResources::PlanetaryCore)
@@ -2023,9 +2039,10 @@ mod tests {
         std::fs::remove_dir_all(directory).unwrap();
     }
 
+    /// Switching the default to a snapshot and back must not reopen retained handles.
     #[test]
     fn indexed_policy_changes_future_acquisitions_not_existing_snapshots() {
-        use crate::leb::{IndexedLimits, LebReadPolicy};
+        use crate::leb::LebReadPolicy;
         let directory = discovery_directory("indexed-policy");
         std::fs::copy(
             crate::test_data::core_leb_path(),
@@ -2033,6 +2050,9 @@ mod tests {
         )
         .unwrap();
         let runtime = discovery_runtime(&directory);
+        runtime
+            .set_leb_read_policy(Some(LebReadPolicy::Owned))
+            .unwrap();
         let owned = runtime.session().unwrap();
         let expected = owned.calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED).unwrap();
         // Owned discovery can use an exact copy from the executable's static data.
@@ -2041,10 +2061,13 @@ mod tests {
         let retained_bytes = snapshot.bytes().unwrap();
         assert!(!retained_bytes.is_empty());
         let expected_inventory = runtime.leb_inventory().unwrap();
-        runtime
-            .set_leb_read_policy(Some(LebReadPolicy::Indexed(IndexedLimits::default())))
-            .unwrap();
+        runtime.set_leb_read_policy(None).unwrap();
         let indexed = runtime.session().unwrap();
+        assert!(
+            indexed.context().leb_files()[0]
+                .indexed_resource_usage()
+                .is_some()
+        );
         assert_eq!(indexed.context().leb_files()[0].allocated_image_bytes(), 0);
         assert!(matches!(
             indexed.context().leb_files()[0].bytes(),
@@ -2136,7 +2159,11 @@ mod tests {
                 .iter()
                 .find(|image| image.path().ends_with("medium_core.leb2"))
                 .unwrap();
-            assert_eq!(image.allocated_image_bytes() == 0, setting == Some("1"));
+            assert_eq!(image.allocated_image_bytes(), 0);
+            assert_eq!(
+                image.indexed_resource_usage().is_none(),
+                setting == Some("1")
+            );
             let position = session
                 .calc(2451545.0, SUN, FLG_SWIEPH | FLG_SPEED)
                 .unwrap();
@@ -2148,7 +2175,11 @@ mod tests {
             if setting == Some("1") {
                 runtime.set_leb_file(Some(medium.clone()));
                 let explicit = runtime.session().unwrap();
-                assert!(explicit.context().leb_files()[0].allocated_image_bytes() > 0);
+                assert!(
+                    explicit.context().leb_files()[0]
+                        .indexed_resource_usage()
+                        .is_some()
+                );
             }
         }
         std::fs::remove_dir_all(directory).unwrap();
@@ -2307,10 +2338,10 @@ mod tests {
                 .unwrap()
                 .reviewed
         );
-        let pointer = file.bytes().unwrap().as_ptr() as usize;
+        assert!(file.indexed_resource_usage().is_some());
 
         // The disappeared directory must not be probed again by warm calls.
-        // All calls use the already-owned immutable image, including its digest.
+        // All calls use the retained immutable image, including its digest.
         let hidden = directory.with_extension("retired");
         std::fs::rename(&directory, &hidden).unwrap();
         std::thread::scope(|scope| {
@@ -2318,10 +2349,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         let snapshot = runtime.session().unwrap();
-                        assert_eq!(
-                            snapshot.context().leb_files()[0].bytes().unwrap().as_ptr() as usize,
-                            pointer
-                        );
+                        assert!(file.shares_image_with(&snapshot.context().leb_files()[0]));
                         assert!(
                             runtime
                                 .body_coverage(SUN, Some(2451545.0))
@@ -2356,10 +2384,7 @@ mod tests {
         );
         runtime.reload_configuration();
         let replaced = runtime.session().unwrap();
-        assert_ne!(
-            replaced.context().leb_files()[0].bytes().unwrap().as_ptr() as usize,
-            pointer
-        );
+        assert!(!file.shares_image_with(&replaced.context().leb_files()[0]));
         assert_ne!(
             replaced.context().leb_files()[0].sha256().unwrap(),
             expected_digest
@@ -2671,10 +2696,9 @@ mod tests {
         runtime.set_precision_tier("base").unwrap();
         runtime.set_leb_file(Some(path));
         let reused = runtime.session().unwrap();
-        assert!(std::ptr::eq(
-            selected.context().leb_files()[0].bytes().unwrap().as_ptr(),
-            reused.context().leb_files()[0].bytes().unwrap().as_ptr(),
-        ));
+        assert!(
+            selected.context().leb_files()[0].shares_image_with(&reused.context().leb_files()[0])
+        );
 
         let flags = FLG_SWIEPH | FLG_SPEED;
         let expected = snapshot.calc_ut(2451545.0, SUN, flags).unwrap();

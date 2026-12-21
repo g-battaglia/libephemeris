@@ -158,6 +158,12 @@ impl LebReader {
             .jd_range()
             .map_err(|error| crate::errors::to_pyerr(py, error))
     }
+    /// Whether this open handle reads indexed file ranges rather than a snapshot.
+    /// False for bundled bytes, owned images and closed handles. No file I/O.
+    #[getter]
+    fn indexed(&self) -> bool {
+        self.image().indexed_resource_usage().is_some()
+    }
     /// Whether this handle has been closed; other image owners are independent.
     #[getter]
     fn closed(&self) -> bool {

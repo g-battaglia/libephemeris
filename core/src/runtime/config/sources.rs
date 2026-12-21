@@ -212,6 +212,9 @@ impl ConfigurationSources {
             value
         } else {
             match self.table.get("leb_reader") {
+                // A limits-only configuration must not silently lose its budget
+                // when the default reader is selected.
+                None if self.table.contains_key("leb_limits") => "indexed",
                 None => return Ok(None),
                 Some(value) => value
                     .as_str()
@@ -439,13 +442,21 @@ impl ConfigurationSources {
         if explicit.spk_cache_dir().is_none() {
             result.set_spk_cache_dir(self.configured_path("LIBEPHEMERIS_SPK_DIR", "spk_dir"));
         }
-        // Validate explicit reader settings first, but select the default only
-        // after mode and primary resolution. Auto may discover several GiB.
+        // Keep explicit platform snapshot requests working for discovered
+        // medium cores only. Reader settings and indexed limits take priority.
         let policy = policy.unwrap_or_else(|| {
-            if result.mode() == ProviderMode::Auto && result.leb_file().is_none() {
-                crate::leb::LebReadPolicy::Indexed(Default::default())
-            } else {
+            let snapshot = (cfg!(target_os = "macos")
+                && self.environment("LIBEPHEMERIS_LEB_APFS_SNAPSHOT") == Some("1"))
+                || (cfg!(target_os = "linux")
+                    && self.environment("LIBEPHEMERIS_LEB_SHARED_DIR").is_some());
+            if snapshot
+                && result.mode() == ProviderMode::SealedLeb
+                && result.tier() == Tier::Medium
+                && result.leb_file().is_none()
+            {
                 crate::leb::LebReadPolicy::Owned
+            } else {
+                crate::leb::LebReadPolicy::default()
             }
         });
         result.set_leb_read_policy(Some(policy))?;
@@ -654,6 +665,42 @@ mod tests {
                 .tier(),
             Tier::Medium
         );
+    }
+
+    /// Native and resolved contexts share a default, including explicit primaries.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn indexed_defaults_respect_limits_without_a_reader_name() {
+        use crate::leb::{IndexedLimits, LebReadPolicy};
+        let mut context = EphemerisContext::new();
+        let default = LebReadPolicy::Indexed(IndexedLimits::default());
+        assert_eq!(context.leb_read_policy(), default);
+        let directory = Directory::new();
+        std::fs::write(
+            directory.0.join("libephemeris-config.toml"),
+            "[libephemeris.leb_limits]\ncache_bytes=0\n",
+        )
+        .unwrap();
+        let limited = ConfigurationSources::load(BTreeMap::new(), Some(&directory.0), None);
+        for path in [None, Some(directory.0.join("extended_core.leb2"))] {
+            context.set_leb_file(path);
+            for mode in [ProviderMode::Auto, ProviderMode::SealedLeb] {
+                let resolved = ConfigurationSources::default()
+                    .resolve(&context, Some(mode), Some(Tier::Extended))
+                    .unwrap();
+                assert_eq!(resolved.leb_read_policy(), default);
+                let selected = limited
+                    .resolve(&context, Some(mode), Some(Tier::Extended))
+                    .unwrap();
+                assert_eq!(
+                    selected.leb_read_policy(),
+                    LebReadPolicy::Indexed(IndexedLimits {
+                        cache_bytes: 0,
+                        ..IndexedLimits::default()
+                    })
+                );
+            }
+        }
     }
 
     #[test]

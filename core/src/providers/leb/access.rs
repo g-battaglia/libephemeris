@@ -48,14 +48,24 @@ impl Default for IndexedLimits {
 
 /// Storage policy for future LEB file acquisitions. Existing explicitly
 /// attached images and already acquired Session snapshots are never reopened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LebReadPolicy {
-    /// Whole-file immutable snapshot; safe for arbitrary regular input files.
-    #[default]
+    /// Whole-file snapshot for files that may change after acquisition.
     Owned,
     /// Positional reads under the immutable-inode and resource contracts of
     /// [`LebFile::open_indexed`]. No automatic owned-buffer fallback is allowed.
     Indexed(IndexedLimits),
+}
+
+impl Default for LebReadPolicy {
+    /// Bound memory on targets with positional I/O. Other targets need a snapshot.
+    fn default() -> Self {
+        if cfg!(any(unix, windows)) {
+            Self::Indexed(IndexedLimits::default())
+        } else {
+            Self::Owned
+        }
+    }
 }
 
 impl LebReadPolicy {
