@@ -63,7 +63,8 @@ def test_curated_minor_without_coefficients_uses_the_local_model():
         assert actual[slot] == pytest.approx(reference[slot], rel=1e-6, abs=0.)
 
 
-def test_forced_leb_ignores_available_centers_while_auto_uses_them(tmp_path, monkeypatch):
+@pytest.mark.parametrize('reader', ['owned', 'indexed'])
+def test_forced_leb_ignores_available_centers_while_auto_uses_them(tmp_path, monkeypatch, reader):
     """Provider mode controls SPK offsets over identical stored barycenters."""
     coefficients = CORE_LEB
     centers = DATA_ROOT / "planet_centers_base.bsp"
@@ -79,6 +80,11 @@ def test_forced_leb_ignores_available_centers_while_auto_uses_them(tmp_path, mon
     monkeypatch.setenv("LIBEPHEMERIS_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("LIBEPHEMERIS_CONFIG", str(tmp_path / "absent.toml"))
     monkeypatch.setenv("LIBEPHEMERIS_ENV_FILE", str(tmp_path / "absent.env"))
+    monkeypatch.setenv("LIBEPHEMERIS_LEB_READER", reader)
+    # The runtime captures its data directory before this test changes the
+    # environment. ephe_path alone selects the main SPK search path, not the
+    # optional center inventory. Reload before constructing either context.
+    eph.reload_configuration()
     eph.set_precision_tier("base")
     eph.set_iers_delta_t_enabled(False)
     eph.set_delta_t_userdef(64.0 / 86400.0)
@@ -109,3 +115,5 @@ def test_forced_leb_ignores_available_centers_while_auto_uses_them(tmp_path, mon
         assert abs(positions["auto"][0] - positions["leb"][0]) * 3600.0 > 0.001
     finally:
         eph.set_calc_mode("leb")
+        monkeypatch.undo()
+        eph.reload_configuration()
