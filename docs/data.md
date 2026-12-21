@@ -8,13 +8,24 @@ For optional C1 lunar-node curves and extended main-belt coverage, see
 | Mode | Uses |
 | --- | --- |
 | `leb` | Local polynomial coefficients and supported local models; no implicit JPL/Horizons substitution |
-| `skyfield` | Native Rust JPL/SPK reader; the historical name does not load Python Skyfield |
-| `auto` | Configured resources and provider routing |
+| `jpl` | Native Rust JPL/SPK reader; `skyfield` is its compatibility alias |
+| `analytical` | Embedded DE441-H1 planetary model, without any kernel or LEB file |
+| `auto` | Planetary positions: LEB, then local JPL, then DE441-H1; no implicit Horizons vectors |
 | `horizons` | Explicit JPL Horizons network requests and supported routing |
 
 Set Python defaults before creating contexts. A mode selects a route, not a
-precision guarantee. Missing or corrupt explicit files are errors in forced
-LEB mode; automatic routing does not make every body available.
+precision guarantee. Missing or corrupt explicit LEB files are errors in both
+stored modes; automatic routing does not make every body available.
+
+For `calc` and `calc_ut`, the harmonic model spans JD TT −3100015.5 to
+8000016.5, inclusive. It returns system barycentres for Mars through Pluto;
+`FLG_CENTER_BODY` for those bodies requires another provider. Geometric lunar
+points use harmonic Moon/Earth states. Mean and interpolated points retain
+their models and limits. Neither events nor minor bodies inherit the planetary
+domain. `get_leb_inventory()` describes files, not these embedded series.
+Use `start_tracing()` and `get_trace_results()` to identify `DE441-H1`;
+`Analytical` still denotes existing models. For numerical comparisons consult
+[the source register](sources.md).
 
 ## Included and optional data
 
@@ -62,7 +73,7 @@ this uses `USERPROFILE` and the native profile API, not the working directory.
 | Variable | Selects |
 | --- | --- |
 | `LIBEPHEMERIS_DATA_DIR` | Data root |
-| `LIBEPHEMERIS_MODE` | `leb`, `skyfield`, `auto`, `horizons` |
+| `LIBEPHEMERIS_MODE` | `leb`, `jpl` (alias `skyfield`), `analytical`, `auto`, `horizons` |
 | `LIBEPHEMERIS_PRECISION` | `base`, `medium`, `extended` |
 | `LIBEPHEMERIS_LEB` | Explicit LEB path |
 | `LIBEPHEMERIS_EPHEMERIS` | JPL kernel |
@@ -126,7 +137,9 @@ image versions can use the same directory. Waiting for the acquisition lock
 can take up to two seconds. Unavailable coordination or failed source
 verification falls back to ordinary acquisition.
 
-`owned` retains a complete immutable snapshot. `indexed` keeps a read-only file
+Automatic discovery in `auto` defaults to `indexed`. A selected primary or
+forced `leb` defaults to `owned`; an explicit reader setting wins. The bundled
+image does not require either disk policy. `owned` retains a complete immutable snapshot. `indexed` keeps a read-only file
 descriptor, indexes and bounded decoded chunks:
 
 ```sh

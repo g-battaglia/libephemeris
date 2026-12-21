@@ -1,6 +1,16 @@
 # Changelog
 
-## 4.2.0 (Python) · 1.2.0 (Rust core) — Unreleased
+## 5.0.0 (Python) · 2.0.0 (Rust core) — Unreleased
+
+- Add the optional DE441-H1 harmonic model and enable it in the Python wheel.
+- Route automatic planetary position misses to local JPL then embedded harmonics.
+  Require explicit Horizons selection and reject invalid explicit LEB primaries.
+- Accept `jpl` alongside the `skyfield` alias. Default automatic LEB discovery
+  to indexed reads. Preserve the existing base image and data-v4 distribution.
+- Document the C1 and belt opt-in decisions and add independent scientific
+  replay tools for node rates, cold rollback and ASSIST fast arcs.
+
+## 4.2.0 (Python) · 1.2.0 (Rust core)
 
 - Include the IERS complementary terms at model TT in apparent sidereal time, even for supplied angles. This affects sidtime, sidtime0, sidereal_longterm, houses and Gauquelin sectors, horizontal transforms, rise/set, stored transits, local eclipses and occultations, sol_eclipse_where, lun_occult_where, visibility, time_equ and LMT/LAT conversions. Native transits already included the series. Rust time, Session and horizon calculations share the correction. Mean time is unchanged.
 - Differentiate the true lunar node in its moving output frame. Rust `lunar::TRUE_NODE_HALF_STEP_DAYS` changes from 0.05 to 1/4096 for native rates, with boundary-aware sampling. Descending true and mean nodes now preserve a SPEED3-only request in both TT and UT.

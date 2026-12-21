@@ -77,7 +77,14 @@ def test_readme_chart_example_runs_offline_and_isolates_sidereal_state(tmp_path)
     """Exercise the actual landing-page code, including its chart conventions."""
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     blocks = re.findall(r"```python\n(.*?)```", readme, flags=re.DOTALL)
-    assert len(blocks) == 1
+    assert len(blocks) == 2
+    guide = (ROOT / 'docs/offline-chart.md').read_text(encoding='utf-8')
+    chart, = re.findall(r'```python\n(.*?)```', guide, flags=re.DOTALL)
+    quick_start = '\n'.join(blocks) + '''
+assert len(moon) == 6 and 0 <= moon[0] < 360 and moon[3] > 0
+assert flags & ephe.FLG_SPEED
+assert len(cusps) == 12 and 0 <= angles[0] < 360
+'''
     # Check units/layouts and this date's motion, not merely successful printing.
     checks = '''
 assert set(positions) == {"Sun", "Moon", "Mercury"}
@@ -98,7 +105,7 @@ assert moon_again == positions["Moon"]
                        LIBEPHEMERIS_CONFIG=str(tmp_path / "absent.toml"),
                        LIBEPHEMERIS_ENV_FILE=str(tmp_path / "absent.env"),
                        LIBEPHEMERIS_NETWORK_POLICY="sealed")
-    result = subprocess.run([sys.executable, "-c", blocks[0] + checks], cwd=tmp_path,
+    result = subprocess.run([sys.executable, "-c", quick_start + '\n' + chart + checks], cwd=tmp_path,
                             env=environment, text=True, capture_output=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "retrograde" in result.stdout

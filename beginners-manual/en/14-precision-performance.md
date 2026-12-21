@@ -285,11 +285,11 @@ promise that every additional body is present or intrinsically more accurate.
 
 ## 14.5 Calculation Modes and Configuration
 
-The library supports four calculation modes, which can be controlled with `set_calc_mode()`:
+The library supports five calculation modes, which can be controlled with `set_calc_mode()`:
 
 ### `"auto"` (default)
 
-Uses configured resources and native provider routing. Availability, body support and network policy govern the result; do not assume a universal LEB → Horizons → Skyfield order. For a reproducible offline exercise, explicit `leb` plus `sealed` is easier to reason about:
+Planetary positions try LEB, then local JPL, then the embedded harmonic model. Horizons vectors require explicit selection. Other bodies and events have separate requirements. For a reproducible offline exercise, explicit `leb` plus `sealed` is easier to reason about:
 
 ```python
 import libephemeris as ephem
@@ -302,14 +302,18 @@ print(f"Mode: {ephem.get_calc_mode()}")
 Mode: auto
 ```
 
-### `"skyfield"`
+### `"analytical"`
 
-Selects native Rust JPL/SPK, even when LEB is available. The string is a compatibility name, not a Python dependency. Prepare a suitable local JPL kernel first; keep the network sealed for local comparisons:
+Use the compact DE441-H1 planetary model without downloading files. It covers the medium and extended core dates but not every companion body. It approximates the JPL solution; use direct data for precision work.
+
+### `"jpl"`
+
+Selects native Rust JPL/SPK, even when LEB is available. `skyfield` is still accepted as an alias, not a Python dependency. Prepare a suitable local JPL kernel first; keep the network sealed for local comparisons:
 
 ```python
 import libephemeris as ephem
 
-ephem.set_calc_mode("skyfield")
+ephem.set_calc_mode("jpl")
 print(f"Mode: {ephem.get_calc_mode()}")
 
 jd = ephem.julday(2024, 4, 8, 12.0)
@@ -320,7 +324,7 @@ ephem.set_calc_mode("auto")  # restore
 ```
 
 ```
-Mode: skyfield
+Mode: jpl
 Sun (native JPL): 19.140437°
 ```
 
@@ -599,7 +603,7 @@ Identical result: True
 - `LIBEPHEMERIS_PRECISION` — precision tier: `base`, `medium`, `extended`
 - `LIBEPHEMERIS_EPHEMERIS` — ephemeris file name (e.g., `de441.bsp`)
 - `LIBEPHEMERIS_LEB` — path to the `.leb` file for binary mode
-- `LIBEPHEMERIS_MODE` — calculation mode: `auto`, `skyfield`, `leb`, `horizons`
+- `LIBEPHEMERIS_MODE` — calculation mode: `auto`, `jpl`, `analytical`, `leb`, `horizons`
 - `LIBEPHEMERIS_AUTO_SPK` — `1`/`0` to enable/disable automatic SPK download
 - `LIBEPHEMERIS_SPK_DIR` — cache directory for minor bodies' SPK files
 
@@ -610,7 +614,7 @@ Identical result: True
 - **Precision depends on the observable**, selected data, epoch, physical model and observer; printed decimals are not an accuracy guarantee.
 - **Three precision tiers**: `base` (1849–2150, 31 MB), `medium` (1550–2650, 114 MB), `extended` (-13200 to +17191, 3.1 GB)
 - **LEB**: local coefficients with their own coverage and interpolation budget; inspect the selected file rather than assuming identical results across routes.
-- **Four calculation modes**: `auto` (configured routing), `skyfield` (native Rust JPL/SPK), `leb` (local coefficients/models), `horizons` (explicit network route).
+- **Five calculation modes**: `auto` (configured routing), `analytical` (embedded series), `jpl` (native Rust JPL/SPK), `leb` (local coefficients/models), `horizons` (explicit network route).
 - **EphemerisContext**: thread-safe context for parallel calculations, with isolated state for observer, sidereal mode, and cache
 - **Explicit provisioning** with `download_for_tier()` and `download_leb_for_tier()`; sealed calculations cannot acquire missing data.
 - **`close()`** releases default shared resources and resets selected state, not every configuration override.
@@ -618,7 +622,7 @@ Identical result: True
 ## Functions Introduced
 
 - `set_precision_tier(tier)` / `get_precision_tier()` — selects the precision tier (`"base"`, `"medium"`, `"extended"`)
-- `set_calc_mode(mode)` / `get_calc_mode()` — sets the calculation mode (`"auto"`, `"skyfield"`, `"leb"`, `"horizons"`)
+- `set_calc_mode(mode)` / `get_calc_mode()` — sets the calculation mode (`"auto"`, `"jpl"`, `"analytical"`, `"leb"`, `"horizons"`)
 - `set_leb_file(filepath)` — selects a coefficient image; select the calculation mode separately
 - `download_for_tier(tier)` — downloads all data for a tier
 - `download_leb_for_tier(tier)` — downloads the precomputed LEB file

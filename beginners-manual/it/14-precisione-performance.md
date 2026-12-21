@@ -285,11 +285,11 @@ che ogni corpo aggiuntivo sia presente o intrinsecamente più accurato.
 
 ## 14.5 Modalità di calcolo e configurazione
 
-La libreria supporta quattro modalità di calcolo, controllabili con `set_calc_mode()`:
+La libreria supporta cinque modalità di calcolo, controllabili con `set_calc_mode()`:
 
 ### `"auto"` (predefinita)
 
-Usa risorse configurate e instradamento nativo. Disponibilità, supporto del corpo e politica di rete governano il risultato: non presumere una sequenza universale LEB → Horizons → Skyfield. Per un esercizio offline riproducibile, `leb` esplicito con `sealed` è più semplice da controllare:
+Le posizioni planetarie usano nell’ordine LEB, JPL locale e modello armonico incorporato. I vettori Horizons richiedono una scelta esplicita. Altri corpi ed eventi hanno requisiti propri. Per un esercizio offline riproducibile, `leb` esplicito con `sealed` è più semplice da controllare:
 
 ```python
 import libephemeris as ephem
@@ -302,14 +302,18 @@ print(f"Modalità: {ephem.get_calc_mode()}")
 Modalità: auto
 ```
 
-### `"skyfield"`
+### `"analytical"`
 
-Seleziona JPL/SPK nativo Rust anche quando LEB è disponibile. La stringa è un nome di compatibilità, non una dipendenza Python. Prepara prima un kernel JPL locale adeguato; mantieni la rete chiusa per i confronti locali:
+Usa il modello planetario compatto DE441-H1 senza scaricare file. Copre le date del nucleo `medium` ed `extended`, ma non tutti i corpi dei gruppi aggiuntivi. È un’approssimazione della soluzione JPL: per lavori di precisione usa i dati diretti.
+
+### `"jpl"`
+
+Seleziona JPL/SPK nativo Rust anche quando LEB è disponibile. `skyfield` rimane un alias, non una dipendenza Python. Prepara prima un kernel JPL locale adeguato; mantieni la rete chiusa per i confronti locali:
 
 ```python
 import libephemeris as ephem
 
-ephem.set_calc_mode("skyfield")
+ephem.set_calc_mode("jpl")
 print(f"Modalità: {ephem.get_calc_mode()}")
 
 jd = ephem.julday(2024, 4, 8, 12.0)
@@ -320,7 +324,7 @@ ephem.set_calc_mode("auto")  # ripristina
 ```
 
 ```
-Modalità: skyfield
+Modalità: jpl
 Sole (JPL nativo): 19.140437°
 ```
 
@@ -599,7 +603,7 @@ Risultato identico: True
 - `LIBEPHEMERIS_PRECISION` — tier di precisione: `base`, `medium`, `extended`
 - `LIBEPHEMERIS_EPHEMERIS` — nome del file efemeride (es. `de441.bsp`)
 - `LIBEPHEMERIS_LEB` — percorso al file `.leb` per la modalità binaria
-- `LIBEPHEMERIS_MODE` — modalità di calcolo: `auto`, `skyfield`, `leb`, `horizons`
+- `LIBEPHEMERIS_MODE` — modalità di calcolo: `auto`, `jpl`, `analytical`, `leb`, `horizons`
 - `LIBEPHEMERIS_AUTO_SPK` — `1`/`0` per abilitare/disabilitare il download automatico SPK
 - `LIBEPHEMERIS_SPK_DIR` — directory cache per file SPK dei corpi minori
 
@@ -610,7 +614,7 @@ Risultato identico: True
 - **La precisione dipende dalla grandezza osservabile**, dai dati, dall'epoca, dal modello fisico e dall'osservatore; le cifre stampate non la garantiscono.
 - **Tre tier di precisione**: `base` (1849–2150, 31 MB), `medium` (1550–2650, 114 MB), `extended` (-13200 a +17191, 3.1 GB)
 - **LEB**: coefficienti locali con copertura e bilancio di interpolazione propri; controlla il file scelto senza presumere risultati identici tra percorsi.
-- **Quattro modalità di calcolo**: `auto` (instradamento configurato), `skyfield` (JPL/SPK nativo Rust), `leb` (coefficienti/modelli locali), `horizons` (rete esplicita).
+- **Cinque modalità di calcolo**: `auto` (instradamento configurato), `analytical` (serie incorporate), `jpl` (JPL/SPK nativo Rust), `leb` (coefficienti/modelli locali), `horizons` (rete esplicita).
 - **EphemerisContext**: contesto thread-safe per calcoli paralleli, con stato isolato per osservatore, modo siderale e cache
 - **Preparazione esplicita** con `download_for_tier()` e `download_leb_for_tier()`; i calcoli sealed non acquisiscono dati mancanti.
 - **`close()`** rilascia risorse predefinite condivise e ripristina parte dello stato, non ogni impostazione esplicita.
@@ -618,7 +622,7 @@ Risultato identico: True
 ## Funzioni introdotte
 
 - `set_precision_tier(tier)` / `get_precision_tier()` — seleziona il livello di precisione (`"base"`, `"medium"`, `"extended"`)
-- `set_calc_mode(mode)` / `get_calc_mode()` — imposta la modalità di calcolo (`"auto"`, `"skyfield"`, `"leb"`, `"horizons"`)
+- `set_calc_mode(mode)` / `get_calc_mode()` — imposta la modalità di calcolo (`"auto"`, `"jpl"`, `"analytical"`, `"leb"`, `"horizons"`)
 - `set_leb_file(filepath)` — seleziona un file di coefficienti; scegli separatamente la modalità di calcolo
 - `download_for_tier(tier)` — scarica tutti i dati per un tier
 - `download_leb_for_tier(tier)` — scarica il file LEB precompilato

@@ -13,6 +13,7 @@ and technical references.
 
    README
    installation
+   offline-chart
    ../beginners-manual/README
 
 .. toctree::

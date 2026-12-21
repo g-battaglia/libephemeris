@@ -1,5 +1,14 @@
 # LibEphemeris release notes
 
+## Python 5.0.0 / Rust core 2.0.0 preparation
+
+`auto` can now return embedded DE441-H1 planetary positions when no local
+precision source covers a request. Force a mode for reproducible comparisons.
+The Python wheel includes both coefficient sets; Rust features are independent.
+See [migration](MIGRATION.md) for routing, memory and API changes and
+[scientific provenance](docs/sources.md) for model limits. No data-v4 files
+are replaced. Publication is a separate maintainer decision.
+
 ## Python 4.2.0 release preparation
 
 Python 4.2.0 targets Rust core 1.2.0 and unchanged bundled data 1.0.0.
