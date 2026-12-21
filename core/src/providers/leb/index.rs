@@ -165,9 +165,15 @@ impl ChunkCacheInner {
     /// Drop retention credit only; active readers keep their live allocation.
     /// Modular ages handle clock rollover without changing stored coefficients.
     fn evict_oldest(&mut self) -> bool {
+        self.evict_oldest_matching(|_| true)
+    }
+
+    /// Remove one eligible entry, retaining the relative order of all other hits.
+    fn evict_oldest_matching(&mut self, eligible: impl Fn(&CachedStorage) -> bool) -> bool {
         let Some(key) = self
             .entries
             .iter()
+            .filter(|(_, entry)| eligible(&entry.storage))
             .max_by_key(|(_, entry)| self.access_clock.wrapping_sub(entry.last_access))
             .map(|(key, _)| *key)
         else {
@@ -181,11 +187,29 @@ impl ChunkCacheInner {
 }
 
 impl LebChunkCache {
-    pub(super) fn with_indexed_resources(resources: Arc<IndexedResources>) -> Self {
+    /// Register a positional cache with the other images sharing its byte budget.
+    pub(super) fn with_indexed_resources(resources: Arc<IndexedResources>) -> Arc<Self> {
         let mut cache = Self::with_image_byte_budget(resources.limits.cache_bytes);
         cache.segment_windows = true;
-        cache.resources = Some(resources);
+        cache.resources = Some(Arc::clone(&resources));
+        let cache = Arc::new(cache);
+        let mut peers = resources
+            .decode_gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        peers.retain(|peer| peer.strong_count() != 0);
+        peers.push(Arc::downgrade(&cache));
         cache
+    }
+
+    /// Lend space to a smaller cache without waiting for a peer or evicting live words.
+    fn lend_idle_chunk(&self, requesting_bytes: usize) -> bool {
+        let Ok(mut inner) = self.inner.try_lock() else {
+            return false;
+        };
+        inner.resident_bytes > requesting_bytes && inner.evict_oldest_matching(|storage| {
+            matches!(storage, CachedStorage::Dense(words) if Arc::strong_count(words) == 1)
+        })
     }
 
     /// Empty cache with [`DEFAULT_CHUNK_CACHE_BYTES`] retained-coefficient budget.
@@ -409,11 +433,12 @@ impl LebChunkCache {
         }
         // No coefficient-table lock is held while waiting or decoding. Raw
         // slice caches retain their independent parallel decode behavior.
-        let _decode_guard = self.resources.as_ref().map(|resources| {
-            resources
+        let domain = self.resources.as_ref().map(|resources| {
+            let peers = resources
                 .decode_gate
                 .lock()
-                .unwrap_or_else(|error| error.into_inner())
+                .unwrap_or_else(|error| error.into_inner());
+            (resources, peers)
         });
         if self.resources.is_some() {
             if let Some(hit) = self.hit(&key) {
@@ -466,14 +491,24 @@ impl LebChunkCache {
         {
             inner.evict_oldest();
         }
-        let retention = if let Some(resources) = &self.resources {
+        // Borrow the gate so it remains held through publication below.
+        let retention = if let Some((resources, peers)) = &domain {
             loop {
-                match resources.retained.reserve(size) {
-                    Ok(lease) => break Some(lease),
-                    Err(_) if inner.evict_oldest() => continue,
-                    // Cache retention is optional. Live words remain
-                    // accounted even if another image occupies the cache.
-                    Err(_) => return Ok(shared),
+                if let Ok(lease) = resources.retained.reserve(size) {
+                    break Some(lease);
+                }
+                // A previously active tier can occupy the entire shared budget.
+                // Reclaim from larger idle caches first. Once we hold half the
+                // budget, no peer can be larger, so skip the scan entirely.
+                let reclaimed = inner.resident_bytes < resources.limits.cache_bytes.div_ceil(2)
+                    && peers
+                        .iter()
+                        .filter(|peer| !std::ptr::eq(peer.as_ptr(), self))
+                        .filter_map(std::sync::Weak::upgrade)
+                        .any(|peer| peer.lend_idle_chunk(inner.resident_bytes));
+                if !reclaimed && !inner.evict_oldest() {
+                    // Retention is optional. Live words remain accounted.
+                    return Ok(shared);
                 }
             }
         } else {

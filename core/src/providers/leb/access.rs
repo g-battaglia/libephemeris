@@ -137,9 +137,7 @@ impl PositionalFile {
         if identity.len() > isize::MAX as u64 {
             return Err(corrupt("file length", usize::MAX));
         }
-        let cache = Arc::new(LebChunkCache::with_indexed_resources(Arc::clone(
-            &resources,
-        )));
+        let cache = LebChunkCache::with_indexed_resources(Arc::clone(&resources));
         Ok(Self {
             file,
             identity,

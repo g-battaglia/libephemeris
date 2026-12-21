@@ -161,7 +161,10 @@ image already uses read-only program bytes and needs neither disk reader.
 For a busy service, benchmark the date range and concurrency you actually
 serve. Threads sharing an indexed inventory can reuse decoded chunks, but
 cache misses are decoded one at a time within a shared resource budget.
-Random dates centuries apart can therefore cost much more than nearby dates,
+When dates move between tiers, smaller caches can reclaim space from larger
+ones by discarding idle chunks. Each file keeps its own coefficients; this
+does not increase the shared limit or invalidate a running calculation.
+Random dates centuries apart can still cost more than nearby dates,
 especially with several threads. Select `owned` when sustained throughput
 matters more than the extra memory. Neither choice changes the fitted data.
 
