@@ -196,6 +196,13 @@ pub trait StateProvider {
     /// when the body is unserved.
     fn body_coverage(&self, body_id: i32) -> Option<(f64, f64)>;
 
+    /// Internal TT interval for retarded target samples, in Julian days.
+    /// A padded model may support earlier emission without admitting earlier
+    /// observations. Stored providers keep the same bounds for both clocks.
+    fn emission_coverage(&self, body_id: i32) -> Option<(f64, f64)> {
+        self.body_coverage(body_id)
+    }
+
     /// TT bounds of the smooth polynomial containing a body's queried epoch.
     ///
     /// Bounds are Julian days and obey the reader's join ownership. `None`

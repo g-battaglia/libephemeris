@@ -45,7 +45,16 @@ impl Session {
         }
         let delta = |ut| self.deltat(ut);
         let to_tt = |ut| Ok(ut + delta(ut)?);
-        analytical::check_epoch(body, if is_ut { to_tt(jd)? } else { jd }, 0.0)?;
+        // Mean and interpolated points do not read Earth/Moon states. A
+        // heliocentric or barycentric lunar point is also a data-free zero.
+        let harmonic = !lunar_point
+            || (crate::lunar::is_true_lunar_point(source_body)
+                && !crate::lunar::wants_lunar_helio_bary_zero(source_body, flags));
+        if harmonic {
+            analytical::check_epoch(body, if is_ut { to_tt(jd)? } else { jd }, 0.0)?;
+        } else if !jd.is_finite() {
+            return Err(Error::NonFiniteArgument { value: jd });
+        }
         let clock = |tt| positions::configured_site_ut1_partner(tt, is_ut.then_some(jd), &delta);
         let cfg = self
             .ctx
@@ -65,11 +74,10 @@ impl Session {
             }
             provider_state_with_clock(&stack, &self.ctx, tt, id, bits, false, &clock)
         };
-        // Mean and interpolated points keep their existing models and domains.
-        let source = if lunar_point && !crate::lunar::is_true_lunar_point(source_body) {
-            "Analytical"
-        } else {
+        let source = if harmonic {
             analytical::SOURCE
+        } else {
+            "Analytical"
         };
         positions::with_serving_trace_source(body, source, true, || {
             if flags & FLG_SIDEREAL != 0 {

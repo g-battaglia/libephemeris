@@ -16,6 +16,8 @@ use std::f64::consts::TAU;
 pub(crate) const START: f64 = -3_100_015.5;
 /// Last public JD TT, inclusive.
 pub(crate) const END: f64 = 8_000_016.5;
+/// Private support for light-time and derivative samples, in TT days.
+const SAMPLE_MARGIN: f64 = 1.0;
 /// Distinguish the harmonic trajectory from legacy analytical point models.
 pub(crate) const SOURCE: &str = "DE441-H1";
 /// One full-period series followed by twelve pairs of end windows.
@@ -248,7 +250,7 @@ pub(crate) fn check_epoch(body: i32, tt: f64, margin: f64) -> Result<()> {
 
 /// Combine heliocentric and geocentric channels only at the requested TT.
 fn motion(body: i32, tt: TwoPartEpoch) -> Result<Motion> {
-    check_epoch(body, tt.value(), 1.0)?;
+    check_epoch(body, tt.value(), SAMPLE_MARGIN)?;
     let sun = channel(0, tt)?;
     match body {
         SUN => Ok(sun),
@@ -281,6 +283,12 @@ impl StateProvider for Harmonics {
 
     fn body_coverage(&self, body: i32) -> Option<(f64, f64)> {
         self.has_body(body).then_some((START, END))
+    }
+
+    /// Retarded samples may use the fit padding, unlike observing epochs.
+    fn emission_coverage(&self, body: i32) -> Option<(f64, f64)> {
+        self.has_body(body)
+            .then_some((START - SAMPLE_MARGIN, END + SAMPLE_MARGIN))
     }
 
     fn serving_coord_type(&self, body: i32) -> Option<u32> {

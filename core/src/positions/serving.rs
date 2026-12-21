@@ -1757,23 +1757,20 @@ fn angular_geometry_support<P: StateProvider>(
     emission_tt: f64,
 ) -> Result<(f64, f64)> {
     let mut support = (f64::NEG_INFINITY, f64::INFINITY);
-    let mut include = |body, query| -> Result<()> {
-        for (start, end) in [
-            provider.body_coverage(body),
-            provider.smooth_interval_tt(body, query)?,
-        ]
-        .into_iter()
-        .flatten()
+    let mut include = |body, query, coverage| -> Result<()> {
+        for (start, end) in [coverage, provider.smooth_interval_tt(body, query)?]
+            .into_iter()
+            .flatten()
         {
             support.0 = support.0.max(start - query);
             support.1 = support.1.min(end - query);
         }
         Ok(())
     };
-    include(body, jd_tt)?;
-    include(body, emission_tt)?;
+    include(body, jd_tt, provider.body_coverage(body))?;
+    include(body, emission_tt, provider.emission_coverage(body))?;
     if let Some(observer) = observer {
-        include(observer, jd_tt)?;
+        include(observer, jd_tt, provider.body_coverage(observer))?;
     }
     Ok(support)
 }
