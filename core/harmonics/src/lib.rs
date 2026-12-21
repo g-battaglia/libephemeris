@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 //! Immutable DE441-H1 coefficients. No files are opened at run time.
 //!
-//! This data-only crate uses NAIF target IDs, not public LibEphemeris IDs.
+//! This data-only crate uses NAIF target IDs, not public `LibEphemeris` IDs.
 //! Use the `analytical` feature of `libephemeris-core` to evaluate the model.
 
 #![deny(missing_docs)]

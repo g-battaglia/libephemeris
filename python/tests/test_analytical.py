@@ -1,21 +1,18 @@
 """Offline contracts for the v5 position routes, in fresh native runtimes."""
 
-import os
+import hashlib
 import subprocess
 import sys
 import textwrap
 
 import pytest
 
+from data_paths import ASSIST_INPUTS, DATA_ROOT, probe_environment
+
 
 def run_isolated(tmp_path, source, **settings):
     """Use an empty data root; never inherit a developer's real kernels."""
-    environment = {k: v for k, v in os.environ.items() if not k.startswith('LIBEPHEMERIS_')}
-    environment.update(LIBEPHEMERIS_DATA_DIR=str(tmp_path),
-                       LIBEPHEMERIS_CONFIG=str(tmp_path / 'absent.toml'),
-                       LIBEPHEMERIS_ENV_FILE=str(tmp_path / 'absent.env'),
-                       LIBEPHEMERIS_NETWORK_POLICY='sealed')
-    environment.update(settings)
+    environment = probe_environment(tmp_path, LIBEPHEMERIS_NETWORK_POLICY='sealed', **settings)
     script = 'import libephemeris as e\nimport math\n' + textwrap.dedent(source)
     subprocess.run([sys.executable, '-I', '-c', script], cwd=tmp_path, env=environment,
                    check=True, timeout=60)
@@ -61,6 +58,45 @@ def test_auto_never_needs_a_remote_fallback(tmp_path):
                 raise AssertionError(f'forced {mode} must not substitute a different provider')
     ''')
     assert not list(tmp_path.rglob('*.bsp'))
+
+
+def test_auto_uses_the_local_kernel_only_between_coverage_misses(tmp_path):
+    """The same local inventory must exercise all three legs, in order."""
+    kernel = DATA_ROOT / 'de440.bsp'
+    if not kernel.is_file():
+        pytest.skip('optional DE440 kernel unavailable')
+    with kernel.open('rb') as stream:
+        assert hashlib.file_digest(stream, 'sha256').hexdigest() == ASSIST_INPUTS[kernel.name]
+    run_isolated(tmp_path, '''
+        for jd, mode, source in [(2451545., 'leb', 'LEB'),
+                                 (2341972.5, 'jpl', 'Skyfield'),
+                                 (2123456., 'analytical', 'DE441-H1')]:
+            e.set_calc_mode('auto')
+            token = e.start_tracing()
+            try:
+                state = e.calc(jd, e.MARS, e.FLG_SPEED)
+                assert e.get_trace_results()[e.MARS] == source
+            finally:
+                token.reset()
+            e.set_calc_mode(mode)
+            assert state == e.calc(jd, e.MARS, e.FLG_SPEED)
+    ''', LIBEPHEMERIS_EPHEMERIS=str(kernel))
+
+
+def test_auto_does_not_hide_an_invalid_explicit_kernel(tmp_path):
+    run_isolated(tmp_path, '''
+        from pathlib import Path
+        e.set_calc_mode('auto')
+        for expected in (e.SPKNotFoundError, e.SPKEvaluationError):
+            if expected is e.SPKEvaluationError:
+                Path('selected.bsp').write_bytes(b'not a DAF file')
+            try:
+                e.set_ephemeris_file(str(Path('selected.bsp').resolve()))
+                e.calc(2341972.5, e.MARS, e.FLG_SPEED)
+            except expected:
+                continue
+            raise AssertionError('analytical fallback masked the selected kernel error')
+    ''')
 
 
 def test_analytical_context_and_units(tmp_path):
