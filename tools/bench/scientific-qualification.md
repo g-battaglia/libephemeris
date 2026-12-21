@@ -237,8 +237,17 @@ test different errors. Do not interpret either as observational accuracy.
 
 Set `LIBEPHEMERIS_TEST_DATA_DIR` to the authenticated data root, `ASSIST_DIR`
 to its `assist` directory, and `R` to a new scratch directory. Run the
-ignored diagnostics in release mode with all features. Select
-`LIBEPHEMERIS_FAST_ARC_GRID=1`, then repeat with `LIBEPHEMERIS_FAST_ARC_HOLDOUT=1`
+catalogue-origin check once, separately from the site-specific relative IVP.
+The output file must not already exist. Compare the three step scales at the
+four fixed TT epochs against one another and the recorded production states.
+
+```sh
+export LIBEPHEMERIS_ORBIT_REFERENCE="$R/catalogue.json"
+cargo test --locked --release --all-features -p libephemeris-core --lib fast_arc_catalogue_orbit_reference -- --ignored
+```
+
+For the projection diagnostics select `LIBEPHEMERIS_FAST_ARC_GRID=1`,
+then repeat with `LIBEPHEMERIS_FAST_ARC_HOLDOUT=1`
 instead and add `--holdout` to both projection commands for the second site.
 Use fresh output paths in every pass. The force snapshot and its checker
 apply **only to the two regression epochs in the first grid**. Do not compare
