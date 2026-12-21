@@ -38,7 +38,7 @@ def observed(eph, body, tt, flags):
         token.reset()
 
 
-def node_metrics(eph, kernel, tier, overlay):
+def node_metrics(eph, kernel, tier, overlay, check_frames):
     """Pair the same holdout and two previously difficult epochs across readers."""
     _, pin, (start, end) = PINS[tier]
     if digest(kernel) != pin:
@@ -62,9 +62,20 @@ def node_metrics(eph, kernel, tier, overlay):
     rates = summary((values[:, 3] - rate) * 3600, tt)
     if overlay and (rates['p95'] > 2e-5 or rates['max'] > 6e-5):
         raise ValueError(f'C1 derivative outside the original budget: {rates}')
-    return dict(kernel=pin, count=len(tt), longitude_arcsec=summary(error * 3600, tt),
-                rate_arcsec_day=rates, states=hashlib.sha256(values.tobytes()).hexdigest(),
-                traced_ns_per_call=elapsed / len(tt))
+    result = dict(kernel=pin, count=len(tt), longitude_arcsec=summary(error * 3600, tt),
+                  rate_arcsec_day=rates, states=hashlib.sha256(values.tobytes()).hexdigest(),
+                  traced_ns_per_call=elapsed / len(tt))
+    if overlay and check_frames:
+        from check_local_node_changed_epochs import frame_metrics
+        from node_curve_generate import check_curve
+
+        frames = frame_metrics(eph, kernel, tt)
+        # Preserve both distributions on a failed gate, not just the first breach.
+        print(json.dumps(frames, allow_nan=False), file=sys.stderr, flush=True)
+        for metrics in frames.values():
+            check_curve(metrics)
+        result['frames'] = frames
+    return result
 
 
 def belt_metrics(eph):
@@ -108,7 +119,7 @@ def capture(args, tier, spec):
     controls = (eph.SUN, eph.MOON, eph.MEAN_NODE, eph.MEAN_APOG)
     result['controls'] = [eph.calc(2451545., body, flags) for body in controls]
     if spec['node']:
-        result['node'] = node_metrics(eph, args.data / PINS[tier][0], tier, overlay)
+        result['node'] = node_metrics(eph, args.data / PINS[tier][0], tier, overlay, args.check_frames)
     if spec['belt']:
         result['belt'] = belt_metrics(eph)
     print(json.dumps(result, allow_nan=False))
@@ -121,9 +132,13 @@ def main():
     parser.add_argument('--group', choices=GROUPS['groups'], required=True)
     parser.add_argument('--reader', choices=('owned', 'indexed'), required=True)
     parser.add_argument('--mode', choices=('leb', 'auto'), default='leb')
+    parser.add_argument('--check-frames', action='store_true',
+                        help='also enforce the position, radius and rate gates in both C1 frames')
     parser.add_argument('--role', choices=('original', 'candidate', 'restored'), help=argparse.SUPPRESS)
     args = parser.parse_args()
     spec = GROUPS['groups'][args.group]
+    if args.check_frames and (not args.groups or not spec['node']):
+        parser.error('--check-frames requires --groups and a node overlay')
     if args.role or args.groups is None:
         return capture(args, spec['tier'], spec)
     records = {}

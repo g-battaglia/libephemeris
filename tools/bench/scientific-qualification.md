@@ -56,6 +56,12 @@ python tools/bench/qualify_local_groups.py --data "$D" --groups "$G" \
 LIBEPHEMERIS_TEST_LOCAL_GROUPS="$G" python -m pytest python/tests/test_local_leb_groups.py
 ```
 
+For each node group repeat with `--check-frames` to compare mean and true
+longitude, conic radius and their derivatives on the same dates. Retain stderr:
+the checker prints both distributions before enforcing `check_curve` and
+exits nonzero on any missed bound. The [5.0 investigation](../../docs/local-leb-groups.md#reproduction-and-delivery-verdict)
+reports failed delivery gates separately from the cold admission rehearsal.
+
 Compare distributions and signed biases on the same 10,000 random dates and
 two difficult epochs. Admission time includes cold inventory access; traced
 call time excludes the independent oracle and coverage lookup. A process
@@ -229,6 +235,9 @@ to its `assist` directory, and `R` to a new scratch directory. Run the
 ignored diagnostics in release mode with all features. Select
 `LIBEPHEMERIS_FAST_ARC_GRID=1`, then repeat with `LIBEPHEMERIS_FAST_ARC_HOLDOUT=1`
 instead and add `--holdout` to both projection commands for the second site.
+Use fresh output paths in every pass. The force snapshot and its checker
+apply **only to the two regression epochs in the first grid**. Do not compare
+the shifted holdout against those force epochs.
 
 ```sh
 export LIBEPHEMERIS_FAST_ARC_REFERENCE="$R/ivp.json"
@@ -245,6 +254,11 @@ python tools/bench/check_fast_arc_frames.py --data "$D"
 python tools/bench/check_fast_arc_frames.py --data "$D" --truepos
 python tools/bench/check_pallas_projection.py --data "$D"
 ```
+
+Repeat the capture and projection with `LIBEPHEMERIS_FAST_ARC_NOGDEFL=1`
+and `--nogdefl` on `check_fast_arc_projection.py` for each site. The qualifier
+reads the deflection choice from the projection. Reuse the same site's IVP,
+not its previous projection. Run the separate frame and Pallas checks once.
 
 Require all eight IVP/fit/grid combinations at every epoch, both frames,
 identical position words with and without speed, ASSIST trace, flags,
