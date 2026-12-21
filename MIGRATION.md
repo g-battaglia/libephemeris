@@ -9,11 +9,14 @@
 - Planetary `auto` now tries stored coefficients, a **local** JPL kernel,
   then the embedded harmonic model. A previously failing call may succeed
   or return different values. Force `leb` or `jpl` to exclude this fallback.
+  `strict_precision` still guards minor-body and local-group fallback; even
+  when enabled (the default), it does not exclude planetary harmonics.
   Invalid explicit inputs are not ordinary coverage misses. `auto` no longer
   supplies a Horizons client; select `horizons` explicitly for remote calls.
 - `analytical` is independent of installed data. It reports `DE441-H1` for
   harmonic states, not the existing `Analytical` trace of model points. Do
   not assume direct JPL accuracy, planet-centre offsets or event coverage.
+  `calc_pctr` is unsupported in `analytical`: choose `leb` or `jpl` explicitly.
 - External LEB files now default to `indexed` on Unix, including `leb` mode
   and explicitly selected paths. Keep each open file immutable. Windows keeps
   `owned` to allow live pathname replacement; `indexed` is opt-in there.

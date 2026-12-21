@@ -40,12 +40,16 @@ Earth/Moon mass ratio to recover the two barycentric endpoints. Analytic
 first and second derivatives include the taper, blend and TDB-to-TT chain
 rule. Emission or rate samples can require a short continuation at the ends;
 no public epoch outside the interval is admitted. No external theory tables
-are copied. Generate only in a maintenance environment, never at import:
+are copied. Generate only in a maintenance environment, never at import.
+For qualification, activate a fresh CPython 3.12 environment and set `WHEEL`
+to the candidate wheel path. The generator's isolated dependencies do not
+carry over to the independent checks:
 
 ```sh
 uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with jplephem==2.24 \
   python tools/generators/gen_analytical.py /data/de441.bsp /tmp/harmonics
-python tools/bench/qualify_analytical.py --kernel /data/de441.bsp
+uv pip install --python "$(command -v python)" "$WHEEL" numpy==2.5.5 pyerfa==2.0.1.5 jplephem==2.24
+python tools/bench/qualify_analytical.py --wheel "$WHEEL" --kernel /data/de441.bsp
 python tools/bench/benchmark.py --data /data --mode analytical --tier extended \
   --window coverage --workload memory --workload threads --workers 4 \
   --memory-calls 128 --calls 128 --output /tmp/analytical.json

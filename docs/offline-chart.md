@@ -1,7 +1,9 @@
 # An offline chart for Rome
 
 This example pins the bundled base route for 8 April 2024 at 12:00 UTC.
-Use an empty data directory if you have configured alternative LEB images.
+Before starting a fresh process, unset `LIBEPHEMERIS_LEB` (including in
+`.env`), remove any configured `leb_file` and point `LIBEPHEMERIS_DATA_DIR`
+at an empty directory. An explicit selection takes precedence over discovery.
 A separate context allows the sidereal comparison without changing the
 module's tropical chart. Mercury's negative longitude rate means retrograde
 motion in this frame, not a reversal of its heliocentric orbit.

@@ -17,7 +17,12 @@ observer and reference frame with your results.
 
 In `auto`, a coverage miss for a planet or a supporting body retries the
 whole position calculation with the next source. Missing or corrupt explicitly
-selected LEB files remain errors. No Python Skyfield installation is required.
+selected LEB files remain errors. If an optional, automatically discovered
+inventory cannot be opened because a file is missing or structurally invalid,
+`auto` warns with the path and drops that composite rather than using a
+partial set. The data-v4 manifest guard still skips unverified companions of
+a recognized core. Reader configuration, resource limits and local-group
+integrity errors remain fatal. No Python Skyfield installation is required.
 
 Set Python defaults before creating contexts. For example, to restrict
 calculations to local LEB data and prohibit network access:
@@ -37,8 +42,13 @@ For `calc` and `calc_ut`, the harmonic model spans JD TT −3100015.5 to
 8000016.5, inclusive. It returns system barycentres for Mars through Pluto;
 `FLG_CENTER_BODY` for those bodies requires another provider. Geometric lunar
 points use harmonic Moon/Earth states. Mean and interpolated points retain
-their models and limits. Neither events nor minor bodies inherit the planetary
-domain. `get_leb_inventory()` describes files, not these embedded series.
+their models and limits. In `analytical`, `validate_jd_range` checks TT
+against the chosen model without acquiring a kernel. Dynamic sidereal anchors
+such as True Citra use the embedded states for positions, ayanamsha and houses.
+`calc_pctr`, fixed-star positions, eclipse searches and rise/set calculations
+are not supported in this mode. Select `leb` or `jpl` for those operations.
+Neither events nor minor bodies inherit the planetary domain.
+`get_leb_inventory()` describes files, not these embedded series.
 Use `start_tracing()` and `get_trace_results()` to identify `DE441-H1`;
 `Analytical` still denotes existing models. For numerical comparisons consult
 [the source register](sources.md).

@@ -27,8 +27,10 @@ data from `~/.libephemeris` or `LIBEPHEMERIS_TEST_DATA_DIR`, as usual.
 
 1. This preparation targets Python `5.0.0` and Rust core `2.0.0`. The new
    `libephemeris-harmonics` crate is version `1.0.0`; its archive must be
-   checked separately and available before core publication. The
-   bundled data crate stays at `1.0.0`. Keep the internal dependency pins
+   checked separately. Both it and the existing bundled data crate `1.0.0`
+   must resolve from the registry or an exact staged source **before** the
+   [extracted-core test build](../CONTRIBUTING.md#release-checklist), not
+   just before core publication. Keep the internal dependency pins
    and workspace records in `Cargo.lock` aligned with the manifests.
 2. Pin the new Python and Rust core source links to `python-v5.0.0`.
    The data crate and optional tools keep their respective source tags.

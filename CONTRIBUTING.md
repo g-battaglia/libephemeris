@@ -118,6 +118,17 @@ and the Python package have independent versions; the binding's Cargo version
 historical prereleases). Package versions are independent of scientific model
 identifiers. Never move a tag or replace a published version.
 
+**Before running `--compile-core-tests`**, verify that the registry used by
+Cargo can resolve both `libephemeris-core-data = 1.0.0` and
+`libephemeris-harmonics = 1.0.0`. The extracted core uses its packaged
+lockfile outside the workspace: adjacent `.crate` archives do not satisfy
+registry dependencies, even for `--no-default-features`. For `--offline`,
+prepopulate the index and archive cache for all locked dependencies or use a
+staged source replacement with the exact registry checksums. Without staging,
+run the archive check without `--compile-core-tests` first, then repeat with
+that flag after the separately approved data-crate publication and before
+publishing the core. These checks do not publish anything.
+
 ```sh
 cargo package --locked -p libephemeris-core-data
 cargo package --locked --all-features -p libephemeris-harmonics -p libephemeris-core
