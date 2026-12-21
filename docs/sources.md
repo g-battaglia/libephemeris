@@ -46,7 +46,9 @@ are copied. Generate only in a maintenance environment, never at import:
 uv run --no-project --with numpy==2.5.5 --with scipy==1.18.1 --with jplephem==2.24 \
   python tools/generators/gen_analytical.py /data/de441.bsp /tmp/harmonics
 python tools/bench/qualify_analytical.py --kernel /data/de441.bsp
-python tools/bench/analytical_memory.py --mode analytical --threads 4
+python tools/bench/benchmark.py --data /data --mode analytical --tier extended \
+  --window coverage --workload memory --workload threads --workers 4 \
+  --memory-calls 128 --calls 128 --output /tmp/analytical.json
 ```
 
 The qualification command checks the **installed** engine with independent

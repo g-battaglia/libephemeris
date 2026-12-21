@@ -37,10 +37,15 @@ SERIES = 100_000
 
 def dates(inventory, tier, mode, workload, count, seed, window):
     ranges = []
-    if mode != "skyfield":
+    if mode == "analytical":
+        # Explicit harmonic runs stage no kernels. Preserve the benchmark's
+        # tier-specific comparison windows and its three-day support margin.
+        ranges.append({"base": (2396757.5, 2506332.5), "medium": (2287184.5, 2688953.5),
+                       "extended": (-3100015.5, 8000016.5)}[tier])
+    elif mode not in ("jpl", "skyfield"):
         bodies = inventory[f"leb/{tier}_core.leb2"]["coverage"]["bodies"]
         ranges.extend((e["start"], e["stop"]) for e in bodies if e["body"] in CHART_BODIES)
-    if mode != "leb":
+    if mode in ("jpl", "skyfield", "auto"):
         segments = inventory[KERNELS[tier]]["coverage"]["segments_tdb"]
         ranges.extend((start, stop) for _, _, start, stop in segments)
     lower = max(a for a, _ in ranges) + 3
@@ -134,7 +139,8 @@ def worker(path, *, probe=False):
             routes = eph.get_trace_results()
         finally:
             token.reset()
-        expected = "Skyfield" if spec["mode"] == "skyfield" else "LEB"
+        expected = {"analytical": "DE441-H1", "skyfield": "Skyfield",
+                    "jpl": "Skyfield"}.get(spec["mode"], "LEB")
         if any(routes.get(body) != expected for body in bodies):
             raise PrerequisiteError(f"unexpected provider for {workload}: {routes}")
         if shared_medium:
@@ -494,7 +500,7 @@ def main():
     cli.add_argument("--leb-reader", choices=("owned", "indexed"))
     cli.add_argument("--indexed-cache-mib", type=int)
     cli.add_argument("--shared-leb-medium", action="store_true")
-    cli.add_argument("--mode", choices=MODES, action="append")
+    cli.add_argument("--mode", choices=(*MODES, "jpl", "analytical"), action="append")
     cli.add_argument("--tier", choices=LEB_TIERS, action="append")
     cli.add_argument("--workload", choices=WORKLOADS, action="append")
     cli.add_argument("--window", choices=("1900-2100", "1550-2650", "coverage"), default="1900-2100")

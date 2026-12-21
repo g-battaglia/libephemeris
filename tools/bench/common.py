@@ -282,7 +282,7 @@ def prepare(source, destination, modes, tiers, *, companions=False, satellites=F
             names.add(f"leb/{tier}_core.leb2")
             if companions:
                 names.update(f"leb/{tier}_{group}.leb2" for group in ("apogee", "asteroids", "exotics"))
-        if {"skyfield", "auto"}.intersection(modes):
+        if {"skyfield", "jpl", "auto"}.intersection(modes):
             if tier not in KERNELS:
                 raise PrerequisiteError(f"no pinned SPK inventory for {tier}; use LEB mode")
             names.update((KERNELS[tier], f"planet_centers_{tier}.bsp"))
