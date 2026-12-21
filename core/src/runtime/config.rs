@@ -378,7 +378,7 @@ impl Runtime {
 
     /// Set or remove the explicit provider-mode override, without opening data.
     ///
-    /// Names are `auto`, `leb`, `skyfield` (native JPL/SPK) and `horizons`,
+    /// Names are `auto`, `leb`, `jpl` (alias `skyfield`) and `horizons`,
     /// normalized by Unicode lowercase and surrounding-whitespace trimming.
     /// `Some("auto")` explicitly selects automatic routing. `None` instead
     /// removes the override: captured environment/dotenv/TOML may select a
@@ -398,7 +398,9 @@ impl Runtime {
             })?;
         let explicit = mode.map(|_| selected);
         let mut state = self.lock();
-        if state.context.mode() == selected && state.mode == explicit {
+        if state.context.calc_mode_name().eq_ignore_ascii_case(mode.unwrap_or("auto").trim())
+            && state.mode == explicit
+        {
             return Ok(());
         }
         state.cached_session = None;

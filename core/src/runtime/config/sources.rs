@@ -349,13 +349,20 @@ impl ConfigurationSources {
         tier: Option<Tier>,
     ) -> Result<EphemerisContext> {
         let policy = self.leb_read_policy(explicit)?;
+        let env_mode = self.environment("LIBEPHEMERIS_MODE");
+        let file_mode = self.text("mode");
+        let resolved = context::resolve_calc_mode(mode, env_mode, file_mode)?;
+        // Carry only the winning spelling. An overridden legacy setting must
+        // not leak into a later explicit `jpl` selection or retained Session.
+        let spelling = if mode.is_some() {
+            explicit.calc_mode_name()
+        } else {
+            env_mode.filter(|name| !name.trim().is_empty()).or(file_mode).unwrap_or_default()
+        };
         let mut result = explicit
             .clone()
-            .with_mode(context::resolve_calc_mode(
-                mode,
-                self.environment("LIBEPHEMERIS_MODE"),
-                self.text("mode"),
-            )?)
+            .with_mode(resolved)
+            .with_jpl_spelling(spelling)
             .with_tier(context::resolve_tier(
                 tier,
                 self.environment("LIBEPHEMERIS_PRECISION"),

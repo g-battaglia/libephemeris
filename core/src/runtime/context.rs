@@ -17,7 +17,7 @@
 //! state; close also retires retained images without invalidating resources
 //! already owned by active calculations.
 //!
-//! The public provider spelling `skyfield` selects [`ProviderMode::NativeJpl`],
+//! Both `jpl` and its historical alias `skyfield` select [`ProviderMode::NativeJpl`],
 //! the native JPL/SPK route. Sidereal modes, warnings, automatic sentinels
 //! and numeric domains are documented on their corresponding entries.
 
@@ -127,7 +127,7 @@ impl Tier {
 ///
 /// LEB reads only locally bound data. Native JPL uses owned SPK chains, and
 /// Horizons uses the network policy configured for the request. The public
-/// mode spelling `skyfield` selects the native JPL implementation.
+/// mode spellings `jpl` and `skyfield` select the same native JPL implementation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProviderMode {
     /// Sealed local LEB data only.
@@ -150,11 +150,11 @@ fn normalized_calc_mode_name(value: &str) -> String {
 
 impl ProviderMode {
     /// Public calculation-mode name.
-    /// `skyfield` is the retained spelling for the native JPL/SPK route.
+    /// For an explicitly configured alias, see [`EphemerisContext::calc_mode_name`].
     pub fn as_calc_mode_name(self) -> &'static str {
         match self {
             Self::SealedLeb => "leb",
-            Self::NativeJpl => "skyfield",
+            Self::NativeJpl => "jpl",
             Self::HorizonsRemote => "horizons",
             Self::Auto => "auto",
         }
@@ -169,7 +169,7 @@ impl ProviderMode {
     pub fn from_calc_mode_name(name: &str) -> Option<Self> {
         match normalized_calc_mode_name(name).as_str() {
             "auto" => Some(Self::Auto),
-            "skyfield" => Some(Self::NativeJpl),
+            "jpl" | "skyfield" => Some(Self::NativeJpl),
             "leb" => Some(Self::SealedLeb),
             "horizons" => Some(Self::HorizonsRemote),
             _ => None,
@@ -357,6 +357,8 @@ pub struct EphemerisContext {
     sidereal: SiderealConfig,
     tier: Tier,
     mode: ProviderMode,
+    // Presentation only: a legacy name must never select a separate backend.
+    legacy_jpl_name: bool,
     paths: DataPaths,
     angles_cache: HashMap<String, f64>,
     user_delta_t_days: Option<f64>,
@@ -578,13 +580,24 @@ impl EphemerisContext {
     pub fn with_mode(mut self, mode: ProviderMode) -> Self {
         self.leb_provider = Default::default();
         self.mode = mode;
+        self.legacy_jpl_name = false;
         self.refresh_iers_source();
         self
     }
 
-    /// Set the provider mode by release calc-mode name (normalized
-    /// Unicode lowercase/Unicode-whitespace-insensitive: `"auto"` / `"skyfield"` / `"leb"`
-    /// / `"horizons"`). Normalization uses Unicode lowercase and source strip; unknown spellings are [`Error::InvalidCalcMode`]
+    /// Preserve the user's normalized spelling without changing the route.
+    pub(crate) fn with_jpl_spelling(mut self, name: &str) -> Self {
+        self.legacy_jpl_name = self.mode == ProviderMode::NativeJpl && name.trim().eq_ignore_ascii_case("skyfield");
+        self
+    }
+
+    /// Resolved mode name, retaining `skyfield` for legacy configuration round trips.
+    pub fn calc_mode_name(&self) -> &'static str {
+        if self.legacy_jpl_name { "skyfield" } else { self.mode.as_calc_mode_name() }
+    }
+
+    /// Set the provider mode by its normalized name.
+    /// Unknown spellings are [`Error::InvalidCalcMode`]
     /// naming `set_calc_mode` as the source, mirroring the release
     /// `ValueError`.
     pub fn with_mode_name(mut self, name: &str) -> Result<Self> {
@@ -595,7 +608,7 @@ impl EphemerisContext {
             })?;
         self.leb_provider = Default::default();
         self.refresh_iers_source();
-        Ok(self)
+        Ok(self.with_jpl_spelling(name))
     }
 
     /// Attach a Horizons network configuration (consuming builder for
@@ -2224,7 +2237,7 @@ mod tests {
     fn calc_mode_names_normalize_and_round_trip() {
         for (mode, name) in [
             (ProviderMode::Auto, "auto"),
-            (ProviderMode::NativeJpl, "skyfield"),
+            (ProviderMode::NativeJpl, "jpl"),
             (ProviderMode::SealedLeb, "leb"),
             (ProviderMode::HorizonsRemote, "horizons"),
         ] {
