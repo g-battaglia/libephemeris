@@ -63,7 +63,22 @@ impl Session {
                 )
             });
         }
-        let native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
+        let planetary_auto =
+            self.ctx.mode() == ProviderMode::Auto && positions::is_leb_stored_state_body(body);
+        let mut native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
+        if planetary_auto {
+            // Even a concurrent unlink after the presence check must not
+            // turn this local leg into an implicit BSP download.
+            native_ctx.set_network_policy(Some(crate::context::NetworkPolicy::Sealed));
+            if !selected_local_main(&self.ctx, main_image) {
+                if let Some(name) = self.ctx.ephemeris_file_override() {
+                    return Err(Error::SpkFileNotFound {
+                        path: name.to_owned(),
+                    });
+                }
+                return self.analytical_position(request);
+            }
+        }
         let native_request = positions::ServingRequest {
             ctx: &native_ctx,
             delta_t_model: self.delta_t_model(),
@@ -97,11 +112,23 @@ impl Session {
                 main_image,
             )
         };
-        let remote = self.ctx.mode() == ProviderMode::HorizonsRemote
-            || (self.ctx.mode() == ProviderMode::Auto
-                && !selected_local_main(&self.ctx, main_image));
-        if !remote {
-            return native(jd, body, input_flags, is_ut);
+        if self.ctx.mode() != ProviderMode::HorizonsRemote {
+            return match native(jd, body, input_flags, is_ut) {
+                Err(error)
+                    if planetary_auto
+                        && cfg!(feature = "analytical")
+                        && matches!(
+                            error.primary_error(),
+                            Error::SpkOutOfRange { .. }
+                                | Error::EphemerisRange { .. }
+                                | Error::SpkUnregisteredBody { .. }
+                                | Error::SpkBodyNotFound { .. }
+                        ) =>
+                {
+                    self.analytical_position(request)
+                }
+                outcome => outcome,
+            };
         }
         let remote_ctx = if self.ctx.horizons_client().is_some() {
             self.ctx.clone()
@@ -133,16 +160,7 @@ fn selected_local_main(
     ctx: &EphemerisContext,
     main_image: Option<&dyn MainImageAcquisition>,
 ) -> bool {
-    let filename =
-        positions::select_de_kernel(ctx.ephemeris_file_override(), None, None, ctx.tier());
-    let file = std::path::Path::new(filename);
-    let present = if file.is_absolute() {
-        file.is_file()
-    } else {
-        [ctx.jpl_data_dir(), ctx.paths().jpl_dir.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|directory| directory.join(file).is_file())
-    };
-    present || main_image.is_some_and(|acquire| acquire.has_current(ctx))
+    positions::selected_main_file_present(ctx)
+        || main_image.is_some_and(|acquire| acquire.has_current(ctx))
+        || (main_image.is_none() && ctx.spk_registry().body_for_naif_target(10).is_some())
 }

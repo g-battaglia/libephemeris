@@ -264,7 +264,7 @@ fn perform(request: &Request, runtime: &Runtime) -> Result<bool> {
                     )?;
                     Ok(true)
                 }
-                ProviderMode::SealedLeb => Ok(true),
+                ProviderMode::SealedLeb | ProviderMode::Analytical => Ok(true),
             }
         }
         Target::All => {

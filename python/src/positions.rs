@@ -141,7 +141,8 @@ fn calc(py: Python<'_>, tjdet: f64, planet: i32, flags: i32) -> PyResult<Positio
 /// Parameters
 /// ----------
 /// mode : str or None
-///     'leb', 'jpl' (alias 'skyfield'), 'auto' or 'horizons'. 'jpl' names the native
+///     'leb', 'jpl' (alias 'skyfield'), 'analytical', 'auto' or 'horizons'.
+///     'jpl' names the native
 ///     Rust JPL/SPK route, not a Python engine. None clears the explicit
 ///     override so captured environment/dotenv/TOML settings and then the
 ///     default 'auto' apply. No ephemeris is opened by this setter.

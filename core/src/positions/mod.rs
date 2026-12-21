@@ -749,6 +749,8 @@ pub enum BackendLeg {
     NativeJpl,
     /// Remote Horizons vectors (Horizons request/client layer).
     Horizons,
+    /// Embedded DE441-H1 trigonometric series.
+    Analytical,
 }
 
 /// Which provider sources are provisioned for one routing decision.
@@ -764,8 +766,8 @@ pub struct LegAvailability {
     local_jpl_ready: bool,
 }
 
-/// Ordered backend chain for one calculation: stored LEB, remote Horizons,
-/// and native JPL/SPK, according to the configured mode and availability.
+/// Ordered backend chain for one calculation. Only explicit Horizons
+/// requests can include a remote vector provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RoutePlan {
     legs: [BackendLeg; 3],
@@ -1791,6 +1793,8 @@ pub use routing::{
 };
 pub(crate) use routing::{local_jpl_topo, local_jpl_topo_velocity_tt};
 pub use routing::{serving_model_position, serving_model_position_with_models};
+#[cfg(feature = "analytical")]
+pub(crate) use site_clock::configured_site_ut1_partner;
 pub(crate) use site_clock::configured_site_ut1_partner_with_table;
 mod frames;
 pub use frames::apply_aberration;

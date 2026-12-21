@@ -847,11 +847,11 @@ pub fn provider_from_images<'a>(
 
 /// Borrowed serving view. All numerical processing stays in the published
 /// producer's generic SealedServing, with this real provider and its nutation.
-pub struct ServingStack<'s, 'c> {
+pub struct ServingStack<'s, 'c, P = BoundProvider<'c>> {
     /// Actual explicitly configured provider mode.
     mode: ProviderMode,
     /// Public producer serving, borrowing the selected index and nutation feed.
-    pub serving: &'s SealedServing<'s, BoundProvider<'c>>,
+    pub serving: &'s SealedServing<'s, P>,
     /// TT JD → nutation longitude/obliquity radians, selected stored carrier.
     pub nutation_at: &'s dyn Fn(f64) -> Result<(f64, f64)>,
     /// Whether the angle callback is the retained provider's stored series.
@@ -892,7 +892,26 @@ impl<'s, 'c> ServingStack<'s, 'c> {
             delta_cfg: self.delta_cfg,
         }
     }
+}
 
+#[cfg(feature = "analytical")]
+impl<'s, 'c> ServingStack<'s, 'c, crate::analytical::Harmonics> {
+    /// Bind an independent series provider to the native clock and IAU feed.
+    pub(crate) fn analytical(
+        serving: &'s SealedServing<'s, crate::analytical::Harmonics>,
+        delta_cfg: &'s DeltaTConfig<'c>,
+    ) -> Self {
+        Self {
+            mode: ProviderMode::Analytical,
+            serving,
+            nutation_at: &crate::erfa::nut06a,
+            stored_nutation_feed: false,
+            delta_cfg,
+        }
+    }
+}
+
+impl<P: StateProvider> ServingStack<'_, '_, P> {
     /// Longitude-nutation derivative of the actual consumed feed, degrees/day.
     /// Stored angles use their same owned polynomial's analytical TT derivative;
     /// an explicit replacement differentiates that callback, without consulting
@@ -1835,7 +1854,7 @@ pub fn with_fixed_epoch_engine_with_anchor_clocks<R>(
 /// Private native binding: the supplied closure is the same stored calculation.
 /// Public opaque closures never acquire the local word-motion capability.
 pub(crate) fn with_fixed_epoch_engine_with_native_motion<R>(
-    stack: &ServingStack<'_, '_>,
+    stack: &ServingStack<'_, '_, impl StateProvider>,
     ctx: &EphemerisContext,
     tropical: &dyn Fn(f64, i32, i32) -> Result<(PositionResult, i32)>,
     anchors: Option<&dyn crate::sidereal::DynamicAnchorProvider>,
@@ -1847,7 +1866,7 @@ pub(crate) fn with_fixed_epoch_engine_with_native_motion<R>(
 
 #[allow(clippy::too_many_arguments)]
 fn with_fixed_epoch_engine_impl<R>(
-    stack: &ServingStack<'_, '_>,
+    stack: &ServingStack<'_, '_, impl StateProvider>,
     ctx: &EphemerisContext,
     tropical: &dyn Fn(f64, i32, i32) -> Result<(PositionResult, i32)>,
     anchors: Option<&dyn crate::sidereal::DynamicAnchorProvider>,

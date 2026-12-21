@@ -826,7 +826,7 @@ pub fn with_sealed_serving_stack<'c, R>(
     let mode = ctx.mode();
     match mode {
         ProviderMode::SealedLeb | ProviderMode::Auto => {}
-        ProviderMode::NativeJpl | ProviderMode::HorizonsRemote => {
+        ProviderMode::NativeJpl | ProviderMode::HorizonsRemote | ProviderMode::Analytical => {
             return Err(Error::ConfigurationMissing {
                 missing_config: "non_leb_leg_wiring",
                 suggestion: "only sealed/Auto-with-LEB serving is bound yet (POS-02/POS-09 own the native-JPL/Horizons legs)",
@@ -871,7 +871,7 @@ pub fn with_sealed_calc_engine<R>(
 ) -> Result<R> {
     match ctx.mode() {
         ProviderMode::SealedLeb | ProviderMode::Auto => {}
-        ProviderMode::NativeJpl | ProviderMode::HorizonsRemote => {
+        ProviderMode::NativeJpl | ProviderMode::HorizonsRemote | ProviderMode::Analytical => {
             return Err(Error::ConfigurationMissing {
                 missing_config: "non_leb_leg_wiring",
                 suggestion: "the sealed factory requires a sealed/Auto LEB context; use with_shared_calc_engine for local SPK",
@@ -1002,6 +1002,12 @@ pub fn with_shared_calc_outputs_at_entry<R>(
     match mode {
         ProviderMode::NativeJpl => return with_native_jpl_entry_outputs(req, original_ut, f),
         ProviderMode::SealedLeb | ProviderMode::Auto => {}
+        ProviderMode::Analytical => {
+            return Err(Error::ConfigurationMissing {
+                missing_config: "analytical_session",
+                suggestion: "use Session::calc or Session::calc_ut for the embedded analytical provider",
+            });
+        }
         ProviderMode::HorizonsRemote => {
             return Err(Error::ConfigurationMissing {
                 missing_config: "non_leb_leg_wiring",

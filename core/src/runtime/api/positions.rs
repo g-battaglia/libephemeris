@@ -13,6 +13,8 @@ mod acquisition;
 pub use acquisition::PositionAcquisitions;
 use acquisition::{FastPositionAnchors, PositionAnchors};
 
+#[path = "position_analytical.rs"]
+mod analytical_entry;
 #[path = "position_continuation.rs"]
 mod continuation;
 #[path = "pctr_main_image.rs"]
@@ -353,6 +355,16 @@ impl Session {
             input_flags,
         } = request;
         let (jd, is_ut) = epoch.into_entry();
+        // Forced analytical requests do not touch stored catalogs, model
+        // callbacks, external images or the remote client. ECL_NUT is data-free.
+        if self.ctx.mode() == ProviderMode::Analytical && body != ECL_NUT {
+            let (values, returned) = self.analytical_position(request)?;
+            return Ok(completed_position(
+                values,
+                returned,
+                self.diagnostics.join("; "),
+            ));
+        }
         // Catalog identifiers finish before any body or live-anchor serving.
         if let Some(position) = self.catalog_position(request)? {
             return Ok(position);
@@ -1836,10 +1848,35 @@ fn stored_state_with_clock_at(
     site_clock: &SiteClock<'_>,
     public_epoch: Option<f64>,
 ) -> Result<([f64; 6], i32), Error> {
+    provider_state_with_clock(stack, ctx, tt, body, flags, xyz, site_clock).map_err(|error| {
+        // Only a sealed reader maps a support miss to public body coverage.
+        let provider = stack.serving.provider();
+        if ctx.mode() == ProviderMode::SealedLeb {
+            if let Some(mapped) =
+                public_epoch.and_then(|epoch| provider.public_calc_range_error(&error, body, epoch))
+            {
+                return mapped;
+            }
+        }
+        positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, tt, error)
+    })
+}
+
+/// Shared ICRS observer, corrections and frame pipeline. Acquisition and
+/// error policy remain the responsibility of the selected provider.
+fn provider_state_with_clock(
+    stack: &ServingStack<'_, '_, impl positions::StateProvider>,
+    ctx: &EphemerisContext,
+    tt: f64,
+    body: i32,
+    flags: i32,
+    xyz: bool,
+    site_clock: &SiteClock<'_>,
+) -> Result<([f64; 6], i32), Error> {
     let site = ctx
         .observer()
         .map(|o| (o.lon_deg(), o.lat_deg(), o.height_m()));
-    let result = match positions::resolve_topo_request(flags, body, site, None)? {
+    match positions::resolve_topo_request(flags, body, site, None)? {
         TopoPlan::Geocentric | TopoPlan::TopoNoop => {
             if xyz {
                 positions::serving_compute_xyz_tt(stack.serving, tt, body, flags)
@@ -1892,21 +1929,7 @@ fn stored_state_with_clock_at(
                 )
             }
         }
-    };
-    // Both observer routes expose requested-body coverage errors, not raw
-    // support-body misses. Auto retains its existing non-sealed taxonomy.
-    result.map_err(|e| {
-        let provider = stack.serving.provider();
-        let public_error = public_epoch.and_then(|epoch| {
-            (ctx.mode() == ProviderMode::SealedLeb)
-                .then(|| provider.public_calc_range_error(&e, body, epoch))
-                .flatten()
-        });
-        match public_error {
-            Some(error) => error,
-            None => positions::escalate_sealed_provider_miss(ctx.mode(), provider, body, tt, e),
-        }
-    })
+    }
 }
 
 #[cfg(test)]

@@ -136,9 +136,9 @@ pub enum ProviderMode {
     NativeJpl,
     /// Explicit remote Horizons provider (NET transport).
     HorizonsRemote,
-    /// Routed selection per the accepted `auto` contract (route-planning layer):
-    /// sealed LEB when bound, remote Horizons exactly when no local JPL
-    /// source exists, native JPL otherwise. This is the release default.
+    /// Embedded planetary and lunar harmonic series, with no external data.
+    Analytical,
+    /// Prefer LEB, then local JPL and finally the embedded harmonic series.
     #[default]
     Auto,
 }
@@ -155,6 +155,7 @@ impl ProviderMode {
         match self {
             Self::SealedLeb => "leb",
             Self::NativeJpl => "jpl",
+            Self::Analytical => "analytical",
             Self::HorizonsRemote => "horizons",
             Self::Auto => "auto",
         }
@@ -170,6 +171,7 @@ impl ProviderMode {
         match normalized_calc_mode_name(name).as_str() {
             "auto" => Some(Self::Auto),
             "jpl" | "skyfield" => Some(Self::NativeJpl),
+            "analytical" => Some(Self::Analytical),
             "leb" => Some(Self::SealedLeb),
             "horizons" => Some(Self::HorizonsRemote),
             _ => None,
@@ -179,14 +181,14 @@ impl ProviderMode {
 
 /// Process network policy.
 ///
-/// `"auto"` seals the sealed-LEB mode and allows
+/// `"auto"` seals the LEB and analytical modes and allows
 /// every other mode; `"sealed"` and `"allow"` are explicit overrides.
 /// The `download` provisioning command selects `"allow"` because a
 /// download is an explicit provisioning action, not calculation-time
 /// egress (the download-provisioning layer owns that call site).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NetworkPolicy {
-    /// Mode-dependent default: sealed under sealed LEB, allowed otherwise.
+    /// Mode-dependent default: sealed for LEB and analytical, allowed otherwise.
     #[default]
     Auto,
     /// Network access is permitted.
@@ -510,7 +512,7 @@ impl EphemerisContext {
     }
 
     /// Default context: no observer (geocentric), tropical, medium tier
-    /// routed `auto` mode (the route-planning layer plans LEB → Horizons → native-JPL from the
+    /// routed `auto` mode (the route-planning layer plans LEB → local JPL → analytical from the
     /// bound stores), no data paths, and every Delta-T/refraction
     /// override unset (automatic).
     pub fn new() -> Self {
@@ -587,13 +589,18 @@ impl EphemerisContext {
 
     /// Preserve the user's normalized spelling without changing the route.
     pub(crate) fn with_jpl_spelling(mut self, name: &str) -> Self {
-        self.legacy_jpl_name = self.mode == ProviderMode::NativeJpl && name.trim().eq_ignore_ascii_case("skyfield");
+        self.legacy_jpl_name =
+            self.mode == ProviderMode::NativeJpl && name.trim().eq_ignore_ascii_case("skyfield");
         self
     }
 
     /// Resolved mode name, retaining `skyfield` for legacy configuration round trips.
     pub fn calc_mode_name(&self) -> &'static str {
-        if self.legacy_jpl_name { "skyfield" } else { self.mode.as_calc_mode_name() }
+        if self.legacy_jpl_name {
+            "skyfield"
+        } else {
+            self.mode.as_calc_mode_name()
+        }
     }
 
     /// Set the provider mode by its normalized name.
@@ -1947,7 +1954,7 @@ pub fn effective_network_policy(
         NetworkPolicy::Allow => EffectiveNetworkPolicy::Allow,
         NetworkPolicy::Sealed => EffectiveNetworkPolicy::Sealed,
         NetworkPolicy::Auto => match mode {
-            ProviderMode::SealedLeb => EffectiveNetworkPolicy::Sealed,
+            ProviderMode::SealedLeb | ProviderMode::Analytical => EffectiveNetworkPolicy::Sealed,
             _ => EffectiveNetworkPolicy::Allow,
         },
     }
@@ -2238,6 +2245,7 @@ mod tests {
         for (mode, name) in [
             (ProviderMode::Auto, "auto"),
             (ProviderMode::NativeJpl, "jpl"),
+            (ProviderMode::Analytical, "analytical"),
             (ProviderMode::SealedLeb, "leb"),
             (ProviderMode::HorizonsRemote, "horizons"),
         ] {

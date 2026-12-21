@@ -357,7 +357,10 @@ impl ConfigurationSources {
         let spelling = if mode.is_some() {
             explicit.calc_mode_name()
         } else {
-            env_mode.filter(|name| !name.trim().is_empty()).or(file_mode).unwrap_or_default()
+            env_mode
+                .filter(|name| !name.trim().is_empty())
+                .or(file_mode)
+                .unwrap_or_default()
         };
         let mut result = explicit
             .clone()

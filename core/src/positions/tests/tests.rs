@@ -1719,32 +1719,30 @@ mod routing {
             plan_route(HorizonsRemote, full, net).legs(),
             &[BackendLeg::Horizons, BackendLeg::NativeJpl]
         );
-        // Auto: LEB when provisioned, Horizons exactly when no local
-        // JPL source exists, native JPL always last.
+        // Network permission alone never requests a remote vector. Rust
+        // users can omit the embedded series without changing this invariant.
         assert_eq!(
-            plan_route(Auto, full, net).legs(),
-            &[BackendLeg::Leb, BackendLeg::NativeJpl]
+            plan_route(Analytical, full, net).legs(),
+            &[BackendLeg::Analytical]
         );
-        assert_eq!(
-            plan_route(Auto, LegAvailability::new(true, false), net).legs(),
-            &[BackendLeg::Leb, BackendLeg::Horizons, BackendLeg::NativeJpl]
-        );
-        assert_eq!(
-            plan_route(Auto, LegAvailability::new(false, true), net).legs(),
-            &[BackendLeg::NativeJpl]
-        );
-        assert_eq!(
-            plan_route(Auto, bare, net).legs(),
-            &[BackendLeg::Horizons, BackendLeg::NativeJpl]
-        );
-        // The network gate fires at leg-attempt time, never by
-        // omitting legs from the plan — and it travels in the plan.
-        let sealed_plan = plan_route(Auto, bare, EffectiveNetworkPolicy::Sealed);
-        assert_eq!(
-            sealed_plan.legs(),
-            &[BackendLeg::Horizons, BackendLeg::NativeJpl]
-        );
-        assert_eq!(sealed_plan.network_gate(), EffectiveNetworkPolicy::Sealed);
+        for policy in [net, EffectiveNetworkPolicy::Sealed] {
+            for (availability, mut expected) in [
+                (full, vec![BackendLeg::Leb, BackendLeg::NativeJpl]),
+                (LegAvailability::new(true, false), vec![BackendLeg::Leb]),
+                (
+                    LegAvailability::new(false, true),
+                    vec![BackendLeg::NativeJpl],
+                ),
+                (bare, vec![]),
+            ] {
+                if cfg!(feature = "analytical") {
+                    expected.push(BackendLeg::Analytical);
+                }
+                let plan = plan_route(Auto, availability, policy);
+                assert_eq!(plan.legs(), expected);
+                assert_eq!(plan.network_gate(), policy);
+            }
+        }
         assert!(LegAvailability::new(true, false).leb_ready());
         assert!(!LegAvailability::new(true, false).local_jpl_ready());
     }

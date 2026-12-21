@@ -876,7 +876,7 @@ impl fmt::Display for Error {
             Self::InvalidCalcMode { value, source } => {
                 write!(
                     f,
-                    "Invalid calculation mode from {source}: {value:?}. Must be one of: [\"auto\", \"skyfield\", \"leb\", \"horizons\"]"
+                    "Invalid calculation mode from {source}: {value:?}. Must be one of: [\"auto\", \"jpl\", \"skyfield\", \"leb\", \"analytical\", \"horizons\"]"
                 )
             }
             Self::InvalidTier { value } => {

@@ -8,10 +8,8 @@ use std::sync::Arc;
 impl Runtime {
     /// Select a shared Horizons transport/cache without making a network request.
     ///
-    /// Explicit LEB/native modes return `None`. Auto also returns `None` when
-    /// its selected local main file or retained main owner exists; checking
-    /// local presence can probe the filesystem. Otherwise the runtime lazily
-    /// retains a client and returns an [`Arc`] sharing it with active users.
+    /// Only explicit Horizons mode can create a client. In particular, a
+    /// missing local kernel cannot cause `auto` to acquire a remote client.
     /// Reset/close retire the runtime's reference, not those active owners.
     ///
     /// Returning a client does not grant network permission: consuming calls
@@ -21,16 +19,8 @@ impl Runtime {
     pub fn get_horizons_client(&self) -> Result<Option<Arc<HorizonsClient>>> {
         let mut state = self.edit();
         let context = self.resolve(&state)?;
-        match context.mode() {
-            ProviderMode::SealedLeb | ProviderMode::NativeJpl => return Ok(None),
-            ProviderMode::Auto => {
-                if crate::positions::selected_main_file_present(&context)
-                    || self.main_image.has_current(&context)
-                {
-                    return Ok(None);
-                }
-            }
-            ProviderMode::HorizonsRemote => {}
+        if context.mode() != ProviderMode::HorizonsRemote {
+            return Ok(None);
         }
         if let Some(client) = &state.horizons_client {
             return Ok(Some(Arc::clone(client)));

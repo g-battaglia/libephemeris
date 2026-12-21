@@ -22,7 +22,7 @@ use crate::time::{DeltaTConfig, DeltaTModel, deltat_with_config};
 /// Configured lookup errors propagate unchanged. No generic typed error is
 /// treated as permission to substitute a stored Delta-T table: doing so needs
 /// an independently established recoverable lookup classification.
-pub(super) fn configured_site_ut1_partner(
+pub(crate) fn configured_site_ut1_partner(
     tt: f64,
     original_ut: Option<f64>,
     delta_t_days: &dyn Fn(f64) -> Result<f64>,
