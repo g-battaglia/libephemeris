@@ -378,6 +378,7 @@ version = "1.2.0"
 dependencies = [
  "chrono",
  "libephemeris-core-data",
+ "libephemeris-harmonics",
  "log",
  "md-5",
  "memmap2",
@@ -393,6 +394,10 @@ dependencies = [
 
 [[package]]
 name = "libephemeris-core-data"
+version = "1.0.0"
+
+[[package]]
+name = "libephemeris-harmonics"
 version = "1.0.0"
 
 [[package]]

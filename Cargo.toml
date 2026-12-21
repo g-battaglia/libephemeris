@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "core/data", "python"]
+members = ["core", "core/data", "core/harmonics", "python"]
 default-members = ["core"]
 resolver = "3"
 
