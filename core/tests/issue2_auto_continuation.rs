@@ -80,6 +80,44 @@ fn automatic_provider_cannot_download_under_sealed_network_policy() {
     assert!(session.context().spk_registry().is_empty());
 }
 
+/// Validate raw public flags before either a missing kernel or optional feature.
+#[test]
+fn auto_invalid_flags_precede_provider_selection() {
+    for kernel in [None, Some("missing.bsp")] {
+        let session = Session::from_context(
+            EphemerisContext::new()
+                .with_mode(ProviderMode::Auto)
+                .with_ephemeris_file(kernel)
+                .with_network_policy(Some(NetworkPolicy::Sealed)),
+        );
+        for entry in [Session::calc, Session::calc_ut] {
+            let error = entry(&session, 2451545.0, MARS, FLG_BARYCTR | FLG_MOSEPH).unwrap_err();
+            assert!(matches!(
+                error.primary_error(),
+                Error::UnsupportedFlagCombination { .. }
+            ));
+        }
+    }
+}
+
+/// An unrelated LEB must not prevent a complete lunar support-state retry.
+#[cfg(feature = "analytical")]
+#[test]
+fn partial_lunar_endpoints_retry_only_in_auto() {
+    let auto = Session::from_context(context(ProviderMode::Auto));
+    let direct = Session::from_context(context(ProviderMode::Analytical));
+    let forced = Session::from_context(context(ProviderMode::SealedLeb));
+    for entry in [Session::calc, Session::calc_ut] {
+        for body in [TRUE_NODE, -TRUE_NODE, OSCU_APOG] {
+            let expected = entry(&direct, 2451545.0, body, FLG_SPEED).unwrap();
+            let actual = entry(&auto, 2451545.0, body, FLG_SPEED).unwrap();
+            assert_eq!(actual.values, expected.values);
+            assert_eq!(actual.returned_flags, expected.returned_flags);
+            assert!(entry(&forced, 2451545.0, body, FLG_SPEED).is_err());
+        }
+    }
+}
+
 #[test]
 fn closing_one_context_does_not_retire_another_reader_owner() {
     let mut original = context(ProviderMode::SealedLeb);

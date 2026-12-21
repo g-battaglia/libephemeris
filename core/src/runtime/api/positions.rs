@@ -421,6 +421,9 @@ impl Session {
                         Error::LebOutOfRange { .. }
                             | Error::LebBodyNotFound { .. }
                             | Error::EphemerisRange { .. }
+                            | Error::UnknownBody {
+                                body_id: EARTH | MOON
+                            }
                     ) =>
             {
                 Some(self.position_after_fast(

@@ -365,6 +365,70 @@ mod tests {
             .as_ptr()
     }
 
+    /// Restrict only the main opener, not the shared clock owner's resolver.
+    #[test]
+    fn auto_seals_the_bsp_opener_without_sealing_iers() {
+        use crate::iers::{IersAcquisitionRequest, ResolvedIersAcquisition};
+
+        /// Observe the real lazy request, but never attempt a download in tests.
+        fn observe(request: &IersAcquisitionRequest) -> Result<ResolvedIersAcquisition> {
+            assert_eq!(request.network_policy, Some(NetworkPolicy::Allow));
+            assert_eq!(request.auto_download, Some(true));
+            Ok(ResolvedIersAcquisition {
+                directory: request.cache_dir.clone().unwrap(),
+                auto_download: false,
+                network: Ok(EffectiveNetworkPolicy::Sealed),
+            })
+        }
+
+        let data = Sandbox::new();
+        data.image("local.bsp");
+        let mut ctx = data
+            .context()
+            .with_mode(ProviderMode::Auto)
+            .with_ephemeris_file(Some("local.bsp"))
+            .with_network_policy(Some(NetworkPolicy::Allow))
+            .with_iers_cache_dir(Some(data.0.clone()))
+            .with_iers_auto_download(Some(true))
+            .with_iers_delta_t(Some(true));
+        ctx.set_iers_boundary_resolver(Some(observe));
+        use crate::constants::{FLG_SIDEREAL, SIDBIT_USER_UT, SIDM_USER};
+        assert!(
+            ctx.set_sidereal_mode(SIDM_USER | SIDBIT_USER_UT, 2451544.0, 24.0)
+                .is_empty()
+        );
+        let session = Session::from_context(ctx);
+        let opened = Cell::new(false);
+        let opener = |current: &EphemerisContext| {
+            opened.set(true);
+            assert_eq!(
+                current.effective_network_policy(),
+                EffectiveNetworkPolicy::Sealed
+            );
+            crate::positions::acquire_current_main_image(current)
+        };
+        // A USER_UT defining epoch consumes the configured clock after main
+        // acquisition. Mean-node geometry needs no numerical SPK coefficients.
+        assert!(
+            session
+                .context()
+                .iers_source()
+                .loaded_row_snapshot()
+                .is_none()
+        );
+        session
+            .calc_ut_with_main_image(2451546.0, MEAN_NODE, FLG_SIDEREAL, &opener)
+            .unwrap();
+        assert!(opened.get());
+        assert!(
+            session
+                .context()
+                .iers_source()
+                .loaded_row_snapshot()
+                .is_some()
+        );
+    }
+
     #[test]
     fn public_session_acquires_late_despite_minor_registry_and_keeps_receipt_on_error() {
         let data = Sandbox::new();

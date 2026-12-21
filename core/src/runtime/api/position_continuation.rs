@@ -67,11 +67,11 @@ impl Session {
         let planetary_auto = self.ctx.mode() == ProviderMode::Auto
             && (positions::is_leb_stored_state_body(body)
                 || crate::lunar::is_lunar_point(source_body));
-        let mut native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
         if planetary_auto {
-            // Even a concurrent unlink after the presence check must not
-            // turn this local leg into an implicit BSP download.
-            native_ctx.set_network_policy(Some(crate::context::NetworkPolicy::Sealed));
+            positions::validate_barycentric_moseph(
+                input_flags,
+                if is_ut { "calc_ut" } else { "calc" },
+            )?;
             if !selected_local_main(&self.ctx, main_image) {
                 if let Some(name) = self.ctx.ephemeris_file_override() {
                     return Err(Error::SpkFileNotFound {
@@ -81,6 +81,27 @@ impl Session {
                 return self.analytical_position(request);
             }
         }
+        let native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
+        // Seal only the BSP opener, even if the file disappears after selection.
+        // The native entry rebinds its receipt to native_ctx before any clock
+        // lookup, so the shared IERS cache retains the caller's network policy.
+        let local_open = |ctx: &EphemerisContext| {
+            let sealed = ctx
+                .clone()
+                .with_network_policy(Some(crate::context::NetworkPolicy::Sealed));
+            match main_image {
+                Some(opener) => opener.acquire(&sealed),
+                None => positions::acquire_current_main_image(&sealed),
+            }
+        };
+        // A direct Session with a registered Sun already owns its main image.
+        let main_image = if planetary_auto
+            && (main_image.is_some() || self.ctx.spk_registry().body_for_naif_target(10).is_none())
+        {
+            Some(&local_open as &dyn MainImageAcquisition)
+        } else {
+            main_image
+        };
         let native_request = positions::ServingRequest {
             ctx: &native_ctx,
             delta_t_model: self.delta_t_model(),
