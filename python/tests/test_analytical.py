@@ -155,6 +155,54 @@ def test_analytical_public_range_and_independent_lunar_models(tmp_path):
     ''')
 
 
+def test_analytical_centre_priority_and_anchor_coverage(tmp_path):
+    """Only a genuine centre zero can bypass the harmonic epoch check."""
+    run_isolated(tmp_path, '''
+        e.set_calc_mode('analytical')
+        e.set_topo(12.5, 41.9, 25.)
+        e.set_sid_mode(e.SIDM_TRUE_CITRA)
+        for body in (e.TRUE_NODE, -e.TRUE_NODE, e.OSCU_APOG):
+            for centre in (e.FLG_HELCTR, e.FLG_BARYCTR):
+                flags = e.FLG_TOPOCTR | centre
+                token = e.start_tracing()
+                try:
+                    actual = e.calc(2451545., body, flags)
+                    assert e.get_trace_results()[body] == 'DE441-H1'
+                    assert actual == e.calc(2451545., body, e.FLG_TOPOCTR)
+                finally:
+                    token.reset()
+                for t in (-3100015.75, 8000016.75):
+                    for point, bits in ((body, flags), (e.MEAN_NODE, e.FLG_SIDEREAL)):
+                        try:
+                            e.calc(t, point, bits)
+                        except e.EphemerisRangeError:
+                            continue
+                        raise AssertionError(('physical samples leaked', t, point, bits))
+                    assert e.calc(t, body, centre | e.FLG_SIDEREAL)[0][2] == 0.
+    ''')
+
+
+def test_analytical_anchor_rate_uses_the_same_terminal_cell_as_position(tmp_path):
+    """The last truncated 16-day cell requires an exact ray and tangent."""
+    run_isolated(tmp_path, '''
+        e.set_calc_mode('analytical')
+        e.set_sid_mode(e.SIDM_TRUE_CITRA)
+        for flags in (e.FLG_TRUEPOS, e.FLG_NOGDEFL):
+            for jd in (-3100015.5, 8000016., 8000016.25, 8000016.5):
+                _, offset = e.get_ayanamsa_ex(jd, flags)
+                tropical = e.calc(jd, e.MARS, flags)[0][0]
+                sidereal = flags | e.FLG_SIDEREAL
+                state = e.calc(jd, e.MARS, sidereal | e.FLG_SPEED)[0]
+                assert state[:3] == e.calc(jd, e.MARS, sidereal)[0][:3]
+                assert abs(math.remainder(tropical - state[0] - offset, 360)) < 1e-6
+                # Stay within one cell and never sample outside public coverage.
+                h = -1/128 if jd == 8000016.5 else 1/128
+                delta = lambda i: math.remainder(e.calc(jd+i*h, e.MARS, sidereal)[0][0] - state[0], 360)
+                estimate = (48*delta(1) - 36*delta(2) + 16*delta(3) - 3*delta(4)) / (12*h)
+                assert abs(estimate - state[3]) < 2e-6, (jd, flags, estimate, state)
+    ''')
+
+
 def test_analytical_anchors_and_unavailable_operations(tmp_path):
     """True Citra uses the same embedded anchor for positions and houses."""
     run_isolated(tmp_path, '''

@@ -22,7 +22,7 @@ mod controlled_ayanamsha;
 
 /// Catalog-free modes never acquire a main image or a star-serving stack.
 /// Mardyks and Valens occupy the source dynamic set but use formula/epoch arms.
-fn needs_anchor(selection: SiderealSelection) -> bool {
+pub(super) fn needs_anchor(selection: SiderealSelection) -> bool {
     let mode = strip_to_base_mode(selection.mode());
     DYNAMIC_AYANAMSHA_MODES.contains(&mode)
         && mode != SIDM_GALALIGN_MARDYKS
@@ -135,7 +135,7 @@ impl Session {
         #[cfg(feature = "analytical")]
         if self.ctx.mode() == crate::context::ProviderMode::Analytical {
             crate::analytical::check_epoch(crate::constants::EARTH, tt, 0.0)?;
-            let anchors = crate::stars::SealedAnchorProvider::new(&crate::analytical::Harmonics);
+            let anchors = crate::stars::SealedAnchorProvider::harmonic();
             return render(&SealedAyanamshaServing::new(
                 selection,
                 delta,

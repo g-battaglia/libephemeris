@@ -711,7 +711,8 @@ mod anchors;
 /// apparent-place reductions use PPN deflection and relativistic aberration.
 /// Mean-ecliptic longitudes use biased Vondrák 2011 precession and mean
 /// obliquity, without nutation. Deflection-free longitudes interpolate three
-/// 8-day samples; active deflection always evaluates at the requested date.
+/// 8-day samples; active deflection and incomplete harmonic grid cells
+/// evaluate at the requested date.
 /// NOABERR removes the astrometric aberration displacement from the apparent
 /// vector. Nutation and mode-specific target subtraction are downstream.
 ///
@@ -724,6 +725,8 @@ mod anchors;
 /// mean-frame/node arithmetic and wrap consumed ranges at the outer request.
 pub struct SealedAnchorProvider<'a, P: crate::positions::StateProvider> {
     provider: &'a P,
+    /// Optional TT support for the embedded anchor interpolation nodes.
+    grid_support: Option<(f64, f64)>,
     native_state_at: Option<&'a AnchorStateAt<'a>>,
     native_ray_at: Option<&'a AnchorRayAt<'a>>,
     range_error_at: Option<&'a AnchorRangeErrorAt<'a>>,

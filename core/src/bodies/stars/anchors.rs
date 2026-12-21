@@ -22,6 +22,11 @@ fn anchor_mean_frame(jd_tt: f64) -> Result<StarFrame, Error> {
     StarFrame::new(pn, eps)
 }
 
+/// First node of the fixed 16-day cell containing this TT Julian day.
+fn anchor_grid_start(jd_tt: f64) -> f64 {
+    (jd_tt / 16.0).floor() * 16.0
+}
+
 /// Sample a periodic anchor longitude in degrees at a finite TT Julian Day.
 ///
 /// With active deflection, evaluate exactly at the requested epoch: solar
@@ -33,17 +38,17 @@ fn anchor_mean_frame(jd_tt: f64) -> Result<StarFrame, Error> {
 /// errors propagate without an exact-date fallback or extrapolation.
 fn anchor_longitude_sampled_via(
     jd_tt: f64,
-    nogdefl: bool,
+    interpolate: bool,
     at: impl Fn(f64) -> Result<f64, Error>,
 ) -> Result<f64, Error> {
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
-    if !nogdefl {
+    if !interpolate {
         return at(jd_tt);
     }
     let h = 8.0;
-    let base = (jd_tt / (2.0 * h)).floor() * (2.0 * h);
+    let base = anchor_grid_start(jd_tt);
     let mut y0 = at(base)?;
     let y1 = at(base + h)?;
     let mut y2 = at(base + 2.0 * h)?;
@@ -98,11 +103,36 @@ fn anchor_reduced_vector_via(
     }
 }
 
+#[cfg(feature = "analytical")]
+impl SealedAnchorProvider<'static, crate::analytical::Harmonics> {
+    /// Keep a full cell only if all three nodes fit the internal state domain.
+    pub(crate) fn harmonic() -> Self {
+        use crate::positions::StateProvider;
+        let provider = &crate::analytical::Harmonics;
+        Self {
+            grid_support: provider.emission_coverage(crate::constants::EARTH),
+            ..Self::new(provider)
+        }
+    }
+}
+
 impl<'a, P: crate::positions::StateProvider> SealedAnchorProvider<'a, P> {
+    /// Choose the same interpolation law for the longitude and its tangent.
+    /// In a truncated harmonic cell evaluate the exact ray, with its original
+    /// correction flags. Never catch a provider error or extrapolate a grid.
+    fn interpolate_anchor(&self, jd_tt: f64, nogdefl: bool) -> bool {
+        nogdefl
+            && self.grid_support.is_none_or(|(start, end)| {
+                let base = anchor_grid_start(jd_tt);
+                start <= base && base + 16.0 <= end
+            })
+    }
+
     /// Borrow a sealed geometric-state provider for anchor evaluation.
     pub fn new(provider: &'a P) -> Self {
         Self {
             provider,
+            grid_support: None,
             native_state_at: None,
             native_ray_at: None,
             range_error_at: None,
@@ -238,7 +268,7 @@ impl<'a, P: crate::positions::StateProvider> SealedAnchorProvider<'a, P> {
             return self.live_anchor_ecliptic_lon(key, jd_tt, noaberr, nogdefl, false, rows);
         }
         let data = self.anchor_row(key)?;
-        anchor_longitude_sampled_via(jd_tt, nogdefl, |tt| {
+        anchor_longitude_sampled_via(jd_tt, self.interpolate_anchor(jd_tt, nogdefl), |tt| {
             let geo = self.anchor_icrs_at(&data, tt, noaberr, nogdefl)?;
             let frame = anchor_mean_frame(tt)?;
             let eq = crate::positions::mat3_vec3(frame.pn(), geo)?;
@@ -270,7 +300,8 @@ impl<'a, P: crate::positions::StateProvider> SealedAnchorProvider<'a, P> {
             noaberr,
             nogdefl,
         };
-        anchor_longitude_sampled_via(jd_tt, geometric || nogdefl, |tt| {
+        let interpolate = self.interpolate_anchor(jd_tt, geometric || nogdefl);
+        anchor_longitude_sampled_via(jd_tt, interpolate, |tt| {
             let sample = match row.sample(tt, options)? {
                 AnchorSample::Cached(longitude) => return Ok(longitude),
                 AnchorSample::Pending(sample) => sample,
@@ -518,10 +549,10 @@ impl<P: crate::positions::StateProvider> crate::sidereal::DynamicAnchorProvider
                 wilhelm,
             )
         };
-        let result = if nogdefl && !wilhelm {
+        let result = if !wilhelm && self.interpolate_anchor(jd_tt, nogdefl) {
             // Differentiate the actual three fixed eight-day node polynomial.
             // This is an interpolation law, not a widened derivative stencil.
-            let base = (jd_tt / 16.0).floor() * 16.0;
+            let base = anchor_grid_start(jd_tt);
             let a = at(base)?.0;
             let b = at(base + 8.0)?.0;
             let c = at(base + 16.0)?.0;

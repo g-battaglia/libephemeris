@@ -47,10 +47,19 @@ impl Session {
         let to_tt = |ut| Ok(ut + delta(ut)?);
         // Mean and interpolated points do not read Earth/Moon states. A
         // heliocentric or barycentric lunar point is also a data-free zero.
-        let harmonic = !lunar_point
-            || (crate::lunar::is_true_lunar_point(source_body)
-                && !crate::lunar::wants_lunar_helio_bary_zero(source_body, flags));
-        if harmonic {
+        // Match the reduction engine: topocentric overrides both centre bits.
+        let resolved = positions::resolve_center_flags(flags);
+        let zero = crate::lunar::wants_lunar_helio_bary_zero(source_body, resolved);
+        let harmonic = !lunar_point || (crate::lunar::is_true_lunar_point(source_body) && !zero);
+        // Independent lunar models can still need a harmonic Earth observer
+        // for the selected sidereal anchor. Data-free zeros skip that rotation.
+        let anchor = !harmonic
+            && !zero
+            && flags & FLG_SIDEREAL != 0
+            && super::super::public_ayanamsha::needs_anchor(
+                super::sidereal_selection_for_context(&self.ctx).0,
+            );
+        if harmonic || anchor {
             analytical::check_epoch(body, if is_ut { to_tt(jd)? } else { jd }, 0.0)?;
         } else if !jd.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd });
@@ -81,7 +90,7 @@ impl Session {
         };
         positions::with_serving_trace_source(body, source, true, || {
             if flags & FLG_SIDEREAL != 0 {
-                let anchors = crate::stars::SealedAnchorProvider::new(&Harmonics);
+                let anchors = crate::stars::SealedAnchorProvider::harmonic();
                 return serving::with_fixed_epoch_engine_with_native_motion(
                     &stack,
                     &self.ctx,
