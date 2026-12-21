@@ -80,13 +80,7 @@ impl Session {
                     &tropical,
                     Some(&anchors),
                     Some(&anchors),
-                    |engine| {
-                        if is_ut {
-                            positions::calc_ut(engine, jd, body, flags)
-                        } else {
-                            positions::calc(engine, jd, body, flags)
-                        }
-                    },
+                    |engine| super::prepared_engine_entry(engine, jd, body, flags, is_ut, None),
                 );
             }
             let engine = positions::CalcEngine {

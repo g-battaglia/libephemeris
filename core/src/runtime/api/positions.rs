@@ -1334,7 +1334,7 @@ fn fallback_true_point(
     body: i32,
     flags: i32,
 ) -> Result<[f64; 6], Error> {
-    use crate::positions::{StateProvider, reference_frames as sf};
+    use crate::positions::reference_frames as sf;
     let provider = stack.serving.provider();
     // Resolve both endpoint aliases before evaluating either state. The
     // Earth alias owns a missing-endpoint refusal even when Moon is missing

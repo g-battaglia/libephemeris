@@ -197,31 +197,29 @@ impl ConfigurationSources {
 
     /// Resolve storage policy before acquisition. A complete explicit policy
     /// overrides captured sources; indexed limits otherwise come from TOML.
-    fn leb_read_policy(&self, context: &EphemerisContext) -> Result<crate::leb::LebReadPolicy> {
+    fn leb_read_policy(
+        &self,
+        context: &EphemerisContext,
+    ) -> Result<Option<crate::leb::LebReadPolicy>> {
         use crate::errors::Error;
         use crate::leb::{IndexedLimits, LebReadPolicy};
         if let Some(policy) = context.leb_read_policy_override() {
             policy.validate()?;
-            return Ok(policy);
+            return Ok(Some(policy));
         }
         let invalid = |value: String| Error::InvalidLebReader { value };
         let name = if let Some(value) = self.environment("LIBEPHEMERIS_LEB_READER") {
             value
         } else {
             match self.table.get("leb_reader") {
-                // Auto discovery can span several GiB. Never copy those files
-                // into a private heap merely to find a miss at a remote epoch.
-                None if context.mode() == ProviderMode::Auto && context.leb_file().is_none() => {
-                    "indexed"
-                }
-                None => "owned",
+                None => return Ok(None),
                 Some(value) => value
                     .as_str()
                     .ok_or_else(|| invalid("leb_reader must be a string".into()))?,
             }
         };
         if name == "owned" {
-            return Ok(LebReadPolicy::Owned);
+            return Ok(Some(LebReadPolicy::Owned));
         }
         if name != "indexed" {
             return Err(invalid(format!(
@@ -256,7 +254,7 @@ impl ConfigurationSources {
         }
         let policy = LebReadPolicy::Indexed(limits);
         policy.validate()?;
-        Ok(policy)
+        Ok(Some(policy))
     }
 
     /// Native logging threshold from environment, dotenv, TOML and default.
@@ -352,6 +350,7 @@ impl ConfigurationSources {
         mode: Option<ProviderMode>,
         tier: Option<Tier>,
     ) -> Result<EphemerisContext> {
+        let policy = self.leb_read_policy(explicit)?;
         let env_mode = self.environment("LIBEPHEMERIS_MODE");
         let file_mode = self.text("mode");
         let resolved = context::resolve_calc_mode(mode, env_mode, file_mode)?;
@@ -440,7 +439,15 @@ impl ConfigurationSources {
         if explicit.spk_cache_dir().is_none() {
             result.set_spk_cache_dir(self.configured_path("LIBEPHEMERIS_SPK_DIR", "spk_dir"));
         }
-        let policy = self.leb_read_policy(&result)?;
+        // Validate explicit reader settings first, but select the default only
+        // after mode and primary resolution. Auto may discover several GiB.
+        let policy = policy.unwrap_or_else(|| {
+            if result.mode() == ProviderMode::Auto && result.leb_file().is_none() {
+                crate::leb::LebReadPolicy::Indexed(Default::default())
+            } else {
+                crate::leb::LebReadPolicy::Owned
+            }
+        });
         result.set_leb_read_policy(Some(policy))?;
         Ok(result)
     }

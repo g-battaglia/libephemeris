@@ -1897,9 +1897,12 @@ mod tests {
         let runtime =
             Runtime::from_context(EphemerisContext::new().with_mode(ProviderMode::NativeJpl));
         let first = runtime.shared_session().unwrap();
+        runtime.set_calc_mode(Some("jpl")).unwrap();
+        assert!(Arc::ptr_eq(&first, &runtime.shared_session().unwrap()));
         runtime.set_calc_mode(Some("skyfield")).unwrap();
         let explicit = runtime.shared_session().unwrap();
-        assert!(Arc::ptr_eq(&first, &explicit));
+        assert_eq!(first.context().calc_mode_name(), "jpl");
+        assert_eq!(explicit.context().calc_mode_name(), "skyfield");
         runtime.set_calc_mode(Some("SKYFIELD")).unwrap();
         assert!(Arc::ptr_eq(&explicit, &runtime.shared_session().unwrap()));
         runtime.set_calc_mode(None).unwrap();
@@ -2612,17 +2615,20 @@ mod tests {
     }
 
     #[test]
-    fn auto_skips_unavailable_explicit_leb_and_retries_the_same_path_after_repair() {
+    fn auto_rejects_unavailable_explicit_leb_and_retries_the_same_path_after_repair() {
         let directory = discovery_directory("auto-explicit-repair");
         let runtime = discovery_runtime(&directory);
         runtime.set_calc_mode(Some("auto")).unwrap();
         let path = directory.join("selected.leb2");
         runtime.set_leb_file(Some(path.clone()));
-        assert!(runtime.session().unwrap().context().leb_files().is_empty());
-        assert!(runtime.leb_reader().unwrap().is_none());
+        assert!(matches!(
+            runtime.session(),
+            Err(Error::LebFileNotFound { .. })
+        ));
+        assert!(runtime.leb_reader().is_err());
         std::fs::write(&path, b"corrupt").unwrap();
-        assert!(runtime.session().unwrap().context().leb_files().is_empty());
-        assert!(runtime.leb_reader().unwrap().is_none());
+        assert!(runtime.session().is_err());
+        assert!(runtime.leb_reader().is_err());
         std::fs::copy(crate::test_data::core_leb_path(), &path).unwrap();
         assert_eq!(
             runtime.leb_reader().unwrap().unwrap().path(),

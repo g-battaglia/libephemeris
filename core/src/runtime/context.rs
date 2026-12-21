@@ -3980,11 +3980,13 @@ mod calc_mode_normalization_tests {
     use super::*;
 
     #[test]
-    fn unicode_whitespace_and_lowercase_preserve_four_names() {
+    fn unicode_whitespace_and_lowercase_preserve_modes_and_alias() {
         for whitespace in ['\t', '\n', '\u{0085}', '\u{00a0}', '\u{2007}', '\u{3000}'] {
             for (name, mode) in [
                 ("AUTO", ProviderMode::Auto),
                 ("SKYFIELD", ProviderMode::NativeJpl),
+                ("JPL", ProviderMode::NativeJpl),
+                ("ANALYTICAL", ProviderMode::Analytical),
                 ("LEB", ProviderMode::SealedLeb),
                 ("HORIZONS", ProviderMode::HorizonsRemote),
             ] {
@@ -4004,7 +4006,7 @@ mod calc_mode_normalization_tests {
             "ſkyfield",
             "SKYFİELD",
             "native_jpl",
-            "jpl",
+            "jpl2",
             "moşeph",
             "AUTO\u{200b}",
         ] {

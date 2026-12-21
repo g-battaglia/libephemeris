@@ -1823,7 +1823,7 @@ mod routing {
     fn routing_reads_the_context_mode_and_stores() {
         // The planner consumes the context's resolved mode plus caller
         // availability: a fresh auto context with nothing bound plans
-        // the remote-then-local chain, never a silent sealed answer.
+        // only the compiled offline fallback, never an implicit remote leg.
         let ctx = EphemerisContext::new();
         let leg = JplLeg::new(ctx.spk_registry());
         assert!(!leg.has_local_source());
@@ -1833,7 +1833,11 @@ mod routing {
             LegAvailability::new(!ctx.leb_files().is_empty(), leg.has_local_source()),
             ctx.effective_network_policy(),
         );
-        assert_eq!(plan.legs(), &[BackendLeg::Horizons, BackendLeg::NativeJpl]);
+        if cfg!(feature = "analytical") {
+            assert_eq!(plan.legs(), &[BackendLeg::Analytical]);
+        } else {
+            assert!(plan.legs().is_empty());
+        }
     }
 
     /// Three-body ICRS fixture plus a stored nutation series (section

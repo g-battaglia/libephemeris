@@ -18,7 +18,7 @@ import time
 import numpy as np
 from jplephem.spk import SPK
 
-from common import MANIFEST, ROOT, digest, select_data
+from common import MANIFEST, ROOT, configure, digest, select_data
 from node_tier_reference_trial import PINS, reference
 from scientific_check import summary
 
@@ -89,11 +89,7 @@ def capture(args, tier, spec):
     select_data(args.data, args.reader)
     import libephemeris as eph
 
-    eph.set_calc_mode(args.mode)
-    eph.set_precision_tier(tier)
-    eph.set_network_policy('sealed')
-    eph.set_iers_delta_t_enabled(False)
-    eph.set_auto_spk_download(False)
+    configure(eph, args.mode, tier)
     eph.set_strict_precision(True)
     overlay = args.role == 'candidate'
     primary = (args.groups / args.group / f'{args.group}_core.leb2' if overlay else

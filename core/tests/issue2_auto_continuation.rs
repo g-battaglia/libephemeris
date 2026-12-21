@@ -63,11 +63,20 @@ fn missing_sealed_core_body_is_a_native_error() {
 #[test]
 fn automatic_provider_cannot_download_under_sealed_network_policy() {
     let session = Session::from_context(context(ProviderMode::Auto));
-    let error = session.calc(2451545.0, SUN, FLAGS).unwrap_err();
-    assert!(
-        matches!(error.primary_error(), Error::NetworkSealed { .. }),
-        "{error:?}"
-    );
+    let outcome = session.calc(2451545.0, SUN, FLAGS);
+    #[cfg(feature = "analytical")]
+    {
+        let direct = Session::from_context(context(ProviderMode::Analytical));
+        let expected = direct.calc(2451545.0, SUN, FLAGS).unwrap();
+        let actual = outcome.unwrap();
+        assert_eq!(actual.values, expected.values);
+        assert_eq!(actual.returned_flags, expected.returned_flags);
+    }
+    #[cfg(not(feature = "analytical"))]
+    assert!(matches!(
+        outcome.unwrap_err().primary_error(),
+        Error::ConfigurationMissing { .. }
+    ));
     assert!(session.context().spk_registry().is_empty());
 }
 

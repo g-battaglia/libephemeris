@@ -150,9 +150,15 @@ shutil.copyfile(fixture, root / 'leb/base_core.leb2')
 selected = root / 'selected.leb2'
 e.set_leb_file(str(selected))
 e.set_calc_mode('auto')
-assert e.get_leb_reader() is None
-selected.write_bytes(b'corrupt')
-assert e.get_leb_reader() is None
+for invalid in (None, b'corrupt'):
+    if invalid is not None:
+        selected.write_bytes(invalid)
+    for query in (e.get_leb_reader, lambda: e.calc(2451545., e.MARS, 0)):
+        try:
+            query()
+        except e.Error:
+            continue
+        raise AssertionError('auto must not bypass an invalid explicit primary')
 shutil.copyfile(fixture, selected)
 assert e.get_leb_reader().path == str(selected)
 """,
