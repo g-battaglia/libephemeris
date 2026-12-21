@@ -35,7 +35,9 @@ impl Session {
         let (jd, is_ut) = epoch.into_entry();
         let entry = if is_ut { "calc_ut" } else { "calc" };
         positions::validate_barycentric_moseph(flags, entry)?;
-        if !Harmonics.has_body(body) {
+        let source_body = crate::lunar::south_node_north_source(body).unwrap_or(body);
+        let lunar_point = crate::lunar::is_lunar_point(source_body);
+        if !Harmonics.has_body(body) && !lunar_point {
             return Err(Error::UnknownBody { body_id: body });
         }
         if flags & FLG_CENTER_BODY != 0 && (MARS..=PLUTO).contains(&body) {
@@ -51,9 +53,25 @@ impl Session {
         let serving = positions::SealedServing::new(&Harmonics, &crate::erfa::nut06a);
         let stack = ServingStack::analytical(&serving, &cfg);
         let tropical = |tt, id, bits| {
+            if crate::lunar::is_lunar_point(id) {
+                let values = if crate::lunar::wants_lunar_helio_bary_zero(id, bits) {
+                    [0.; 6]
+                } else if crate::lunar::is_true_lunar_point(id) {
+                    super::fallback_true_point(&stack, tt, id, bits)?
+                } else {
+                    super::model_point_state(tt, id, bits, false, &crate::erfa::nut06a)?
+                };
+                return Ok((values, bits));
+            }
             provider_state_with_clock(&stack, &self.ctx, tt, id, bits, false, &clock)
         };
-        positions::with_serving_trace_source(body, analytical::SOURCE, true, || {
+        // Mean and interpolated points keep their existing models and domains.
+        let source = if lunar_point && !crate::lunar::is_true_lunar_point(source_body) {
+            "Analytical"
+        } else {
+            analytical::SOURCE
+        };
+        positions::with_serving_trace_source(body, source, true, || {
             if flags & FLG_SIDEREAL != 0 {
                 let anchors = crate::stars::SealedAnchorProvider::new(&Harmonics);
                 return serving::with_fixed_epoch_engine_with_native_motion(
@@ -81,6 +99,9 @@ impl Session {
                 jpl_fallback_active: false,
             };
             let cartesian = |tt, id, bits| {
+                if lunar_point {
+                    return Ok(None);
+                }
                 provider_state_with_clock(&stack, &self.ctx, tt, id, bits, true, &clock).map(Some)
             };
             if is_ut {

@@ -410,9 +410,30 @@ impl Session {
                 self.diagnostics.join("; "),
             ));
         }
-        if let Some((values, returned_flags)) =
-            self.specialized_position(request, acquisitions, live)?
-        {
+        let specialized = match self.specialized_position(request, acquisitions, live) {
+            // A geometric lunar point needs both Moon and Earth. Retry the
+            // complete request rather than retaining either stored endpoint.
+            Err(error)
+                if self.ctx.mode() == ProviderMode::Auto
+                    && (crate::lunar::is_true_lunar_point(body) || body == -TRUE_NODE)
+                    && matches!(
+                        error.primary_error(),
+                        Error::LebOutOfRange { .. }
+                            | Error::LebBodyNotFound { .. }
+                            | Error::EphemerisRange { .. }
+                    ) =>
+            {
+                Some(self.position_after_fast(
+                    request,
+                    acquisitions,
+                    live,
+                    main_image,
+                    owned_minor,
+                )?)
+            }
+            result => result?,
+        };
+        if let Some((values, returned_flags)) = specialized {
             return Ok(completed_position(
                 values,
                 returned_flags,
@@ -1308,7 +1329,7 @@ fn stored_node_radius_from_state(
 /// native Time frame uses P03 precession at TDB and IAU 2000A nutation at TT;
 /// neither caller Delta-T nor stored fast-frame nutation replaces those inputs.
 fn fallback_true_point(
-    stack: &ServingStack<'_, '_>,
+    stack: &ServingStack<'_, '_, impl positions::StateProvider>,
     tt: f64,
     body: i32,
     flags: i32,

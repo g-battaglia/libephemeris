@@ -70,7 +70,7 @@ def test_analytical_context_and_units(tmp_path):
         e.set_topo(12.5, 41.9, 50.)
         ctx = e.EphemerisContext()
         for body in range(e.SUN, e.PLUTO + 1):
-            for jd in (625332.5, 1721425.5, 2451545., 2817152.):
+            for jd in (-3100015.5, 625332.5, 1721425.5, 2451545., 2817152., 8000016.5):
                 values, flags = e.calc(jd, body, e.FLG_SPEED)
                 assert flags & e.FLG_SPEED
                 assert all(map(math.isfinite, values))
@@ -80,7 +80,11 @@ def test_analytical_context_and_units(tmp_path):
             values, _ = e.calc_ut(2341972.5, e.MOON, flags | e.FLG_SPEED)
             assert all(map(math.isfinite, values))
         assert ctx.calc_ut(2341972.5, e.MARS, e.FLG_SPEED) == e.calc_ut(2341972.5, e.MARS, e.FLG_SPEED)
-        for jd, body in [(625332., e.MOON), (2817152.5, e.MARS), (2451545., e.CERES)]:
+        for body in (e.TRUE_NODE, e.MEAN_NODE, e.MEAN_APOG, e.OSCU_APOG, -e.TRUE_NODE):
+            for jd in (-2000000., 2287184.5, 2688953.5, 7000000.):
+                values, flags = e.calc(jd, body, e.FLG_SPEED)
+                assert flags & e.FLG_SPEED and all(map(math.isfinite, values))
+        for jd, body in [(-3100016., e.MOON), (8000017., e.MARS), (2451545., e.CERES)]:
             try:
                 e.calc(jd, body, 0)
             except Exception as error:

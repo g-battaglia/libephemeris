@@ -63,8 +63,10 @@ impl Session {
                 )
             });
         }
-        let planetary_auto =
-            self.ctx.mode() == ProviderMode::Auto && positions::is_leb_stored_state_body(body);
+        let source_body = crate::lunar::south_node_north_source(body).unwrap_or(body);
+        let planetary_auto = self.ctx.mode() == ProviderMode::Auto
+            && (positions::is_leb_stored_state_body(body)
+                || crate::lunar::is_lunar_point(source_body));
         let mut native_ctx = self.ctx.clone().with_mode(ProviderMode::NativeJpl);
         if planetary_auto {
             // Even a concurrent unlink after the presence check must not
