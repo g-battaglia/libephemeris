@@ -26,8 +26,8 @@ impl Runtime {
     }
 
     /// Acquire a calculation snapshot, opening the selected LEB file once.
-    /// LEB mode propagates missing/unreadable/invalid container errors; auto
-    /// continues without that optional reader. Resource-policy failures always
+    /// Both stored modes propagate invalid explicit containers. Auto can
+    /// continue after a discovered image disappears. Resource-policy failures always
     /// propagate. A failed open is not cached; calculations hold no settings lock.
     pub fn session(&self) -> Result<Session> {
         self.shared_session().map(|session| (*session).clone())
@@ -103,7 +103,9 @@ impl Runtime {
             }
         }
         let cacheable = context.mode() != ProviderMode::Auto || !context.leb_files().is_empty();
-        let resources = if context.mode() == ProviderMode::SealedLeb {
+        // Both stored modes may have deferred unrelated partitions. Never
+        // reuse a narrowed planetary snapshot for a later inventory request.
+        let resources = if matches!(context.mode(), ProviderMode::SealedLeb | ProviderMode::Auto) {
             resources
         } else {
             SessionResources::All

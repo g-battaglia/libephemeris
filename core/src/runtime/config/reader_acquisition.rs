@@ -292,8 +292,7 @@ impl Runtime {
             if matches!(
                 resources,
                 SessionResources::PlanetaryCore | SessionResources::LunarCore
-            ) && context.mode() == ProviderMode::SealedLeb
-                && context.leb_file().is_none_or(|primary| primary != &path)
+            ) && context.leb_file().is_none_or(|primary| primary != &path)
                 && partition_is_unused(
                     &path,
                     state
@@ -362,14 +361,8 @@ impl Runtime {
                         }
                         Err(error)
                             if context.mode() == ProviderMode::Auto
-                                && matches!(
-                                    error,
-                                    Error::LebFileNotFound { .. }
-                                        | Error::LebUnknownFormat { .. }
-                                        | Error::LebUnsupportedVersion { .. }
-                                        | Error::LebUnsupportedCompression { .. }
-                                        | Error::LebCorrupt { .. }
-                                ) =>
+                                && context.leb_file().is_none()
+                                && matches!(error, Error::LebFileNotFound { .. }) =>
                         {
                             warn_optional_leb_open(&path, &error);
                             // A composite is one provider choice. Never retain

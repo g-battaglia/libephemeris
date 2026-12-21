@@ -209,6 +209,11 @@ impl ConfigurationSources {
             value
         } else {
             match self.table.get("leb_reader") {
+                // Auto discovery can span several GiB. Never copy those files
+                // into a private heap merely to find a miss at a remote epoch.
+                None if context.mode() == ProviderMode::Auto && context.leb_file().is_none() => {
+                    "indexed"
+                }
                 None => "owned",
                 Some(value) => value
                     .as_str()
@@ -272,8 +277,7 @@ impl ConfigurationSources {
     /// Directory/file presence is probed, but images are not opened or verified.
     ///
     /// Returns candidate paths, not an admission result. The consuming runtime
-    /// reports an unavailable explicit primary as an error in LEB mode; Auto
-    /// can continue without it according to its provider policy.
+    /// reports an unavailable explicit primary as an error in both LEB and Auto.
     pub fn leb_paths(&self, context: &EphemerisContext) -> Vec<PathBuf> {
         if let Some(path) = context.leb_file() {
             // The declared local group includes the node overlay, which is
@@ -348,7 +352,6 @@ impl ConfigurationSources {
         mode: Option<ProviderMode>,
         tier: Option<Tier>,
     ) -> Result<EphemerisContext> {
-        let policy = self.leb_read_policy(explicit)?;
         let env_mode = self.environment("LIBEPHEMERIS_MODE");
         let file_mode = self.text("mode");
         let resolved = context::resolve_calc_mode(mode, env_mode, file_mode)?;
@@ -437,6 +440,7 @@ impl ConfigurationSources {
         if explicit.spk_cache_dir().is_none() {
             result.set_spk_cache_dir(self.configured_path("LIBEPHEMERIS_SPK_DIR", "spk_dir"));
         }
+        let policy = self.leb_read_policy(&result)?;
         result.set_leb_read_policy(Some(policy))?;
         Ok(result)
     }
