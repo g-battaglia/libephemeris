@@ -58,8 +58,8 @@ SPK downloads retain their independent data-v2rc1 release.
 | `medium` | 1550–2650 | DE441-H1 plus base LEB2 where covered | `de440.bsp` |
 | `extended` | −13200–17191 | DE441-H1 plus base LEB2 where covered | `de441.bsp` |
 
-Medium and extended LEB2 images are optional. For C1 lunar-node curves and
-extended main-belt coverage, see [building and selecting local LEB groups](local-leb-groups.md).
+Medium and extended LEB2 images are optional. The [local group study](local-leb-groups.md)
+explains why the experimental C1 node and extended main-belt fits are not distributed.
 
 Rust applications can enable `analytical` and `bundled-data` independently
 in `libephemeris-core`. The engine shares the 2.9 MiB of harmonic coefficients
@@ -129,8 +129,8 @@ this uses `USERPROFILE` and the native profile API, not the working directory.
 | `LIBEPHEMERIS_NETWORK_POLICY` | `auto`, `allow`, `sealed` |
 | `LIBEPHEMERIS_IERS_DELTA_T` | IERS clock selection |
 | `LIBEPHEMERIS_AUTO_SPK` | Automatic minor-body SPK acquisition |
-| `LIBEPHEMERIS_STRICT_PRECISION` | Refuse approximate fallback |
-| `LIBEPHEMERIS_LEB_READER` | `owned` or `indexed` storage |
+| `LIBEPHEMERIS_STRICT_PRECISION` | Guard minor-body and local-group fallback; use `leb` or `jpl` to exclude planetary harmonics |
+| `LIBEPHEMERIS_LEB_READER` | `indexed` (default on Unix and Windows) or `owned` |
 | `LIBEPHEMERIS_LEB_APFS_SNAPSHOT` | Set to `1` on macOS to opt into a private snapshot of the pinned medium core |
 | `LIBEPHEMERIS_LEB_SHARED_DIR` | Linux opt-in directory for sharing the pinned medium core across processes |
 
@@ -146,7 +146,43 @@ not itself start it. Avoid global configuration changes during concurrent work.
 
 ## Large LEB files
 
-`base_core.leb2` discovered at the configured data root can share the
+**Version 5 defaults to `indexed` for external files on Unix and Windows.**
+This applies to both `auto` and forced `leb`, discovered inventories and
+explicit primaries, including Python contexts. The Rust runtime and the
+bindings use the same policy. It changes how bytes are acquired, not the
+polynomials, dates, source priority or integrity checks. The embedded base
+image already uses read-only program bytes and needs neither disk reader.
+
+| Reader | Best for | Cost and contract |
+| --- | --- | --- |
+| `indexed` | Immutable local inventories, especially `medium` and `extended` | Retains a descriptor and bounded decoded chunks. Cold lookups can require extra I/O and decompression. |
+| `owned` | Files that might change after opening, repeated random reads on slow storage, or contiguous Rust byte access | Reads a complete snapshot. Memory can approach the sum of all acquired files per process. The source must still be stable during acquisition. |
+
+**Do not rewrite or truncate an indexed file while any handle, context or
+session retains it.** A read-only descriptor does not prevent other writers.
+Size and modification-time checks catch some mutations, not all. Publish a
+new immutable directory or atomically replace a pathname with a new inode;
+reload configuration or start new workers, and let old sessions finish.
+Use `owned` if this cannot be guaranteed. Never update a multi-file group
+one member at a time.
+
+To opt into snapshots, set the variable before Python imports the library or
+before Rust captures the environment:
+
+```sh
+export LIBEPHEMERIS_LEB_READER=owned
+```
+
+Alternatively set `leb_reader = "owned"` in `[libephemeris]`. A Rust caller
+can use `runtime.set_leb_read_policy(Some(LebReadPolicy::Owned))?`.
+A complete explicit Rust policy takes precedence over configured values.
+In Python `reader = ephe.get_leb_reader()` returns the first active image or
+`None`; `reader.indexed` identifies actual positional backing, not the
+configured preference. Handle acquisition may open additional partitions.
+
+### Optional snapshot optimizations
+
+With `owned`, `base_core.leb2` discovered at the configured data root can share the
 immutable base data built into the wheel. The runtime checks every byte
 against the bundled file and uses the shared bytes when they match. This
 preserves the discovered path and gives each admitted image a fresh
@@ -186,16 +222,15 @@ image versions can use the same directory. Waiting for the acquisition lock
 can take up to two seconds. Unavailable coordination or failed source
 verification falls back to ordinary acquisition.
 
-Automatic discovery in `auto` defaults to `indexed`. A selected primary or
-forced `leb` defaults to `owned`; an explicit reader setting wins. The bundled
-image does not require either disk policy. `owned` retains a complete immutable snapshot. `indexed` keeps a read-only file
-descriptor, indexes and bounded decoded chunks:
+An explicit platform snapshot request keeps the `owned` policy for automatic
+medium discovery in `leb` mode unless a reader or indexed budget was specified.
+Other tiers, explicit primaries and `auto` do not implicitly opt into these
+snapshot mechanisms. Platforms without positional reads default to `owned`.
 
-```sh
-export LIBEPHEMERIS_LEB_READER=indexed
-```
+### Indexed resource limits
 
-Optional TOML limits (defaults shown):
+Optional TOML limits (defaults shown). A limits table alone selects `indexed`;
+an explicit `owned` choice ignores these indexed-only limits.
 
 ```toml
 [libephemeris]
@@ -217,9 +252,7 @@ An insufficient limit raises a resource/configuration error; it does not
 silently switch data or reduce precision. Legacy monolithic LEB2 v1 bodies can
 need larger frame limits than chunked v2.
 
-Keep an acquired inode immutable: replace a pathname atomically instead of
-rewriting or truncating its open file. Use `owned` if in-place edits cannot be
-excluded. Clones share ownership; the last owner releases the descriptor.
+Clones share ownership; the last owner releases the descriptor.
 Indexed `bytes()`/borrowed contiguous reads are unavailable rather than
 materializing the entire image. `cool()` releases retained coefficients, not
 active borrowers; `warm()` does not load the whole indexed file.

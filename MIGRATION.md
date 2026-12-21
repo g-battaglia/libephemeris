@@ -14,9 +14,12 @@
 - `analytical` is independent of installed data. It reports `DE441-H1` for
   harmonic states, not the existing `Analytical` trace of model points. Do
   not assume direct JPL accuracy, planet-centre offsets or event coverage.
-- Automatic LEB discovery in `auto` uses bounded indexed reads. Keep files
-  immutable while open or select `LIBEPHEMERIS_LEB_READER=owned` for the old
-  private snapshot policy. Explicit reader overrides take precedence.
+- External LEB files now default to `indexed` on Unix and Windows, including
+  `leb` mode and explicitly selected paths. Keep each open file immutable.
+  Use `LIBEPHEMERIS_LEB_READER=owned` or Rust `LebReadPolicy::Owned` for
+  snapshots, mutable sources or legacy frames exceeding the indexed limits.
+  `LebFile::open` remains an explicit snapshot constructor. Review the
+  [storage and replacement rules](docs/data.md#large-leb-files) before upgrading.
 - Rust: add `ProviderMode::Analytical` and `BackendLeg::Analytical` to
   exhaustive matches. Enable `analytical` for embedded series independently
   of `bundled-data`. Python wheels include both; the data-v4 files are unchanged.

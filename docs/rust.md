@@ -20,7 +20,7 @@ See [data setup](data.md) to provision files.
 use libephemeris_core::{
     api,
     context::{EphemerisContext, NetworkPolicy, ProviderMode},
-    leb::LebFile,
+    leb::LebReadPolicy,
 };
 use std::path::Path;
 
@@ -29,7 +29,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_mode(ProviderMode::SealedLeb)
         .with_network_policy(Some(NetworkPolicy::Sealed))
         .with_iers_delta_t(Some(false));
-    context.attach_leb_file(LebFile::open(Path::new("/path/to/base_core.leb2"))?);
+    // Keep this file immutable until every session and handle is dropped.
+    let image = LebReadPolicy::default().open(Path::new("/path/to/base_core.leb2"))?;
+    context.attach_leb_file(image);
     let session = context.primary_session_builder().build()?;
     let jd_ut1 = api::julday(2000, 1, 1, 12.0, api::Calendar::Gregorian)?;
     let sun = session.calc_ut(jd_ut1.value, api::SUN, api::FLG_SPEED)?;
@@ -50,6 +52,12 @@ resources before building an explicit session. For application configuration
 and acquisition, use `config::Runtime`; `Runtime::primary_session()` exposes
 its configured snapshot through the primary API.
 
+The runtime and `LebReadPolicy::default()` use indexed file reads on Unix
+and Windows. For an owned snapshot use `LebReadPolicy::Owned`, or call
+`LebFile::open` / `open_leb` directly. Changing the runtime policy affects
+future acquisitions, never images already attached to a context. See
+[immutable files and indexed limits](data.md#large-leb-files).
+
 Named results are not Python tuples: read `Position.values`, `returned_flags`
 and diagnostics, or `JulianDay.value`. Handle failures with `Result` and `?`
 rather than panicking on application input.
@@ -63,7 +71,8 @@ when absent; do not infer a status from error text. Advanced SDK failures use
 ## Features and concurrency
 
 Default Cargo features are empty. `bundled-data` embeds the immutable base
-image from the data-only crate; `nbody` enables native integration.
+image from the data-only crate; `analytical` embeds DE441-H1 independently;
+`nbody` enables native integration.
 `native-nbody` is a compatibility alias; `python-internals` is not an
 application API.
 

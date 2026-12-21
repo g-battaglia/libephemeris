@@ -5,8 +5,10 @@
 - Add the optional DE441-H1 harmonic model and enable it in the Python wheel.
 - Route automatic planetary position misses to local JPL then embedded harmonics.
   Require explicit Horizons selection and reject invalid explicit LEB primaries.
-- Accept `jpl` alongside the `skyfield` alias. Default automatic LEB discovery
-  to indexed reads. Preserve the existing base image and data-v4 distribution.
+- Accept `jpl` alongside the `skyfield` alias. Default external runtime LEB
+  reads to `indexed` on Unix and Windows, including explicit primaries.
+  Keep `owned` snapshots available and expose `LebReader.indexed` in Python.
+  Preserve the existing base image and data-v4 distribution.
 - Document the C1 and belt opt-in decisions and add independent scientific
   replay tools for node rates, cold rollback and ASSIST fast arcs.
 

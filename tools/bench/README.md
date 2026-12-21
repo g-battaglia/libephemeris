@@ -92,9 +92,10 @@ competing jobs stopped, including validation jobs, and retain raw samples.
 On macOS, add `--candidate-apfs-snapshot` to the `leb-medium` bit
 comparison to opt the candidate into the private snapshot. Run with a
 writable temporary directory on the same APFS filesystem as the staged
-coefficient file. The ordinary comparison uses the default owned reader.
-Omit these flags for the legacy baseline. `--leb-reader indexed` selects
-the independently budgeted positional LEB reader for comparison.
+coefficient file. Pass `--leb-reader owned` for a controlled snapshot
+comparison on both sides. Without an override, 5.0 defaults to indexed reads
+and earlier releases may use owned snapshots. `--leb-reader indexed` selects
+the independently budgeted positional reader on both sides.
 
 On Linux, use `bitdiff.py run --profile leb-medium --candidate-shared-leb`
 with the same interpreter, wheel, data and output arguments as the other
