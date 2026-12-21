@@ -50,7 +50,7 @@ impl Session {
         let cfg = self
             .ctx
             .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
-        let serving = positions::SealedServing::new(&Harmonics, &crate::erfa::nut06a);
+        let serving = positions::SealedServing::harmonic();
         let stack = ServingStack::analytical(&serving, &cfg);
         let tropical = |tt, id, bits| {
             if crate::lunar::is_lunar_point(id) {

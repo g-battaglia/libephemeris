@@ -1673,8 +1673,8 @@ pub struct SealedServing<'a, P> {
     nutation_at: &'a dyn Fn(f64) -> Result<(f64, f64)>,
     // Only a feed bound to this producer may use its stored nutation derivative.
     stored_nutation_feed: bool,
-    // A source chain containing opaque anchors retains its complete sampled law.
-    force_sampled_derivatives: bool,
+    // Keep opaque anchors, legacy providers and differentiable series distinct.
+    rate_policy: serving::RatePolicy,
     // Private native Session capability, never enabled by public constructors.
     owned_apparent_id: Option<std::num::NonZeroU64>,
     // Only producer-owned immutable readers with their stored nutation feed

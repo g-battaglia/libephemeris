@@ -99,6 +99,30 @@ def test_auto_does_not_hide_an_invalid_explicit_kernel(tmp_path):
     ''')
 
 
+def test_harmonic_geometric_tangent_tracks_the_returned_position(tmp_path):
+    """Differentiate positions independently, including a blend and moving frames."""
+    run_isolated(tmp_path, '''
+        e.set_calc_mode('analytical')
+        fixed = e.FLG_XYZ | e.FLG_EQUATORIAL | e.FLG_ICRS | e.FLG_J2000 | e.FLG_NONUT
+        blend = -3100015.5 + 0.235 * (8000016.5 + 3100015.5)
+        for jd in (2451545., blend, 7000000.):
+            for body in (e.MOON, e.MERCURY, e.JUPITER, e.PLUTO):
+                for frame in (fixed, fixed | e.FLG_BARYCTR, e.FLG_XYZ | e.FLG_HELCTR, 0):
+                    flags = e.FLG_TRUEPOS | frame
+                    position = lambda t: e.calc(t, body, flags)[0][:3]
+                    state, returned = e.calc(jd, body, flags | e.FLG_SPEED)
+                    assert returned & e.FLG_SPEED and state[:3] == position(jd)
+                    h = 1 / 32
+                    a, b, c, d = (position(jd + i*h) for i in (-2, -1, 1, 2))
+                    for i in range(3):
+                        angular = not frame and i < 2
+                        delta = lambda x, y: math.remainder(x-y, 360) if angular else x-y
+                        estimate = (8*delta(c[i], b[i]) - delta(d[i], a[i])) / (12*h)
+                        assert abs(estimate - state[i+3]) < (2e-6 if angular else 2e-9), (
+                            jd, body, frame, i, estimate, state[i+3])
+    ''')
+
+
 def test_analytical_context_and_units(tmp_path):
     run_isolated(tmp_path, '''
         e.set_calc_mode('analytical')
