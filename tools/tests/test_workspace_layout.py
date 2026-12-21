@@ -8,9 +8,9 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_workspace_uses_core_directory():
     workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']
-    expected = {'core', 'core/data', 'python'}
+    expected = {'core', 'core/data', 'core/harmonics', 'python'}
     # Maturin retains only the binding as an explicit sdist member. Cargo
-    # discovers both core crates through their same-workspace path dependencies.
+    # discovers the engine and both data crates through their same-workspace path dependencies.
     assert 'python' in workspace['members']
     assert set(workspace['members']).issubset(expected)
     assert workspace['default-members'] == ['core']

@@ -16,7 +16,7 @@ from jplephem.spk import SPK
 
 from common import DE441_SHA256, digest, select_data
 from historical_states import states
-from planetary_states import AU_KM, CHAINS, clocks, observed_calls, residuals
+from planetary_states import AU_KM, CHAINS, clocks, residuals
 from scientific_check import summary
 
 START, END = -3100015.5, 8000016.5
@@ -63,10 +63,26 @@ def main():
         for name, tt in samples(args.count):
             day, fraction, rate = clocks(tt)
             earth = states(kernel, (0, 3), day, fraction) + states(kernel, (3, 399), day, fraction)
+            # Visit each epoch once so all ten calls share the expensive
+            # Earth/Moon observer state. Reset tracing between charts to
+            # prevent a previous successful request from masking a miss.
+            chart = np.empty((len(CHAINS), len(tt), 6))
+            for i, epoch in enumerate(tt):
+                token = eph.start_tracing()
+                try:
+                    for body in range(len(CHAINS)):
+                        chart[body, i], returned = eph.calc(float(epoch), body, flags)
+                        if returned != flags | eph.FLG_NOABERR | eph.FLG_NOGDEFL:
+                            raise ValueError(f'wrong flags at {epoch} for {body}')
+                    trace = eph.get_trace_results()
+                    if any(trace.get(b) != 'DE441-H1' for b in range(len(CHAINS))):
+                        raise ValueError(f'unexpected provider at {epoch}: {trace}')
+                finally:
+                    token.reset()
             for body, chain in enumerate(CHAINS):
                 expected = sum(states(kernel, pair, day, fraction) for pair in chain) - earth
                 expected[:, 3:] *= rate[:, None]
-                actual = observed_calls(eph, tt, body, flags, 'analytical') * AU_KM
+                actual = chart[body] * AU_KM
                 delta = (longitude(actual) - longitude(expected) + 180) % 360 - 180
                 limit = {eph.MOON: 3., eph.PLUTO: 5.}.get(body, 1.)
                 angular = summary(delta * 3600, tt)
