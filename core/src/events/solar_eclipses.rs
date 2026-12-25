@@ -1863,6 +1863,14 @@ pub fn sol_eclipse_when_loc_via(
             }
         };
 
+        if eph.is_certainly_unseen(jd_max_global) {
+            jd = if backwards {
+                jd_max_global - 1.0
+            } else {
+                jd_max_global + ECLIPSE_WALK_ADVANCE_DAYS
+            };
+            continue;
+        }
         let mut separation = |jd: f64| eph.separation_deg(jd);
         let jd_local_max = match find_local_maximum_via(
             &mut separation,

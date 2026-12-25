@@ -459,6 +459,25 @@ where
         sol_eclipse_when_glob_via(self, jd, 0, EclipseSearchDirection::Forward)
     }
 
+    /// The local maximum is sought within three hours of the global one and
+    /// the contacts within four hours of it. Nothing is seen when at each of
+    /// those instants the discs are apart or the Sun is well below the horizon.
+    fn is_certainly_unseen(&self, jd_max_global: f64) -> bool {
+        const REACH_DAYS: f64 = 7.1 / 24.0;
+        const GREATEST_HEIGHT_M: f64 = 10_000.0;
+        if self.alt_m.abs() > GREATEST_HEIGHT_M || !self.contact_residuals_are_smooth(jd_max_global)
+        {
+            return false;
+        }
+        let mut samples_left = 24;
+        unseen_throughout(
+            &mut |jd| self.unseen_half_width_days(jd),
+            jd_max_global - REACH_DAYS,
+            jd_max_global + REACH_DAYS,
+            &mut samples_left,
+        )
+    }
+
     /// Topocentric Sun-Moon center separation, degrees.
     fn separation_deg(&self, jd: f64) -> Result<f64> {
         use crate::constants::{MOON, SUN};
@@ -662,6 +681,54 @@ pub fn sol_local_max_time_sealed<P: crate::positions::StateProvider>(
     calc_local_eclipse_max_time_via(&mut separation_at, jd_approx, search_range_days)
 }
 
+/// Whether half-widths around sampled instants cover all of `[lo, hi]`.
+/// `samples_left` bounds the attempt; running out proves nothing.
+fn unseen_throughout(
+    half_width_days: &mut impl FnMut(f64) -> f64,
+    lo: f64,
+    hi: f64,
+    samples_left: &mut usize,
+) -> bool {
+    if *samples_left == 0 {
+        return false;
+    }
+    *samples_left -= 1;
+    let middle = 0.5 * (lo + hi);
+    let half_width = half_width_days(middle);
+    if half_width >= 0.5 * (hi - lo) {
+        return true;
+    }
+    half_width > 0.0
+        && unseen_throughout(half_width_days, lo, middle - half_width, samples_left)
+        && unseen_throughout(half_width_days, middle + half_width, hi, samples_left)
+}
+
+impl<P> SealedSolarLocalServing<'_, P>
+where
+    P: crate::positions::StateProvider,
+{
+    /// Days on either side of `jd_ut` during which nothing can be seen, from
+    /// the greatest rates of the topocentric separation and of the altitude.
+    /// Zero, also for a failed reading, when something might be.
+    fn unseen_half_width_days(&self, jd_ut: f64) -> f64 {
+        // More than both radii together, at any distances.
+        const TOUCHING_DEG: f64 = 0.6;
+        // The Moon gains 0.63 degrees an hour on the Sun, and the rotation of
+        // the Earth shifts it by less than 0.3 more.
+        const SEPARATION_RATE_DEG_DAY: f64 = 24.0;
+        // More than refraction lifts the Sun.
+        const SUNKEN_DEG: f64 = -2.0;
+        const ALTITUDE_RATE_DEG_DAY: f64 = 365.0;
+        let apart = self.separation_deg(jd_ut).map_or(0.0, |separation| {
+            (separation - TOUCHING_DEG) / SEPARATION_RATE_DEG_DAY
+        });
+        let sunken = self.sun_altaz_deg(jd_ut).map_or(0.0, |(altitude, _, _)| {
+            (SUNKEN_DEG - altitude) / ALTITUDE_RATE_DEG_DAY
+        });
+        apart.max(sunken).max(0.0)
+    }
+}
+
 // Sealed solar how-details serving
 
 impl<'a, P> SealedSolarLocalServing<'a, P>
@@ -777,4 +844,42 @@ pub fn sol_eclipse_how_details_sealed<P: crate::positions::StateProvider>(
 ) -> Result<EclipseHowDetails> {
     let (lon, lat, alt) = serving.observer_lon_lat_alt();
     eclipse_how_details_via(serving, jd_ut, lon, lat, alt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unseen_spans_must_cover_the_whole_reach() {
+        let covered = |half_width: &mut dyn FnMut(f64) -> f64, mut samples: usize| {
+            unseen_throughout(&mut |jd| half_width(jd), -1.0, 1.0, &mut samples)
+        };
+        assert!(covered(&mut |_| 1.0, 1));
+        assert!(covered(&mut |_| 0.3, 7));
+        assert!(!covered(&mut |_| 0.3, 2));
+        assert!(!covered(&mut |_| 0.0, 24));
+        assert!(!covered(&mut |_| f64::NAN, 24));
+        // Seen only for a moment, away from every regular sample.
+        assert!(!covered(&mut |jd| ((jd - 0.377).abs() - 0.01).max(0.0), 24));
+    }
+
+    #[test]
+    fn a_sunken_sun_never_appears_above_the_horizon() {
+        for height in [-10_000.0, -500.0, 0.0, 50.0, 1000.0, 4000.0, 10_000.0] {
+            let pressure = crate::refraction::estimate_pressure_mbar(height);
+            // Fine steps where refraction is greatest, then whole degrees.
+            let fine = (0..60).map(|step| -2.0 - f64::from(step) * 0.05);
+            for altitude in fine.chain((5..=90).map(|degrees| -f64::from(degrees))) {
+                let (apparent, _) = crate::refraction::refrac_extended_true_to_app(
+                    altitude,
+                    height,
+                    pressure,
+                    10.0,
+                    RISE_SET_DIP_LAPSE_RATE_K_M,
+                );
+                assert!(apparent <= 0.0, "{height} {altitude} {apparent}");
+            }
+        }
+    }
 }

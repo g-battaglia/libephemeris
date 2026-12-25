@@ -1250,6 +1250,13 @@ pub trait SolarLocalEphemeris {
     /// A coverage miss is reported as an ephemeris-boundary error so
     /// the walk converts it to exhaustion.
     fn next_global_forward(&self, jd: f64) -> Result<(i32, [f64; 10])>;
+    /// Whether the eclipse with this global maximum certainly shows nothing at
+    /// the site, so that solving its local circumstances would only advance
+    /// the walk. An ephemeris that cannot tell cheaply, or whose calls are
+    /// observable, answers no.
+    fn is_certainly_unseen(&self, _jd_max_global: f64) -> bool {
+        false
+    }
     /// Topocentric Sun-Moon center separation, degrees.
     fn separation_deg(&self, jd: f64) -> Result<f64>;
     /// Apparent radii plus center separation `(rsun, rmoon, sep)`,
