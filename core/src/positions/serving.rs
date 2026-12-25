@@ -3710,6 +3710,47 @@ pub fn serving_compute_tt_topocentric<P: StateProvider>(
     }
 }
 
+/// Whether `body_id`, the Earth and every served deflector are covered for
+/// `margin_days` on both sides of `jd_tt`. Unknown coverage is never enough.
+fn apparent_place_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    margin_days: f64,
+) -> bool {
+    let well_covered = |body: i32| {
+        serving
+            .provider
+            .body_coverage(body)
+            .is_some_and(|(start, end)| jd_tt - margin_days >= start && jd_tt + margin_days <= end)
+    };
+    well_covered(EARTH)
+        && well_covered(body_id)
+        && [SUN, JUPITER, SATURN]
+            .into_iter()
+            .all(|deflector| !serving.provider.has_body(deflector) || well_covered(deflector))
+}
+
+/// Whether every eclipse contact around a maximum at `jd_max_tt` is served.
+///
+/// Contacts lie within hours of the maximum. When this holds, solving them
+/// cannot meet a coverage end, so a caller that reads only the maximum gets
+/// the same outcome without them. Beside an end, solving them can end the
+/// search instead, and they must not be skipped.
+pub(crate) fn eclipse_contacts_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_max_tt: f64,
+) -> bool {
+    // Wider than the contact windows plus the light time and rate samples.
+    const CONTACT_MARGIN_DAYS: f64 = 2.0;
+    [SUN, MOON]
+        .into_iter()
+        .all(|body| apparent_place_well_covered(serving, jd_max_tt, body, CONTACT_MARGIN_DAYS))
+        && [-CONTACT_MARGIN_DAYS, CONTACT_MARGIN_DAYS]
+            .into_iter()
+            .all(|offset| (serving.nutation_at)(jd_max_tt + offset).is_ok())
+}
+
 /// Flags for a topocentric place whose caller reads only its position.
 ///
 /// The position is complete before any rate is differentiated, so `FLG_SPEED`
@@ -3725,20 +3766,7 @@ pub(crate) fn position_only_flags<P: StateProvider>(
 ) -> i32 {
     // Wider than every rate sample plus the light time of any served body.
     const COVERAGE_MARGIN_DAYS: f64 = 1.0;
-    let well_covered = |body: i32| {
-        serving
-            .provider
-            .body_coverage(body)
-            .is_some_and(|(start, end)| {
-                jd_tt - COVERAGE_MARGIN_DAYS >= start && jd_tt + COVERAGE_MARGIN_DAYS <= end
-            })
-    };
-    let rates_stay_inside = well_covered(EARTH)
-        && well_covered(body_id)
-        && [SUN, JUPITER, SATURN]
-            .into_iter()
-            .all(|deflector| !serving.provider.has_body(deflector) || well_covered(deflector));
-    if rates_stay_inside {
+    if apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS) {
         calc_flags & !FLG_SPEED
     } else {
         calc_flags | FLG_SPEED

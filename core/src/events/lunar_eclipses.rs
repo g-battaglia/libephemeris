@@ -1352,7 +1352,15 @@ where
             serving,
             deltat_at,
             calc_flags,
+            reads_only_maximum: false,
         })
+    }
+
+    /// Declare that the caller reads only the maximum and the type of a search.
+    /// Contact slots can then be zero; the selected eclipse stays the same.
+    pub(crate) fn reading_only_maximum(mut self) -> Self {
+        self.reads_only_maximum = true;
+        self
     }
 
     /// Bound sealed serving pair.
@@ -1507,6 +1515,13 @@ where
             how.retc(),
             LunarShadowDcore::from_lun_how_dcore(how.dcore())?,
         ))
+    }
+
+    fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
+        self.reads_only_maximum
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 }
 

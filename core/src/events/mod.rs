@@ -994,6 +994,19 @@ pub trait SolarGlobalEphemeris {
     /// Ground-point core-shadow width (`dcore[0]`) at `jd_ut`, km, for
     /// the hybrid probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64>;
+    /// Whether the search may return the maximum and type without contacts.
+    /// True only when the caller never reads them and solving them could not
+    /// change the outcome. Contact slots are then zero.
+    fn contacts_can_be_skipped(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+}
+
+/// Phase slots of a search whose caller reads only the maximum.
+fn maximum_only_phases(jd_max_ut: f64) -> [f64; 10] {
+    let mut times = [0.0; 10];
+    times[0] = jd_max_ut;
+    times
 }
 
 /// Lunar-eclipse classification at maximum: Earth-shadow cone sizes at the
@@ -1059,6 +1072,12 @@ pub trait LunarGlobalEphemeris {
     fn geocentric_xyz_au(&self, jd_ut: f64) -> Result<MoonSunXyzAu>;
     /// Canonical shadow classification plus shadow words.
     fn lun_shadow(&self, jd_ut: f64) -> Result<(i32, LunarShadowDcore)>;
+    /// Whether the search may return the maximum and type without contacts.
+    /// True only when the caller never reads them and solving them could not
+    /// change the outcome. Contact slots are then zero.
+    fn contacts_can_be_skipped(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
 }
 
 // Local eclipse search/visibility and maxima.
@@ -2008,6 +2027,7 @@ pub struct SealedSolarGlobalServing<'a, P> {
     calc_flags: i32,
     offset_lo_deg: f64,
     offset_hi_deg: f64,
+    reads_only_maximum: bool,
 }
 
 // Global lunar-eclipse serving over owned Sun/Moon/Earth data.
@@ -2029,6 +2049,7 @@ pub struct SealedLunarGlobalServing<'a, P> {
     serving: &'a crate::positions::SealedServing<'a, P>,
     deltat_at: &'a dyn Fn(f64) -> Result<f64>,
     calc_flags: i32,
+    reads_only_maximum: bool,
 }
 
 // Sealed local-solar-eclipse walk serving

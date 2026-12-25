@@ -411,6 +411,13 @@ where
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64> {
         Ok(self.where_geometry_at_ut(jd_ut)?.dcore()[0])
     }
+
+    /// The local search reads only the maximum of its global candidates.
+    fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
+        self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+            crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+        })
+    }
 }
 
 impl<'a, P> SolarLocalEphemeris for SealedSolarLocalServing<'a, P>

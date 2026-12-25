@@ -945,6 +945,10 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
             &mut hybrid_at_max,
         )?;
         if classified.eclipse_type != 0 && sol_glob_accepts(mask, classified.eclipse_type) {
+            if eph.contacts_can_be_skipped(jd_max) {
+                let times = super::maximum_only_phases(jd_max);
+                return Ok(Some((classified.eclipse_type, times)));
+            }
             let mut residuals = |jd: f64| eph.contact_residuals_km(jd);
             let mut x = |jd: f64| eph.besselian_x_er(jd);
             let times = calculate_solar_phases_besselian(
@@ -1374,6 +1378,9 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
         || (mask & ECL_PENUMBRAL != 0 && retc & ECL_PENUMBRAL != 0);
     if !type_matches {
         return Ok(None);
+    }
+    if eph.contacts_can_be_skipped(jd_max) {
+        return Ok(Some((retc, super::maximum_only_phases(jd_max))));
     }
     let mut shadow = |jd: f64| eph.lun_shadow(jd);
     let times = lun_eclipse_phase_times_via(jd_max, retc, &mut shadow)?;

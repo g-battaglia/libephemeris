@@ -67,7 +67,15 @@ where
             calc_flags,
             offset_lo_deg,
             offset_hi_deg,
+            reads_only_maximum: false,
         })
+    }
+
+    /// Declare that the caller reads only the maximum and the type of a search.
+    /// Contact slots can then be zero; the selected eclipse stays the same.
+    pub(crate) fn reading_only_maximum(mut self) -> Self {
+        self.reads_only_maximum = true;
+        self
     }
 
     /// Bound sealed serving pair.
@@ -324,6 +332,13 @@ where
     /// probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64> {
         Ok(self.where_geometry_at_ut(jd_ut)?.dcore()[0])
+    }
+
+    fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
+        self.reads_only_maximum
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 }
 

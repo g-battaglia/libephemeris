@@ -1926,7 +1926,6 @@ pub use serving::pctr_central_speed;
 pub use serving::pctr_position_no_speed;
 pub use serving::pctr_speed_half_step_days;
 pub use serving::planet_name;
-pub(crate) use serving::position_only_flags;
 pub use serving::rebuild_mean_point_speed3;
 pub use serving::remap_ast_offset;
 pub use serving::sample_apparent_vector;
@@ -1949,6 +1948,7 @@ pub use serving::validate_barycentric_moseph;
 pub use serving::{
     PreparedCalcFlags, calc_prepared, calc_ut_prepared, calc_with_cartesian_prepared,
 };
+pub(crate) use serving::{eclipse_contacts_well_covered, position_only_flags};
 
 #[cfg(test)]
 #[path = "tests/tests.rs"]
