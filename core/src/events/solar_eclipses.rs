@@ -921,7 +921,7 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
         let state_max = eph.sun_moon_state(jd_max)?;
         let gamma_max = eph.gamma_er(jd_max)?;
         let (l1, l2) = eph.shadow_limits_er(jd_max)?;
-        let mut where_at_max = || eph.where_gate(jd_max);
+        let mut where_at_max = |reads_magnitude| eph.where_gate_for(jd_max, reads_magnitude);
         let mut hybrid_at_max = || {
             let mut contact = |jd: f64, target: f64, before: bool| -> Result<f64> {
                 let mut gamma_at = |jd: f64| eph.gamma_er(jd);
@@ -936,7 +936,7 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
             let mut width = |jd: f64| eph.ground_core_width_km(jd);
             is_hybrid_solar_eclipse(jd_max, l2, &mut contact, &mut width)
         };
-        let classified = classify_solar_eclipse(
+        let classified = classify_solar_eclipse_consumed(
             &state_max,
             gamma_max,
             l1,

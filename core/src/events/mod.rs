@@ -976,6 +976,13 @@ pub trait SolarGlobalEphemeris {
     /// Where-core retc plus where-magnitude at `jd_ut` (the
     /// graze-boundary gate words).
     fn where_gate(&self, jd_ut: f64) -> Result<(i32, f64)>;
+    /// The pair of [`Self::where_gate`], where the magnitude is read only when
+    /// `reads_magnitude` is true. A provider that can prove the magnitude would
+    /// succeed may leave it zero otherwise; the default always acquires both.
+    fn where_gate_for(&self, jd_ut: f64, reads_magnitude: bool) -> Result<(i32, f64)> {
+        let _ = reads_magnitude;
+        self.where_gate(jd_ut)
+    }
     /// Where-core classification bits, without consuming a local magnitude.
     /// Existing sealed providers retain their pair callback by default.
     fn where_retflag(&self, jd_ut: f64) -> Result<i32> {
@@ -2228,6 +2235,7 @@ pub use geometry::interpolate_besselian_elements;
 pub use geometry::planet_angular_separation_deg;
 pub use geometry::safe_acos;
 pub use geometry::safe_sqrt;
+use geometry::sidereal_angle_cannot_fail;
 pub use geometry::sol_eclipse_obscuration_at_loc_sealed;
 pub use geometry::sol_eclipse_obscuration_at_loc_via;
 pub(crate) use geometry::solar_gamma_reader_vectors_at_tt;

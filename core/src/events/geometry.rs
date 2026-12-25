@@ -409,6 +409,16 @@ pub(crate) fn besselian_core_lazy(
     BesselianCore::new(x, y, d_rad.to_degrees(), mu_deg, l1, l2, tan_f1, tan_f2, z)
 }
 
+/// Whether every sidereal-angle model succeeds at `jd_ut`, so a caller that
+/// drops the angle can also drop its acquisition.
+///
+/// The models only refuse nonfinite words. They stay finite far beyond any
+/// ephemeris, but this limit keeps their overflow behavior out of the argument.
+pub(super) fn sidereal_angle_cannot_fail(jd_ut: f64) -> bool {
+    const FINITE_MODEL_SPAN_DAYS: f64 = 1.0e8;
+    jd_ut.abs() <= FINITE_MODEL_SPAN_DAYS
+}
+
 /// Compensated norm `sqrt(x² + y²)` of an equatorial shadow-axis projection.
 ///
 /// The consuming geometry supplies finite dimensionless normalized-axis

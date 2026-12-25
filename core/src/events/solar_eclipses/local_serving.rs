@@ -12,9 +12,10 @@ use super::{
     SunMoonState, SunMoonXyz, WhereGeometry, besselian_contact_residuals, besselian_core_via,
     calc_local_eclipse_max_time_via, cotrans, eclipse_disc_angular_radii_deg,
     eclipse_how_details_via, eclipse_where_core_via, gamma_from_vectors, penumbra_limit_er,
-    rise_set_ut_serving, saros_info, sol_eclipse_how_parts, sol_eclipse_magnitude_at_loc_via,
-    sol_eclipse_when_glob_via, sol_eclipse_when_loc_via, sol_how_core_via,
-    solar_gamma_vectors_at_tt, umbra_limit_er, validate_geopos, vincenty_separation_deg,
+    rise_set_ut_serving, saros_info, sidereal_angle_cannot_fail, sol_eclipse_how_parts,
+    sol_eclipse_magnitude_at_loc_via, sol_eclipse_when_glob_via, sol_eclipse_when_loc_via,
+    sol_how_core_via, solar_gamma_vectors_at_tt, umbra_limit_er, validate_geopos,
+    vincenty_separation_deg,
 };
 
 impl<'a, P> SealedSolarLocalServing<'a, P>
@@ -199,6 +200,19 @@ where
         eclipse_where_core_via(moon_xyz, sun_xyz, gast_deg, ECL_RSUN_AU)
     }
 
+    /// Shadow geometry whose caller reads only the type bits and `dcore`.
+    /// Neither depends on the Earth's rotation, so the sidereal angle is not
+    /// acquired and the longitude is meaningless. The apparent places have
+    /// already read the nutation that the angle would read again.
+    fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
+        if !sidereal_angle_cannot_fail(jd_ut) {
+            return self.where_geometry_at_ut(jd_ut);
+        }
+        let jd_tt = self.jd_tt_for_ut(jd_ut)?;
+        let (sun_xyz, moon_xyz) = self.equatorial_xyz_at_tt(jd_tt, false)?;
+        eclipse_where_core_via(moon_xyz, sun_xyz, 0.0, ECL_RSUN_AU)
+    }
+
     /// Topocentric apparent ecliptic `(lon, lat, dist)` for one body at
     /// a UT epoch over the bound observer triple.
     pub(in crate::events) fn topo_ecliptic_at_ut(
@@ -280,9 +294,8 @@ where
     /// composition as the release: `_sol_how_core` `attr[0]` at the
     /// shadow-center ground point — the solar/lunar disc radii and the
     /// Vincenty separation of the sealed topocentric places).
-    fn where_magnitude_at_ut(&self, jd_ut: f64) -> Result<f64> {
+    fn where_magnitude_at_ut(&self, jd_ut: f64, geom: &WhereGeometry) -> Result<f64> {
         use crate::constants::{MOON, SUN};
-        let geom = self.where_geometry_at_ut(jd_ut)?;
         let site = (geom.lon_deg(), geom.lat_deg(), 0.0);
         let (sun_lon, sun_lat, sun_dist) = self.topo_ecliptic_at_site_ut(SUN, jd_ut, site)?;
         let (moon_lon, moon_lat, moon_dist) = self.topo_ecliptic_at_site_ut(MOON, jd_ut, site)?;
@@ -387,14 +400,28 @@ where
     /// words behind [`super::classify_solar_eclipse`]).
     fn where_gate(&self, jd_ut: f64) -> Result<(i32, f64)> {
         let geom = self.where_geometry_at_ut(jd_ut)?;
-        let magnitude = self.where_magnitude_at_ut(jd_ut)?;
+        let magnitude = self.where_magnitude_at_ut(jd_ut, &geom)?;
         Ok((geom.retc(), magnitude))
+    }
+
+    fn where_gate_for(&self, jd_ut: f64, reads_magnitude: bool) -> Result<(i32, f64)> {
+        let topocentric_places_cannot_fail = || {
+            self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_tt)
+            })
+        };
+        if reads_magnitude
+            || !sidereal_angle_cannot_fail(jd_ut)
+            || !topocentric_places_cannot_fail()
+        {
+            return self.where_gate(jd_ut);
+        }
+        Ok((self.shadow_geometry_at_ut(jd_ut)?.retc(), 0.0))
     }
 
     /// `(pen, umb, cen)` contact residuals in km.
     fn contact_residuals_km(&self, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        let geom = self.where_geometry_at_ut(jd_ut)?;
-        let residuals = besselian_contact_residuals(geom.dcore())?;
+        let residuals = besselian_contact_residuals(self.shadow_geometry_at_ut(jd_ut)?.dcore())?;
         Ok((residuals.pen_km, residuals.umb_km, residuals.cen_km))
     }
 
@@ -402,14 +429,19 @@ where
     fn besselian_x_er(&self, jd_ut: f64) -> Result<f64> {
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let (sun_xyz, moon_xyz) = self.equatorial_xyz_at_tt(jd_tt, false)?;
-        let gast_deg = self.gast_deg_at_ut(jd_ut)?;
+        // Only the hour angle consumes the sidereal angle.
+        let gast_deg = if sidereal_angle_cannot_fail(jd_ut) {
+            0.0
+        } else {
+            self.gast_deg_at_ut(jd_ut)?
+        };
         Ok(besselian_core_via(sun_xyz, moon_xyz, gast_deg)?.x())
     }
 
     /// Ground-point core-shadow width (`dcore[0]`) in km for the hybrid
     /// probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64> {
-        Ok(self.where_geometry_at_ut(jd_ut)?.dcore()[0])
+        Ok(self.shadow_geometry_at_ut(jd_ut)?.dcore()[0])
     }
 
     /// The local search reads only the maximum of its global candidates.
@@ -523,7 +555,7 @@ where
 
     /// Shadow-axis core at `jd`: `(retc, dcore10)`.
     fn where_core(&self, jd: f64) -> Result<(i32, [f64; 10])> {
-        let geom = self.where_geometry_at_ut(jd)?;
+        let geom = self.shadow_geometry_at_ut(jd)?;
         Ok((geom.retc(), geom.dcore()))
     }
 }
