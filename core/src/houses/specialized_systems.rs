@@ -1781,15 +1781,17 @@ pub fn houses_ex2_via<F>(sample: &F, tjdut: f64, folded_hsys: char) -> Result<Ho
 where
     F: Fn(f64) -> Result<(Vec<f64>, [f64; N_ASCMC])>,
 {
-    houses_ex2_storage(sample, sample, tjdut, folded_hsys)
+    houses_ex2_storage(sample, sample, || (), tjdut, folded_hsys)
 }
 
 /// Storage changes only ownership. Public Vec callbacks retain their arbitrary
 /// lengths, including the original zip truncation, sample order and errors.
-/// `angle_sample` serves the fine pair, whose cusps are not read.
+/// `angle_sample` serves the fine pair, whose cusps are not read;
+/// `before_neighbours` runs once the central sample has succeeded.
 pub(super) fn houses_ex2_storage<F, G, C>(
     sample: &F,
     angle_sample: &G,
+    before_neighbours: impl FnOnce(),
     tjdut: f64,
     folded_hsys: char,
 ) -> Result<(C, [f64; N_ASCMC], C, [f64; N_ASCMC])>
@@ -1799,6 +1801,7 @@ where
     C: AsRef<[f64]> + FromIterator<f64>,
 {
     let (cusps, ascmc) = sample(tjdut)?;
+    before_neighbours();
     let (cusps_minus, ascmc_minus) = sample(tjdut - EX2_DT_DAYS)?;
     let (cusps_plus, ascmc_plus) = sample(tjdut + EX2_DT_DAYS)?;
     let (_, ascmc_hminus) = angle_sample(tjdut - EX2_DT_HALF_DAYS)?;

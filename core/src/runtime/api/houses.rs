@@ -761,7 +761,12 @@ impl Session {
             self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, hsys, request)
         };
         let (mut cusps, mut angles, cusp_speeds, angle_speeds) =
-            crate::houses::houses_ex2_buffer_via(&sample, jd_ut, fold_hsys_case(char::from(hsys)))?;
+            crate::houses::houses_ex2_buffer_via(
+                &sample,
+                || self.prepare_house_rates(jd_ut),
+                jd_ut,
+                fold_hsys_case(char::from(hsys)),
+            )?;
         if flags & FLG_RADIANS != 0 {
             cusps
                 .iter_mut()
@@ -795,8 +800,12 @@ impl Session {
         let sample = |jd, request| {
             self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, b'G', request)
         };
-        let (mut sectors, mut angles, speeds, angle_speeds) =
-            crate::houses::houses_ex2_buffer_via(&sample, jd_ut, 'G')?;
+        let (mut sectors, mut angles, speeds, angle_speeds) = crate::houses::houses_ex2_buffer_via(
+            &sample,
+            || self.prepare_house_rates(jd_ut),
+            jd_ut,
+            'G',
+        )?;
         if flags & FLG_RADIANS != 0 {
             sectors
                 .iter_mut()
@@ -817,6 +826,30 @@ impl Session {
             sector_speeds: convert(speeds)?,
             angle_speeds,
         })
+    }
+
+    /// Evaluate the nutation of the four neighbouring rate samples together.
+    /// This is only an optimisation of [`Self::frame_at`]: a clock error leaves
+    /// its report to the sample which consumes that epoch.
+    fn prepare_house_rates(&self, jd_ut: f64) {
+        use crate::houses::{EX2_DT_DAYS, EX2_DT_HALF_DAYS};
+        // Observed rows may be acquired on demand: keep their original reads.
+        if self.ctx.effective_iers_delta_t() {
+            return;
+        }
+        let mut epochs_tt = [
+            jd_ut - EX2_DT_DAYS,
+            jd_ut + EX2_DT_DAYS,
+            jd_ut - EX2_DT_HALF_DAYS,
+            jd_ut + EX2_DT_HALF_DAYS,
+        ];
+        for epoch in &mut epochs_tt {
+            match self.deltat(*epoch) {
+                Ok(delta) => *epoch += delta,
+                Err(_) => return,
+            }
+        }
+        crate::erfa::prepare_nutation(epochs_tt);
     }
 
     /// Twelve-cusp projection with layout validation, never unchecked indexing.

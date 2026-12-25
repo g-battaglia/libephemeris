@@ -449,41 +449,65 @@ impl<const ROWS: usize, const TRAILING: usize> SeriesArguments<ROWS, TRAILING> {
     }
 
     /// Every row's argument sum, in evaluation order and without reduction.
-    fn sums<const N: usize>(&self, fundamental: &[f64; N]) -> [f64; ROWS] {
+    /// Each lane is one epoch and keeps the scalar chain of its own operands.
+    fn sums<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> [[f64; EPOCHS]; ROWS] {
         // Unused slots add `0 * -0`, which returns even a negative zero sum.
-        let mut operands = [-0.0; PADDING_COLUMN as usize + 1];
+        let mut operands = [[-0.0; EPOCHS]; PADDING_COLUMN as usize + 1];
         operands[..N].copy_from_slice(fundamental);
-        let operand = |column: u8| operands[usize::from(column & PADDING_COLUMN)];
-        let mut sums = [0.0; ROWS];
+        let operand = |column: u8| &operands[usize::from(column & PADDING_COLUMN)];
+        let mut sums = [[0.0; EPOCHS]; ROWS];
         for (sum, terms) in sums.iter_mut().zip(&self.leading) {
             let [first, rest @ ..] = terms;
-            *sum = f64::from(first.0) * operand(first.1);
+            let multiplier = f64::from(first.0);
+            for (sum, argument) in sum.iter_mut().zip(operand(first.1)) {
+                *sum = multiplier * argument;
+            }
             for &(multiplier, column) in rest {
-                *sum = f64::from(multiplier).mul_add(operand(column), *sum);
+                let multiplier = f64::from(multiplier);
+                for (sum, &argument) in sum.iter_mut().zip(operand(column)) {
+                    *sum = multiplier.mul_add(argument, *sum);
+                }
             }
         }
         for &(index, multiplier, column) in &self.trailing {
+            let multiplier = f64::from(multiplier);
             let sum = &mut sums[usize::from(index)];
-            *sum = f64::from(multiplier).mul_add(operand(column), *sum);
+            for (sum, &argument) in sum.iter_mut().zip(operand(column)) {
+                *sum = multiplier.mul_add(argument, *sum);
+            }
         }
         sums
     }
 
     /// Argument sums reduced by [`nutation_argument_remainder`], in radians.
-    fn reduced<const N: usize>(&self, fundamental: &[f64; N]) -> [f64; ROWS] {
+    fn reduced<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> [[f64; EPOCHS]; ROWS] {
         let mut sums = self.sums(fundamental);
+        let all = sums.as_flattened_mut();
         // Choosing the branch once for the whole series lets its loop vectorise.
-        if sums.iter().all(|sum| sum.abs() < SMALL_QUOTIENT_LIMIT) {
-            for sum in &mut sums {
+        if all.iter().all(|sum| sum.abs() < SMALL_QUOTIENT_LIMIT) {
+            for sum in all {
                 *sum = small_quotient_remainder(*sum);
             }
         } else {
-            for sum in &mut sums {
+            for sum in all {
                 *sum = nutation_argument_remainder(*sum);
             }
         }
         sums
     }
+}
+
+/// One row of operands per series column, one lane per epoch.
+fn series_operands<const N: usize, const EPOCHS: usize>(
+    epochs: [[f64; N]; EPOCHS],
+) -> [[f64; EPOCHS]; N] {
+    std::array::from_fn(|column| std::array::from_fn(|epoch| epochs[epoch][column]))
 }
 
 static LUNISOLAR_ARGUMENTS: SeriesArguments<
@@ -535,35 +559,38 @@ fn nutation_argument_remainder(angle: f64) -> f64 {
 /// `de += (ce + cet*t)*cos + se*sin`. Shared by the full MHB 2000
 /// series (`NUT_LS_ROWS`) and the 77-term IAU 2000 B series
 /// (`NUT00B_ROWS`), which differ only in the table.
-fn lunisolar_sum<const ROWS: usize, const TRAILING: usize>(
+fn lunisolar_sum<const ROWS: usize, const TRAILING: usize, const EPOCHS: usize>(
     rows: &[([i8; 5], [f64; 6]); ROWS],
     arguments: &SeriesArguments<ROWS, TRAILING>,
-    t: f64,
-    fundamental: &[f64; 5],
-) -> (f64, f64) {
-    let mut dp = 0.0;
-    let mut de = 0.0;
-    // Trigonometry and accumulation keep descending row order.
-    for ((_, coeff), argument) in rows.iter().rev().zip(arguments.reduced(fundamental)) {
-        let (sarg, carg) = era_sincos(argument);
-        dp += coeff[1].mul_add(t, coeff[0]).mul_add(sarg, coeff[2] * carg);
-        de += coeff[4].mul_add(t, coeff[3]).mul_add(carg, coeff[5] * sarg);
+    centuries: [f64; EPOCHS],
+    fundamental: [[f64; 5]; EPOCHS],
+) -> [(f64, f64); EPOCHS] {
+    let mut sums = [(0.0, 0.0); EPOCHS];
+    let arguments = arguments.reduced(&series_operands(fundamental));
+    // Trigonometry and accumulation keep descending row order in every lane.
+    for ((_, coeff), arguments) in rows.iter().rev().zip(&arguments) {
+        for (((dp, de), &argument), t) in sums.iter_mut().zip(arguments).zip(centuries) {
+            let (sarg, carg) = era_sincos(argument);
+            *dp += coeff[1].mul_add(t, coeff[0]).mul_add(sarg, coeff[2] * carg);
+            *de += coeff[4].mul_add(t, coeff[3]).mul_add(carg, coeff[5] * sarg);
+        }
     }
-    (dp, de)
+    sums
 }
 
 /// Planetary MHB 2000 accumulation over `NUT_PL_ROWS` (no `t` terms).
 /// Operands follow the multiplier columns of the ERFA `xpl` structure.
-fn planetary_sum(fundamental: &[f64; 13]) -> (f64, f64) {
-    let mut dp = 0.0;
-    let mut de = 0.0;
-    let arguments = PLANETARY_ARGUMENTS.reduced(fundamental);
-    for ((_, coeff), argument) in NUT_PL_ROWS.iter().rev().zip(arguments) {
-        let (sarg, carg) = era_sincos(argument);
-        dp += coeff[0].mul_add(sarg, coeff[1] * carg);
-        de += coeff[2].mul_add(sarg, coeff[3] * carg);
+fn planetary_sum<const EPOCHS: usize>(fundamental: [[f64; 13]; EPOCHS]) -> [(f64, f64); EPOCHS] {
+    let mut sums = [(0.0, 0.0); EPOCHS];
+    let arguments = PLANETARY_ARGUMENTS.reduced(&series_operands(fundamental));
+    for ((_, coeff), arguments) in NUT_PL_ROWS.iter().rev().zip(&arguments) {
+        for ((dp, de), &argument) in sums.iter_mut().zip(arguments) {
+            let (sarg, carg) = era_sincos(argument);
+            *dp += coeff[0].mul_add(sarg, coeff[1] * carg);
+            *de += coeff[2].mul_add(sarg, coeff[3] * carg);
+        }
     }
-    (dp, de)
+    sums
 }
 
 /// IAU 2000A nutation (MHB 2000, free core nutation omitted), radians.
@@ -610,13 +637,55 @@ fn nut00a_cached_centuries(t: f64) -> (f64, f64) {
 /// `(dpsi, deps)` longitude/obliquity nutation tuple in radians, with the
 /// series and accuracy limitations documented on [`nut00a`].
 fn nut00a_centuries(t: f64) -> (f64, f64) {
+    let [angles] = nut00a_epochs([t]);
+    angles
+}
+
+/// [`nut00a_centuries`] at several epochs, each with its scalar operations in
+/// their original order; only independent epochs overlap.
+fn nut00a_epochs<const EPOCHS: usize>(centuries: [f64; EPOCHS]) -> [(f64, f64); EPOCHS] {
+    let lunisolar = lunisolar_sum(
+        &NUT_LS_ROWS,
+        &LUNISOLAR_ARGUMENTS,
+        centuries,
+        centuries.map(lunisolar_arguments),
+    );
+    let planetary = planetary_sum(centuries.map(planetary_arguments));
+    std::array::from_fn(|epoch| {
+        let ((dp_ls, de_ls), (dp_pl, de_pl)) = (lunisolar[epoch], planetary[epoch]);
+        // Convert both accumulated nutation series to radians.
+        (dp_ls * U2R + dp_pl * U2R, de_ls * U2R + de_pl * U2R)
+    })
+}
+
+/// Evaluate IAU 2000A at neighbouring TT Julian days ahead of their own reads.
+///
+/// The angles only enter the table [`nut00a`] already consults, under the same
+/// century words, so later reads return the bits they would have computed. If
+/// any epoch is nonfinite or retained nothing is evaluated here.
+pub(crate) fn prepare_nutation<const EPOCHS: usize>(jd_tt: [f64; EPOCHS]) {
+    let centuries = jd_tt.map(|jd| (jd - DJ00) / DJC);
+    let missing =
+        |t: &f64| t.is_finite() && crate::pure_cache::erfa_nutation(t.to_bits()).is_none();
+    if centuries.iter().all(missing) {
+        for (t, angles) in centuries.into_iter().zip(nut00a_epochs(centuries)) {
+            crate::pure_cache::retain_erfa_nutation(t.to_bits(), angles);
+        }
+    }
+}
+
+/// Delaunay arguments of the luni-solar series, in radians.
+fn lunisolar_arguments(t: f64) -> [f64; 5] {
     let el = fa_poly_rad(t, FA_L03);
     let elp = mhb_sun_anomaly(t);
     let f = fa_poly_rad(t, FA_F03);
     let d = mhb_moon_elongation(t);
     let om = fa_poly_rad(t, FA_OM03);
-    let (dp_ls, de_ls) = lunisolar_sum(&NUT_LS_ROWS, &LUNISOLAR_ARGUMENTS, t, &[el, elp, f, d, om]);
+    [el, elp, f, d, om]
+}
 
+/// MHB 2000 lunar and planetary arguments in series column order, in radians.
+fn planetary_arguments(t: f64) -> [f64; 13] {
     let al = 8328.6914269554f64.mul_add(t, 2.35555598) % D2PI;
     let af = 8433.466158131f64.mul_add(t, 1.627905234) % D2PI;
     let ad = 7771.3771468121f64.mul_add(t, 5.198466741) % D2PI;
@@ -630,11 +699,9 @@ fn nut00a_centuries(t: f64) -> (f64, f64) {
     let alsa = 21.3299104960f64.mul_add(t, 0.874016757) % D2PI;
     let alur = 7.4781598567f64.mul_add(t, 5.481293872) % D2PI;
     let alne = 3.8127774000f64.mul_add(t, 5.321159000) % D2PI;
-    let (dp_pl, de_pl) = planetary_sum(&[
+    [
         al, af, ad, aom, alme, alve, alea, alma, alju, alsa, alur, alne, apa,
-    ]);
-    // Convert both accumulated nutation series to radians.
-    (dp_ls * U2R + dp_pl * U2R, de_ls * U2R + de_pl * U2R)
+    ]
 }
 
 /// IAU 2000 B abbreviated nutation, radians (native ERFA `nut00b`).
@@ -660,11 +727,11 @@ fn nut00b_centuries(t: f64) -> (f64, f64) {
     let f = 1739527262.8478f64.mul_add(t, 335779.526232) % TURN_ARCSEC * DAS2R;
     let d = 1602961601.2090f64.mul_add(t, 1072260.70369) % TURN_ARCSEC * DAS2R;
     let om = (-6962890.5431f64).mul_add(t, 450160.398036) % TURN_ARCSEC * DAS2R;
-    let (dp, de) = lunisolar_sum(
+    let [(dp, de)] = lunisolar_sum(
         &NUT00B_ROWS,
         &ABBREVIATED_ARGUMENTS,
-        t,
-        &[el, elp, f, d, om],
+        [t],
+        [[el, elp, f, d, om]],
     );
     (dp * U2R - 0.135 * DMAS2R, de * U2R + 0.388 * DMAS2R)
 }
@@ -756,11 +823,11 @@ fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
     }
     let (mut value, mut rate) = (0.0, 0.0);
     let (mut longitude_value, mut longitude_rate) = (0.0, 0.0);
-    for (((_, coefficients), argument), phase_rate) in NUT_LS_ROWS
+    for (((_, coefficients), [argument]), [phase_rate]) in NUT_LS_ROWS
         .iter()
         .rev()
-        .zip(LUNISOLAR_ARGUMENTS.reduced(&arguments))
-        .zip(LUNISOLAR_ARGUMENTS.sums(&rates))
+        .zip(LUNISOLAR_ARGUMENTS.reduced(&series_operands([arguments])))
+        .zip(LUNISOLAR_ARGUMENTS.sums(&series_operands([rates])))
     {
         let (sine, cosine) = era_sincos(argument);
         let amplitude = coefficients[4].mul_add(t, coefficients[3]);
@@ -808,11 +875,11 @@ fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
     }
     planetary_arguments[12] = 0.00000538691f64.mul_add(t, 0.024381750) * t;
     planetary_rates[12] = 0.024381750 + 2.0 * 0.00000538691 * t;
-    for (((_, coefficients), argument), phase_rate) in NUT_PL_ROWS
+    for (((_, coefficients), [argument]), [phase_rate]) in NUT_PL_ROWS
         .iter()
         .rev()
-        .zip(PLANETARY_ARGUMENTS.reduced(&planetary_arguments))
-        .zip(PLANETARY_ARGUMENTS.sums(&planetary_rates))
+        .zip(PLANETARY_ARGUMENTS.reduced(&series_operands([planetary_arguments])))
+        .zip(PLANETARY_ARGUMENTS.sums(&series_operands([planetary_rates])))
     {
         let (sine, cosine) = era_sincos(argument);
         value += coefficients[2].mul_add(sine, coefficients[3] * cosine);
@@ -2457,7 +2524,11 @@ mod paired_argument_tests {
         arguments: &SeriesArguments<ROWS, TRAILING>,
         fa: &[f64; N],
     ) {
-        for ((mult, _), sum) in rows.iter().rev().zip(arguments.sums(fa)) {
+        for ((mult, _), [sum]) in rows
+            .iter()
+            .rev()
+            .zip(arguments.sums(&series_operands([*fa])))
+        {
             let expected = fused_arg_sum(mult, fa);
             // Only the sign of a zero sum can differ from the dense chain.
             if expected == 0.0 {
@@ -2506,8 +2577,8 @@ mod paired_argument_tests {
             SeriesArguments::new(&ROWS);
         let small = 1.0 + e;
         let fa = [small, -(3.0 + 4.0 * e), small, small, 0.0, small];
-        let sums = ARGUMENTS.sums(&fa);
-        for (sum, expected) in sums.into_iter().rev().zip([-e, -e, e, -e]) {
+        let sums = ARGUMENTS.sums(&series_operands([fa]));
+        for ([sum], expected) in sums.into_iter().rev().zip([-e, -e, e, -e]) {
             assert_eq!(sum.to_bits(), expected.to_bits());
         }
         compare_table_arguments(&ROWS, &ARGUMENTS, &fa);
@@ -2544,6 +2615,18 @@ mod paired_argument_tests {
     }
 
     #[test]
+    fn neighbouring_epochs_keep_their_separate_words() {
+        for century in [-2000.0, -20.0, -0.3, 0.0, 0.2399, 7.5, 1e40, f64::NAN] {
+            let centuries = [-2.0, 2.0, -1.0, 1.0].map(|step| century + step / 8192.0 / DJC);
+            for (t, joint) in centuries.into_iter().zip(nut00a_epochs(centuries)) {
+                let single = nut00a_centuries(t);
+                assert_same(joint.0, single.0);
+                assert_same(joint.1, single.1);
+            }
+        }
+    }
+
+    #[test]
     fn small_quotient_remainder_equals_the_ieee_remainder() {
         for quotient in
             (0..200_u64).chain([1 << 20, (1 << 45) + 1, (1 << 52) - 1, 1 << 52, 1 << 54])
@@ -2569,14 +2652,14 @@ mod paired_argument_tests {
     fn sparse_series_keep_serial_accumulation() {
         fn compare(t: f64, ls: [f64; 5], pl: [f64; 13]) {
             let expected = serial_lunisolar(&NUT_LS_ROWS, t, &ls);
-            let actual = lunisolar_sum(&NUT_LS_ROWS, &LUNISOLAR_ARGUMENTS, t, &ls);
+            let [actual] = lunisolar_sum(&NUT_LS_ROWS, &LUNISOLAR_ARGUMENTS, [t], [ls]);
             assert_same(actual.0, expected.0);
             assert_same(actual.1, expected.1);
             let expected = serial_lunisolar(&NUT00B_ROWS, t, &ls);
-            let actual = lunisolar_sum(&NUT00B_ROWS, &ABBREVIATED_ARGUMENTS, t, &ls);
+            let [actual] = lunisolar_sum(&NUT00B_ROWS, &ABBREVIATED_ARGUMENTS, [t], [ls]);
             assert_same(actual.0, expected.0);
             assert_same(actual.1, expected.1);
-            let actual = planetary_sum(&pl);
+            let [actual] = planetary_sum([pl]);
             let expected = serial_planetary(&pl);
             assert_same(actual.0, expected.0);
             assert_same(actual.1, expected.1);

@@ -894,6 +894,7 @@ pub(crate) fn houses_ex_buffer_via_callbacks(
 /// `sample` receives what the stencil reads: the half-step pair feeds angles only.
 pub(crate) fn houses_ex2_buffer_via<F>(
     sample: &F,
+    before_neighbours: impl FnOnce(),
     tjdut: f64,
     folded_hsys: char,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC], CuspBuffer, [f64; N_ASCMC])>
@@ -903,6 +904,7 @@ where
     super::specialized_systems::houses_ex2_storage(
         &|epoch| sample(epoch, CuspRequest::All),
         &|epoch| sample(epoch, CuspRequest::AnglesOnly),
+        before_neighbours,
         tjdut,
         folded_hsys,
     )
