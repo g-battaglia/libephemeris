@@ -7,7 +7,7 @@
 //! geographic arguments belong to the current query.
 use super::*;
 use crate::houses::{
-    HousesJdProviders, HousesSiderealProviders, fold_hsys_case, houses_ex_buffer_via,
+    CuspRequest, HousesJdProviders, HousesSiderealProviders, fold_hsys_case, houses_ex_buffer_via,
     sidereal_selection_for_context,
 };
 use crate::sidereal::SealedAyanamshaServing;
@@ -757,7 +757,9 @@ impl Session {
         }
         // The existing stencil wraps degrees, not radians. Shape only the
         // central positions after differentiation; rates retain degrees/day.
-        let sample = |jd| self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, hsys);
+        let sample = |jd, request| {
+            self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, hsys, request)
+        };
         let (mut cusps, mut angles, cusp_speeds, angle_speeds) =
             crate::houses::houses_ex2_buffer_via(&sample, jd_ut, fold_hsys_case(char::from(hsys)))?;
         if flags & FLG_RADIANS != 0 {
@@ -790,7 +792,9 @@ impl Session {
         lat: f64,
         lon: f64,
     ) -> Result<GauquelinSectors, Error> {
-        let sample = |jd| self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, b'G');
+        let sample = |jd, request| {
+            self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, b'G', request)
+        };
         let (mut sectors, mut angles, speeds, angle_speeds) =
             crate::houses::houses_ex2_buffer_via(&sample, jd_ut, 'G')?;
         if flags & FLG_RADIANS != 0 {
@@ -830,7 +834,8 @@ impl Session {
                 flags,
             });
         }
-        let (cusps, angles) = self.house_sample_buffer(jd, flags, lat, lon, hsys)?;
+        let (cusps, angles) =
+            self.house_sample_buffer(jd, flags, lat, lon, hsys, CuspRequest::All)?;
         Ok((twelve(cusps)?, angles))
     }
 
@@ -845,6 +850,7 @@ impl Session {
         lat: f64,
         lon: f64,
         hsys: u8,
+        request: CuspRequest,
     ) -> Result<(crate::houses::CuspBuffer, [f64; 8]), Error> {
         if !hsys.is_ascii_alphabetic() {
             return Err(Error::UnsupportedFlagCombination {
@@ -865,6 +871,7 @@ impl Session {
                         selection,
                         jd_providers,
                         sid_providers,
+                        request,
                     )
                 },
             );
@@ -916,6 +923,7 @@ impl Session {
             selection,
             &jd_providers,
             &sid_providers,
+            request,
         )
     }
 }

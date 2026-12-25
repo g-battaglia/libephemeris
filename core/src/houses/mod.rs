@@ -97,6 +97,16 @@ pub(crate) struct CuspBuffer {
     len: usize,
 }
 
+/// Cusps an internal house sample has to provide. Validation, acquisitions,
+/// angles and refusals are the same for both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CuspRequest {
+    /// The complete ring.
+    All,
+    /// The caller reads the angles alone; the cusps are unspecified.
+    AnglesOnly,
+}
+
 impl CuspBuffer {
     pub(crate) fn as_slice(&self) -> &[f64] {
         &self.values[..self.len]
