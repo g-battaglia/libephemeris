@@ -801,10 +801,52 @@ pub fn planet_elements_at_time(jd_tt: f64) -> [(f64, f64, f64, f64, f64, f64, f6
 /// 200 below; `0.0` outside `(0,1)`; trapezoid endpoints weighted 1.0,
 /// interior 2.0, prefactor `2/pi`. Method: Murray & Dermott §6.4;
 /// Brouwer & Clemence Ch. XI.
+///
+/// Orbital elements and planetary axes are fixed, so every date asks for the
+/// same few coefficients. Each thread keeps recent results of the quadrature.
 pub fn laplace_coefficient(alpha: f64, s: f64, j: i32) -> f64 {
     if alpha >= 1.0 || alpha <= 0.0 {
         return 0.0;
     }
+    if alpha.is_nan() {
+        return laplace_quadrature(alpha, s, j);
+    }
+    let key = (alpha.to_bits(), s.to_bits(), j);
+    let slot = laplace_slot(key);
+    LAPLACE_COEFFICIENTS.with_borrow_mut(|retained| {
+        if retained.is_empty() {
+            retained.resize(LAPLACE_SLOTS, ((0, 0, 0), 0.0));
+        }
+        let (retained_key, value) = &mut retained[slot];
+        if *retained_key != key {
+            *value = laplace_quadrature(alpha, s, j);
+            *retained_key = key;
+        }
+        *value
+    })
+}
+
+/// IEEE words of `alpha` and `s`, then `j`. Zero `alpha` marks an empty slot:
+/// it is outside the quadrature domain.
+type LaplaceKey = (u64, u64, i32);
+
+/// Power of two; 16 KiB per thread that uses the model.
+const LAPLACE_SLOTS: usize = 512;
+
+thread_local! {
+    static LAPLACE_COEFFICIENTS: std::cell::RefCell<Vec<(LaplaceKey, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Direct-mapped position of one key; a collision only repeats a quadrature.
+fn laplace_slot((alpha, s, j): LaplaceKey) -> usize {
+    let mixed = (alpha ^ s.rotate_left(17) ^ u64::from(j.unsigned_abs()).rotate_left(41))
+        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (mixed >> (64 - LAPLACE_SLOTS.trailing_zeros())) as usize
+}
+
+/// The quadrature itself, for `alpha` inside `(0,1)`.
+fn laplace_quadrature(alpha: f64, s: f64, j: i32) -> f64 {
     let n_steps = if alpha > 0.7 { 500 } else { 200 };
     let dpsi = std::f64::consts::PI / (n_steps as f64);
     let mut result = 0.0;
@@ -3484,5 +3526,48 @@ mod nbody_source_record_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod laplace_retention_tests {
+    use super::*;
+
+    /// Repeated, interleaved and evicted keys all return the quadrature's word.
+    #[test]
+    fn retained_coefficients_are_the_quadrature_words() {
+        let keys: Vec<(f64, f64, i32)> = (1..400)
+            .flat_map(|step| {
+                let alpha = f64::from(step) / 400.0;
+                [(alpha, 1.5, 1), (alpha, 1.5, 2), (alpha, 0.5, 1)]
+            })
+            .collect();
+        for _ in 0..2 {
+            for &(alpha, s, j) in &keys {
+                assert_eq!(
+                    laplace_coefficient(alpha, s, j).to_bits(),
+                    laplace_quadrature(alpha, s, j).to_bits()
+                );
+            }
+        }
+        for outside in [0.0, -0.0, -0.5, 1.0, 2.0] {
+            assert_eq!(laplace_coefficient(outside, 1.5, 1).to_bits(), 0);
+        }
+    }
+
+    #[test]
+    fn a_colliding_key_never_reads_the_retained_one() {
+        let first = (0.25, 1.5, 1);
+        let slot = |(alpha, s, j): (f64, f64, i32)| laplace_slot((alpha.to_bits(), s.to_bits(), j));
+        let second = (1..20_000)
+            .map(|step| (0.25 + f64::from(step) * 1e-5, 1.5, 1))
+            .find(|key| slot(*key) == slot(first))
+            .expect("512 slots collide within 20000 keys");
+        for (alpha, s, j) in [first, second, first] {
+            assert_eq!(
+                laplace_coefficient(alpha, s, j).to_bits(),
+                laplace_quadrature(alpha, s, j).to_bits()
+            );
+        }
     }
 }
