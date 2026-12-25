@@ -347,6 +347,45 @@ impl GeometricState {
     }
 }
 
+impl GeometricState {
+    /// Every private field after body and epoch, for exact-input retention.
+    pub(super) fn to_cache_words(self) -> [u64; 7] {
+        let tier = match self.tier {
+            None => 0,
+            Some(LebTier::Base) => 1,
+            Some(LebTier::Medium) => 2,
+            Some(LebTier::Extended) => 3,
+        };
+        let labels = u64::from(self.frame.coord_type())
+            | (u64::from(self.planet_center) << 32)
+            | (tier << 33);
+        std::array::from_fn(|index| match index {
+            0..=2 => self.pos[index].to_bits(),
+            3..=5 => self.vel[index - 3].to_bits(),
+            _ => labels,
+        })
+    }
+
+    /// Rebuild a state from its own words and the exact body/epoch of its key.
+    pub(super) fn from_cache_words(body_id: i32, jd_tt: f64, words: [u64; 7]) -> Result<Self> {
+        let vector = |start: usize| std::array::from_fn(|axis| f64::from_bits(words[start + axis]));
+        Ok(Self {
+            body_id,
+            jd_tt,
+            pos: vector(0),
+            vel: vector(3),
+            frame: StoredFrame::from_coord_type(words[6] as u32)?,
+            planet_center: words[6] >> 32 & 1 != 0,
+            tier: match words[6] >> 33 {
+                0 => None,
+                1 => Some(LebTier::Base),
+                2 => Some(LebTier::Medium),
+                _ => Some(LebTier::Extended),
+            },
+        })
+    }
+}
+
 impl EntrySnapshot {
     fn of(entry: &BodyEntry) -> Self {
         Self {

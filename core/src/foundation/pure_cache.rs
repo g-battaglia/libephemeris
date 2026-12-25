@@ -89,7 +89,7 @@ const BLOCKS: usize = 432;
 const ENTRIES: usize = 384;
 const BUCKETS: usize = 1024;
 const MASK: usize = BUCKETS - 1;
-const DOMAINS: usize = 9;
+const DOMAINS: usize = 10;
 const NONE: u16 = u16::MAX;
 
 /// Each domain has one fixed codec and the original independent entry limit.
@@ -106,6 +106,7 @@ enum Kind {
     ReferenceNutation,
     ErfaNutation,
     TerrestrialRotation,
+    SupportState,
 }
 
 impl Kind {
@@ -122,6 +123,7 @@ impl Kind {
             Self::Houses => 5,
             Self::ReferenceNutation | Self::ErfaNutation => 1,
             Self::TerrestrialRotation => 2,
+            Self::SupportState => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -136,6 +138,7 @@ impl Kind {
             Self::Houses => 20,
             Self::ReferenceNutation | Self::ErfaNutation => 2,
             Self::TerrestrialRotation => 9,
+            Self::SupportState => 7,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -148,6 +151,7 @@ impl Kind {
         match self {
             Self::Frame => 31,
             Self::RawWord | Self::TerrestrialRotation => 64,
+            Self::SupportState => 96,
             Self::FrameRate | Self::AnalyticFrame => 16,
             Self::Houses | Self::ReferenceNutation | Self::ErfaNutation => 128,
             // Only this domain may use otherwise unoccupied global capacity.
@@ -633,6 +637,18 @@ pub(crate) fn retain_terrestrial_rotation(key: [u64; 2], value: [[f64; 3]; 3]) {
     with_cache(|cache| cache.insert(Kind::TerrestrialRotation, &key, &words));
 }
 
+/// Observation-epoch state of an observer or deflector shared by many targets.
+/// The key is `[session producer, body, TT]`; callers own the word layout.
+pub(crate) fn support_state(key: [u64; 3]) -> Option<[u64; 7]> {
+    let mut words = [0; 7];
+    with_cache(|cache| cache.get(Kind::SupportState, &key, &mut words)).then_some(words)
+}
+
+/// Retain only a state that the immutable producer has already served.
+pub(crate) fn retain_support_state(key: [u64; 3], words: [u64; 7]) {
+    with_cache(|cache| cache.insert(Kind::SupportState, &key, &words));
+}
+
 #[cfg(test)]
 mod test_support {
     use super::*;
@@ -703,6 +719,7 @@ mod test_support {
             Kind::ReferenceNutation,
             Kind::ErfaNutation,
             Kind::TerrestrialRotation,
+            Kind::SupportState,
         ] {
             let domain = kind.index();
             assert!(counts[domain] <= kind.limit());
@@ -1147,6 +1164,7 @@ mod raw_word_retention_tests {
             (Kind::ReferenceNutation, 128),
             (Kind::ErfaNutation, 128),
             (Kind::TerrestrialRotation, 64),
+            (Kind::SupportState, 96),
         ] {
             let mut cache = PureCache::new();
             assert_eq!(kind.limit(), limit);

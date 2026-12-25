@@ -257,6 +257,19 @@ fn bits(value: ([Word; 3], [Word; 3])) -> ([[u64; 2]; 3], [[u64; 2]; 3]) {
     (convert(value.0), convert(value.1))
 }
 
+/// Capture through a replaceable serving, which never shares support states.
+fn capture_from_model(
+    model: &Model,
+    body: i32,
+    epoch: f64,
+    reads: Option<&Cell<[Option<CorrectionRead>; DEFLECTORS.len() * 2]>>,
+    samples: Option<&PpnScalarSamples>,
+) -> Result<[f64; 3]> {
+    let nutation = |_: f64| Ok((0.0, 0.0));
+    let serving = SealedServing::new(model, &nutation);
+    capture_correction_read(&serving, body, epoch, FRAME_J2000, reads, samples)
+}
+
 fn capture_scalar(
     model: &Model,
     samples: Option<&PpnScalarSamples>,
@@ -268,7 +281,7 @@ fn capture_scalar(
         center.observer,
         FRAME_J2000,
         delay,
-        |body, tt| capture_correction_read(model, body, tt, Some(&reads), samples),
+        |body, tt| capture_from_model(model, body, tt, Some(&reads), samples),
     )?;
     Ok(reads.get())
 }
@@ -349,10 +362,10 @@ fn actual_analytic_closest_epoch_must_be_acquired_when_only_its_neighbor_was_cap
     let candidate = Model::new();
     let samples = PpnScalarSamples::default();
     let reads = Cell::new([None; DEFLECTORS.len() * 2]);
-    capture_correction_read(&candidate, SUN, FRAME_J2000, Some(&reads), Some(&samples)).unwrap();
+    capture_from_model(&candidate, SUN, FRAME_J2000, Some(&reads), Some(&samples)).unwrap();
     let neighbor = f64::from_bits(closest.1).next_up();
     assert_ne!(neighbor.to_bits(), closest.1);
-    capture_correction_read(&candidate, SUN, neighbor, Some(&reads), Some(&samples)).unwrap();
+    capture_from_model(&candidate, SUN, neighbor, Some(&reads), Some(&samples)).unwrap();
     candidate.reads.borrow_mut().clear();
     let actual = motion(&candidate, Some(&samples), false).unwrap();
     assert_eq!(bits(actual), bits(expected));
@@ -366,7 +379,7 @@ fn scalar_sample_keys_keep_body_signed_zero_and_state_identity_exact() {
     let model = Model::new();
     let samples = PpnScalarSamples::default();
     let reads = Cell::new([None; DEFLECTORS.len() * 2]);
-    capture_correction_read(&model, SUN, 0.0, Some(&reads), Some(&samples)).unwrap();
+    capture_from_model(&model, SUN, 0.0, Some(&reads), Some(&samples)).unwrap();
     assert!(samples.state_at(SUN, 0.0).is_some());
     assert!(samples.state_at(SUN, -0.0).is_none());
     assert!(samples.state_at(EARTH, 0.0).is_none());

@@ -396,13 +396,20 @@ fn central_angular_sample<P: StateProvider>(
 
 /// Record successful correction lookups without changing optional-missing policy.
 fn capture_correction_read<P: StateProvider>(
-    provider: &P,
+    serving: &SealedServing<'_, P>,
     body: i32,
     epoch: f64,
+    observation: f64,
     capture: Option<&std::cell::Cell<[Option<CorrectionRead>; DEFLECTORS.len() * 2]>>,
     scalar_capture: Option<&PpnScalarSamples>,
 ) -> Result<[f64; 3]> {
-    let state = provider.geometric_state(body, epoch)?;
+    // Closest approach depends on the target, so only the reception state is
+    // worth retaining for the other bodies of the same chart.
+    let state = if epoch.to_bits() == observation.to_bits() {
+        serving.support_state(body, epoch)?
+    } else {
+        serving.provider.geometric_state(body, epoch)?
+    };
     if let Some(capture) = capture {
         let mut reads = capture.get();
         let next = reads
@@ -477,9 +484,16 @@ fn local_model_velocity<P: StateProvider>(
             topo.sample = Some(at(epoch)?);
         }
         let earth_velocity = if center.do_aber {
-            serving.provider.geometric_state(EARTH, epoch)?.vel()
+            serving.support_state(EARTH, epoch)?.vel()
         } else {
             [0.0; 3]
+        };
+        let stencil_state = |id: i32, jd: f64| {
+            if jd.to_bits() == epoch.to_bits() {
+                serving.support_state(id, jd)
+            } else {
+                serving.provider.geometric_state(id, jd)
+            }
         };
         let vector = sample_apparent_vector(
             &local,
@@ -493,19 +507,11 @@ fn local_model_velocity<P: StateProvider>(
                         observer,
                         time,
                         light_time,
-                        |id, jd| {
-                            serving
-                                .provider
-                                .geometric_state(id, jd)
-                                .map(|state| Some(state.pos()))
-                        },
+                        |id, jd| stencil_state(id, jd).map(|state| Some(state.pos())),
                     )
                 } else {
                     apply_gravitational_deflection(g, observer, time, light_time, |id, jd| {
-                        serving
-                            .provider
-                            .geometric_state(id, jd)
-                            .map(|state| state.pos())
+                        stencil_state(id, jd).map(|state| state.pos())
                     })
                 }
             },
@@ -3010,6 +3016,26 @@ impl<'a, P> SealedServing<'a, P> {
 }
 
 impl<P: StateProvider> SealedServing<'_, P> {
+    /// Observation-epoch state of the Earth or a deflector, shared by targets.
+    ///
+    /// Every body of a chart reads these four at identical TT words. Reuse
+    /// needs the token of an immutable native Session; other servings, other
+    /// bodies and every failure go through the provider unchanged.
+    fn support_state(&self, body: i32, jd_tt: f64) -> Result<GeometricState> {
+        let key = self
+            .owned_apparent_id
+            .filter(|_| matches!(body, SUN | EARTH | JUPITER | SATURN))
+            .map(|producer| [producer.get(), u64::from(body as u32), jd_tt.to_bits()]);
+        if let Some(words) = key.and_then(crate::pure_cache::support_state) {
+            return GeometricState::from_cache_words(body, jd_tt, words);
+        }
+        let state = self.provider.geometric_state(body, jd_tt)?;
+        if let Some(key) = key {
+            crate::pure_cache::retain_support_state(key, state.to_cache_words());
+        }
+        Ok(state)
+    }
+
     /// Physical vector geometry at an original observation TT, in ecliptic
     /// degrees and AU with degree/day and AU/day rates. The observing center
     /// is evaluated before the target, while scalar stored-position entries
@@ -3485,14 +3511,14 @@ fn serving_position_core_recorded<P: StateProvider>(
     };
     // Scalar positions consume the target first. A physical vector place
     // instead holds the observing center before it acquires the target.
-    let target = serving.provider.geometric_state(body_id, jd_tt)?;
+    let target = serving.support_state(body_id, jd_tt)?;
     // Read only support bodies consumed by the selected center. An unused
     // observer cannot introduce an unrelated coverage failure.
     let (sun_pos, sun_vel) = match center {
         ObservationCenter::Heliocentric => {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(SUN, jd_tt)?,
+                None => serving.support_state(SUN, jd_tt)?,
             };
             (state.pos(), state.vel())
         }
@@ -3502,7 +3528,7 @@ fn serving_position_core_recorded<P: StateProvider>(
         ObservationCenter::Geocentric => {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(EARTH, jd_tt)?,
+                None => serving.support_state(EARTH, jd_tt)?,
             };
             (state.pos(), state.vel())
         }
@@ -3563,9 +3589,10 @@ fn serving_position_core_recorded<P: StateProvider>(
         calc_flags,
         |id, jd| {
             capture_correction_read(
-                serving.provider,
+                serving,
                 id,
                 jd,
+                jd_tt,
                 (capture.is_some() || reuse_central).then_some(&correction_reads),
                 ppn_scalar_samples.as_ref(),
             )
@@ -4104,13 +4131,13 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     let c2t = c2t_at(jd_tt, jd_ut1)?;
     let central = topocentric_offset(lon_deg, lat_deg, height_m, c2t, site_ellipsoid)?;
     let (topo_pos, topo_vel) = central.pair();
-    let target = serving.provider.geometric_state(body_id, jd_tt)?;
+    let target = serving.support_state(body_id, jd_tt)?;
     // Only a geocentric topocentric center consumes the site offset.
     let (obs_pos, obs_vel, earth_vel, compose_center, compose_topo) =
         if (calc_flags & FLG_HELCTR) != 0 {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(SUN, jd_tt)?,
+                None => serving.support_state(SUN, jd_tt)?,
             };
             (
                 state.pos(),
@@ -4130,7 +4157,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         } else {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(EARTH, jd_tt)?,
+                None => serving.support_state(EARTH, jd_tt)?,
             };
             let (ep, ev) = (state.pos(), state.vel());
             let obs = [
@@ -4157,14 +4184,14 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         ObservationCenter::Heliocentric => (obs_pos, obs_vel),
         ObservationCenter::Barycentric => ([0.0; 3], [0.0; 3]),
         _ => {
-            let sun = serving.provider.geometric_state(SUN, jd_tt)?;
+            let sun = serving.support_state(SUN, jd_tt)?;
             (sun.pos(), sun.vel())
         }
     };
     let (earth_pos, earth_vel_state) = match compose_center {
         ObservationCenter::Barycentric | ObservationCenter::Heliocentric => ([0.0; 3], [0.0; 3]),
         _ => {
-            let earth = serving.provider.geometric_state(EARTH, jd_tt)?;
+            let earth = serving.support_state(EARTH, jd_tt)?;
             (earth.pos(), earth.vel())
         }
     };
@@ -4216,9 +4243,10 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         calc_flags,
         |id, jd| {
             capture_correction_read(
-                serving.provider,
+                serving,
                 id,
                 jd,
+                jd_tt,
                 capture.map(|_| &correction_reads),
                 None,
             )
