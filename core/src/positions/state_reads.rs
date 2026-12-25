@@ -26,19 +26,10 @@ pub(super) trait CorrectionStateReads {
 
 /// Additional reads needed after the coordinator admits analytical motion.
 ///
-/// `Ok(None)` preserves the absence of a joint relative-velocity evaluation;
-/// a real read error is propagated at the original lookup point. This interface
-/// supplies no alternative algorithm and cannot query analytical eligibility.
+/// Read errors propagate at the original lookup point. This interface supplies
+/// no alternative algorithm and cannot query analytical eligibility.
 pub(super) trait ApparentRateReads: CorrectionStateReads {
     fn geometric_state_two_part(&self, body: i32, epoch: TwoPartEpoch) -> Result<GeometricState>;
-
-    fn eval_relative_velocity_two_part(
-        &self,
-        target: i32,
-        target_epoch: TwoPartEpoch,
-        center: i32,
-        center_epoch: TwoPartEpoch,
-    ) -> Result<Option<[f64; 3]>>;
 }
 
 /// Reference-only adapter over the public provider contract.
@@ -73,22 +64,6 @@ impl<P: StateProvider + ?Sized> CorrectionStateReads for ProviderReads<'_, P> {
 impl<P: StateProvider + ?Sized> ApparentRateReads for ProviderReads<'_, P> {
     fn geometric_state_two_part(&self, body: i32, epoch: TwoPartEpoch) -> Result<GeometricState> {
         StateProvider::geometric_state_two_part(self.provider, body, epoch)
-    }
-
-    fn eval_relative_velocity_two_part(
-        &self,
-        target: i32,
-        target_epoch: TwoPartEpoch,
-        center: i32,
-        center_epoch: TwoPartEpoch,
-    ) -> Result<Option<[f64; 3]>> {
-        StateProvider::eval_relative_velocity_two_part(
-            self.provider,
-            target,
-            target_epoch,
-            center,
-            center_epoch,
-        )
     }
 }
 

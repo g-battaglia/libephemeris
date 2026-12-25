@@ -24,7 +24,6 @@ struct Model {
     fail_second_reception: bool,
     fail_word: Option<(i32, u64)>,
     fail_domains: Cell<bool>,
-    fail_relative: bool,
     fail_center: bool,
 }
 
@@ -36,7 +35,6 @@ impl Model {
             fail_second_reception: false,
             fail_word: None,
             fail_domains: Cell::new(false),
-            fail_relative: false,
             fail_center: false,
         }
     }
@@ -193,9 +191,6 @@ impl StateProvider for Model {
             center_epoch.hi.to_bits(),
             center_epoch.lo.to_bits(),
         ));
-        if self.fail_relative {
-            return Err(Error::MathDomain { value: 61.0 });
-        }
         Ok(None)
     }
     fn smooth_interval_tt(&self, body: i32, tt: f64) -> Result<Option<(f64, f64)>> {
@@ -431,7 +426,7 @@ fn optional_missing_states_are_not_recorded_or_reclassified() {
 }
 
 #[test]
-fn full_native_serving_preserves_words_flags_trace_and_relative_acquisition() {
+fn full_native_serving_preserves_words_flags_and_trace_without_relative_reads() {
     for equatorial in [0, FLG_EQUATORIAL] {
         for xyz in [false, true] {
             let baseline_model = Model::new();
@@ -463,8 +458,8 @@ fn full_native_serving_preserves_words_flags_trace_and_relative_acquisition() {
                     .cloned()
                     .collect::<Vec<_>>()
             };
-            assert_eq!(relatives(&candidate_model), relatives(&baseline_model));
-            assert_eq!(relatives(&candidate_model).len(), 1);
+            assert!(relatives(&candidate_model).is_empty());
+            assert!(relatives(&baseline_model).is_empty());
             let ppn_count = |model: &Model| {
                 model
                     .scalars()
@@ -542,31 +537,25 @@ fn reused_scalar_state_does_not_skip_later_word_failure() {
 }
 
 #[test]
-fn center_and_relative_errors_still_precede_analytic_ppn() {
-    for fail_center in [false, true] {
-        let mut model = Model::new();
-        model.fail_center = fail_center;
-        model.fail_relative = !fail_center;
-        let nutation = |_| Ok((0.0, 0.0));
-        let serving = SealedServing::new_stored(&model, &nutation);
-        let (error, events) = crate::trace::capture_events(|| {
-            serving_position_core(
-                &serving,
-                FRAME_J2000,
-                MERCURY,
-                FLG_SPEED | FLG_SWIEPH | FLG_J2000,
-                false,
-                None,
-            )
-            .unwrap_err()
-        });
-        let wanted = if fail_center { 53.0_f64 } else { 61.0_f64 };
-        assert!(
-            matches!(error, Error::MathDomain { value } if value.to_bits() == wanted.to_bits())
-        );
-        assert!(model.words().is_empty());
-        assert!(events.is_empty());
-    }
+fn center_error_still_precedes_analytic_ppn() {
+    let mut model = Model::new();
+    model.fail_center = true;
+    let nutation = |_| Ok((0.0, 0.0));
+    let serving = SealedServing::new_stored(&model, &nutation);
+    let (error, events) = crate::trace::capture_events(|| {
+        serving_position_core(
+            &serving,
+            FRAME_J2000,
+            MERCURY,
+            FLG_SPEED | FLG_SWIEPH | FLG_J2000,
+            false,
+            None,
+        )
+        .unwrap_err()
+    });
+    assert!(matches!(error, Error::MathDomain { value: 53.0 }));
+    assert!(model.words().is_empty());
+    assert!(events.is_empty());
 }
 
 #[test]
