@@ -913,11 +913,29 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
     if node_dist < SOLAR_NODE_PREFILTER_DEG {
         let jd_max = {
             let mut gamma_at = |jd: f64| eph.gamma_er(jd);
-            refine_solar_eclipse_maximum(
-                &mut gamma_at,
-                jd_new_moon,
-                SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
-            )?
+            let known = if eph.contact_residuals_are_smooth(jd_new_moon) {
+                super::golden_section_min_near(
+                    &mut gamma_at,
+                    &mut |_| Some(0.0),
+                    |jd, half_width| eph.has_no_joint_near(jd, half_width),
+                    (
+                        jd_new_moon - SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                        jd_new_moon + SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                    ),
+                    SOLAR_MAXIMUM_TOLERANCE_DAYS,
+                    GOLDEN_SECTION_ITERATIONS,
+                )
+            } else {
+                None
+            };
+            match known {
+                Some(jd_max) => jd_max,
+                None => refine_solar_eclipse_maximum(
+                    &mut gamma_at,
+                    jd_new_moon,
+                    SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                )?,
+            }
         };
         let state_max = match eph.sun_moon_positions(jd_max) {
             Some(state) => state,
@@ -1354,9 +1372,15 @@ pub fn selenocentric_depth_deg(
     }
     let cosang = (s.0 * g.0 + s.1 * g.1 + s.2 * g.2) / (ds * dm);
     let ang = safe_acos(cosang).to_degrees();
-    let rearth = (ECL_REARTH_AU / dm).asin().to_degrees();
-    let rsun = (ECL_RSUN_AU / ds).asin().to_degrees();
-    Ok(ang - (rearth + rsun))
+    Ok(ang - selenocentric_radii_deg(dm, ds))
+}
+
+/// Apparent radii of the Earth and the Sun together, degrees, seen from the
+/// Moon at distances in AU.
+fn selenocentric_radii_deg(earth_distance_au: f64, sun_distance_au: f64) -> f64 {
+    let rearth = (ECL_REARTH_AU / earth_distance_au).asin().to_degrees();
+    let rsun = (ECL_RSUN_AU / sun_distance_au).asin().to_degrees();
+    rearth + rsun
 }
 
 /// Phase duration in minutes from two contact instants: `0.0` when either contact is unresolved.
@@ -1391,7 +1415,33 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
             let (moon_xyz, sun_xyz) = eph.geocentric_xyz_au(jd)?;
             selenocentric_depth_deg(moon_xyz, sun_xyz)
         };
-        refine_lunar_eclipse_maximum(&mut depth, jd_full_moon)?
+        let known = if eph.contact_residuals_are_smooth(jd_full_moon) {
+            super::golden_section_min_near(
+                &mut depth,
+                &mut |jd| {
+                    let distance = |(x, y, z): (f64, f64, f64)| (x * x + y * y + z * z).sqrt();
+                    let (moon, sun) = eph.geocentric_xyz_au(jd).ok()?;
+                    let moon_to_sun = (sun.0 - moon.0, sun.1 - moon.1, sun.2 - moon.2);
+                    Some(selenocentric_radii_deg(
+                        distance(moon),
+                        distance(moon_to_sun),
+                    ))
+                },
+                |jd, half_width| eph.has_no_joint_near(jd, half_width),
+                (
+                    jd_full_moon - super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                    jd_full_moon + super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                ),
+                super::GOLDEN_MIN_TOLERANCE_DAYS,
+                GOLDEN_SECTION_ITERATIONS,
+            )
+        } else {
+            None
+        };
+        match known {
+            Some(jd_max) => jd_max,
+            None => refine_lunar_eclipse_maximum(&mut depth, jd_full_moon)?,
+        }
     };
     let (retc, _) = eph.lun_shadow(jd_max)?;
     if retc == 0 {

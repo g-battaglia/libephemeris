@@ -376,13 +376,32 @@ fn lun_occult_when_glob_walk(
 
         // Time of maximum: deepest limb overlap (geocentric).
         let mut sep = |jd: f64| eph.sep_minus_radii_deg(jd);
-        let tjd = golden_section_min(
-            &mut sep,
+        let bounds = (
             t_conj - OCC_MAX_SEARCH_HALF_WINDOW_DAYS,
             t_conj + OCC_MAX_SEARCH_HALF_WINDOW_DAYS,
-            GOLDEN_MIN_TOLERANCE_DAYS,
-            GOLDEN_SECTION_ITERATIONS,
-        )?;
+        );
+        let known = if eph.contact_residuals_are_smooth(t_conj) {
+            golden_section_min_near(
+                &mut sep,
+                &mut |jd| eph.radii_sum_deg(jd),
+                |jd, half_width| eph.has_no_joint_near(jd, half_width),
+                bounds,
+                GOLDEN_MIN_TOLERANCE_DAYS,
+                GOLDEN_SECTION_ITERATIONS,
+            )
+        } else {
+            None
+        };
+        let tjd = match known {
+            Some(tjd) => tjd,
+            None => golden_section_min(
+                &mut sep,
+                bounds.0,
+                bounds.1,
+                GOLDEN_MIN_TOLERANCE_DAYS,
+                GOLDEN_SECTION_ITERATIONS,
+            )?,
+        };
 
         let (character_at_max, _) = eph.shadow_core(tjd)?;
         if character_at_max == 0 {
@@ -1185,14 +1204,19 @@ where
         let cosang = (body_xyz.0 * moon_xyz.0 + body_xyz.1 * moon_xyz.1 + body_xyz.2 * moon_xyz.2)
             / (db * dm);
         let sep = cosang.clamp(-1.0, 1.0).acos().to_degrees();
-        let rmoon = (ECL_RMOON_AU / dm).asin().to_degrees();
+        Ok(sep - self.radii_sum_at(db, dm))
+    }
+
+    /// Sum of the apparent radii, degrees, at body and Moon distances in AU.
+    fn radii_sum_at(&self, body_distance_au: f64, moon_distance_au: f64) -> f64 {
+        let rmoon = (ECL_RMOON_AU / moon_distance_au).asin().to_degrees();
         let body_radius_au = self.body.radius_au();
         let rbody = if body_radius_au != 0.0 {
-            (body_radius_au / db).asin().to_degrees()
+            (body_radius_au / body_distance_au).asin().to_degrees()
         } else {
             0.0
         };
-        Ok(sep - (rmoon + rbody))
+        rmoon + rbody
     }
 
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
@@ -1288,6 +1312,13 @@ where
     /// degrees.
     fn sep_minus_radii_deg(&self, jd_ut: f64) -> Result<f64> {
         self.sep_minus_radii_impl(jd_ut)
+    }
+
+    fn radii_sum_deg(&self, jd_ut: f64) -> Option<f64> {
+        let distance = |(x, y, z): (f64, f64, f64)| (x * x + y * y + z * z).sqrt();
+        let body = distance(self.body_equatorial_xyz_au(jd_ut).ok()?);
+        let moon = distance(self.moon_equatorial_xyz_au(jd_ut).ok()?);
+        Some(self.radii_sum_at(body, moon))
     }
 
     /// Shadow-axis ground geometry at `jd_ut`.

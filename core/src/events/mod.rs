@@ -1362,6 +1362,11 @@ pub trait OccultGlobalEphemeris {
     /// Geocentric separation minus the sum of the apparent radii
     /// degrees.
     fn sep_minus_radii_deg(&self, jd_ut: f64) -> Result<f64>;
+    /// Radii that [`Self::sep_minus_radii_deg`] subtracts, degrees. `None`
+    /// makes the search for the maximum evaluate every comparison.
+    fn radii_sum_deg(&self, _jd_ut: f64) -> Option<f64> {
+        None
+    }
     /// Shadow-axis ground geometry at `jd_ut`.
     fn where_core(&self, jd_ut: f64) -> Result<WhereGeometry>;
     /// Type bits and shadow words of [`Self::where_core`], for a caller that
@@ -2209,6 +2214,8 @@ pub struct SealedLunarLocalServing<'a, P> {
 mod place_memo;
 use place_memo::PlaceMemo;
 mod search;
+mod smooth_minimum;
+use smooth_minimum::golden_section_min_near;
 mod smooth_root;
 pub use search::bisection;
 pub use search::brent;

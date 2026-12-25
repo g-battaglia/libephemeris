@@ -2080,6 +2080,24 @@ where
             .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
     }
 
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        self.serving.repeated_requests_are_identical()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
+    }
+
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled
     /// from a kernel, so the sealed LEB branch takes
     /// [`crate::lunar::LunarCoverage::Unenforced`].
