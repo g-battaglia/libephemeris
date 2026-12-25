@@ -808,14 +808,13 @@ pub fn laplace_coefficient(alpha: f64, s: f64, j: i32) -> f64 {
     if alpha >= 1.0 || alpha <= 0.0 {
         return 0.0;
     }
-    if alpha.is_nan() {
+    let Some(key) = laplace_key(alpha, s, j) else {
         return laplace_quadrature(alpha, s, j);
-    }
-    let key = (alpha.to_bits(), s.to_bits(), j);
+    };
     let slot = laplace_slot(key);
     LAPLACE_COEFFICIENTS.with_borrow_mut(|retained| {
         if retained.is_empty() {
-            retained.resize(LAPLACE_SLOTS, ((0, 0, 0), 0.0));
+            *retained = vec![(0, 0.0); LAPLACE_SLOTS];
         }
         let (retained_key, value) = &mut retained[slot];
         if *retained_key != key {
@@ -826,22 +825,30 @@ pub fn laplace_coefficient(alpha: f64, s: f64, j: i32) -> f64 {
     })
 }
 
-/// IEEE words of `alpha` and `s`, then `j`. Zero `alpha` marks an empty slot:
-/// it is outside the quadrature domain.
-type LaplaceKey = (u64, u64, i32);
+/// The bits of `alpha`, with the coefficient in the two highest ones: they are
+/// zero for every `alpha` inside `(0,1)`. The model reads three coefficients;
+/// any other order, or a NaN, has no key. Zero marks an empty slot.
+fn laplace_key(alpha: f64, s: f64, j: i32) -> Option<u64> {
+    let coefficient = match (s, j) {
+        (1.5, 1) => 0,
+        (1.5, 2) => 1,
+        (0.5, 1) => 2,
+        _ => return None,
+    };
+    (alpha > 0.0 && alpha < 1.0).then(|| alpha.to_bits() | (coefficient << 62))
+}
 
-/// Power of two; 16 KiB per thread that uses the model.
-const LAPLACE_SLOTS: usize = 512;
+/// Power of two; 4 KiB per thread that uses the model.
+const LAPLACE_SLOTS: usize = 256;
 
 thread_local! {
-    static LAPLACE_COEFFICIENTS: std::cell::RefCell<Vec<(LaplaceKey, f64)>> =
+    static LAPLACE_COEFFICIENTS: std::cell::RefCell<Vec<(u64, f64)>> =
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// Direct-mapped position of one key; a collision only repeats a quadrature.
-fn laplace_slot((alpha, s, j): LaplaceKey) -> usize {
-    let mixed = (alpha ^ s.rotate_left(17) ^ u64::from(j.unsigned_abs()).rotate_left(41))
-        .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+fn laplace_slot(key: u64) -> usize {
+    let mixed = (key ^ (key >> 62)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     (mixed >> (64 - LAPLACE_SLOTS.trailing_zeros())) as usize
 }
 
@@ -3692,7 +3699,13 @@ mod laplace_retention_tests {
         let keys: Vec<(f64, f64, i32)> = (1..400)
             .flat_map(|step| {
                 let alpha = f64::from(step) / 400.0;
-                [(alpha, 1.5, 1), (alpha, 1.5, 2), (alpha, 0.5, 1)]
+                [
+                    (alpha, 1.5, 1),
+                    (alpha, 1.5, 2),
+                    (alpha, 0.5, 1),
+                    // Not retained: the model never reads it.
+                    (alpha, 0.5, 2),
+                ]
             })
             .collect();
         for _ in 0..2 {
@@ -3738,11 +3751,11 @@ mod laplace_retention_tests {
     #[test]
     fn a_colliding_key_never_reads_the_retained_one() {
         let first = (0.25, 1.5, 1);
-        let slot = |(alpha, s, j): (f64, f64, i32)| laplace_slot((alpha.to_bits(), s.to_bits(), j));
+        let slot = |(alpha, s, j)| laplace_slot(laplace_key(alpha, s, j).unwrap());
         let second = (1..20_000)
             .map(|step| (0.25 + f64::from(step) * 1e-5, 1.5, 1))
             .find(|key| slot(*key) == slot(first))
-            .expect("512 slots collide within 20000 keys");
+            .expect("the slots collide within 20000 keys");
         for (alpha, s, j) in [first, second, first] {
             assert_eq!(
                 laplace_coefficient(alpha, s, j).to_bits(),
