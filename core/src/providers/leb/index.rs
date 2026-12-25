@@ -2,7 +2,7 @@
 //! Public entry points and types are exposed through the parent API.
 
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 #[path = "pressure_victim.rs"]
@@ -51,12 +51,16 @@ fn coefficient_window(
 /// memory, so this is a cache bound, not a total-RSS promise.
 pub const DEFAULT_CHUNK_CACHE_BYTES: usize = 1024 * 1024;
 
-/// Retained decoded-coefficient budget of the bundled base image: 8 MiB, the
-/// indexed reader's default. One decade of every body decodes to about
-/// 1.4 MiB, so charts from the last several decades stop decompressing the
-/// same chunks again. Memory grows only with the decades actually requested.
-#[cfg(feature = "bundled-data")]
-pub(super) const BUNDLED_CHUNK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Default retained budget of the bundled image and of all indexed images of
+/// one Runtime: 512 KiB. One decade of every body takes about 280 KiB as
+/// compact frames, so a date near a decade boundary still fits. Budgets up to
+/// 1 MiB are not faster on scattered dates; 2 to 3 MiB, which hold the last
+/// hundred years, are, for that much more memory.
+pub(super) const COMPACT_FRAME_CACHE_BYTES: usize = 512 * 1024;
+
+/// Smallest budget that keeps whole frames. The largest frame of the published
+/// files is about 90 KiB; below this, row windows are retained instead.
+const MIN_FRAME_CACHE_BYTES: usize = 384 * 1024;
 
 /// Decoded LEB2 chunks and directories retained for one immutable image.
 ///
@@ -89,9 +93,15 @@ pub struct LebChunkCache {
     // segment windows. Raw slice and, independently, mapped callers use
     // their original complete-frame entries.
     segment_windows: bool,
-    // An enlarged budget keeps complete decoded frames and assembles only the
-    // requested row. It selects the key and storage shape, never the words.
+    // Bundled and indexed images keep complete compact frames and assemble only
+    // the requested row; other images do so with an enlarged budget. This
+    // selects the key and storage shape, never the words.
+    prefers_frames: AtomicBool,
     retains_frames: AtomicBool,
+    // Names the current contents for the per-thread rows; a clear renames it.
+    row_owner: AtomicU64,
+    // Requests served by a per-thread row, part of the reported hits.
+    row_hits: AtomicU64,
 }
 
 /// Immutable per-body directories paired with the cache owner's snapshot.
@@ -208,6 +218,7 @@ impl LebChunkCache {
         let mut cache = Self::with_image_byte_budget(resources.limits.cache_bytes);
         cache.segment_windows = true;
         cache.resources = Some(Arc::clone(&resources));
+        cache.prefer_whole_frames();
         let cache = Arc::new(cache);
         let mut peers = resources
             .decode_gate
@@ -252,7 +263,10 @@ impl LebChunkCache {
             resources: None,
             word_image_identity: None,
             segment_windows: false,
+            prefers_frames: AtomicBool::new(false),
             retains_frames: AtomicBool::new(max_bytes > DEFAULT_CHUNK_CACHE_BYTES),
+            row_owner: AtomicU64::new(row_memo::new_owner()),
+            row_hits: AtomicU64::new(0),
         }
     }
 
@@ -270,6 +284,24 @@ impl LebChunkCache {
         cache
     }
 
+    /// Keep whole frames under an ordinary budget too, not only a large one.
+    pub(super) fn prefer_whole_frames(&self) {
+        let inner = self.lock_inner();
+        self.prefers_frames.store(true, Ordering::Relaxed);
+        self.select_storage(inner.max_bytes);
+    }
+
+    /// Called while the budget is locked, or before the cache is shared.
+    fn select_storage(&self, max_bytes: usize) {
+        let smallest = if self.prefers_frames.load(Ordering::Relaxed) {
+            MIN_FRAME_CACHE_BYTES
+        } else {
+            DEFAULT_CHUNK_CACHE_BYTES + 1
+        };
+        self.retains_frames
+            .store(max_bytes >= smallest, Ordering::Relaxed);
+    }
+
     /// A frame must be decompressed completely even for one row, so a window
     /// discards most of that work. Keep the whole frame when the budget can
     /// hold several decades. An indexed image also needs a working budget in
@@ -281,6 +313,11 @@ impl LebChunkCache {
                 .as_ref()
                 .is_none_or(|resources| resources.limits.fits_retained_and_decoding())
             && self.retains_frames.load(Ordering::Relaxed)
+    }
+
+    fn forget_thread_rows(&self) {
+        self.row_owner
+            .store(row_memo::new_owner(), Ordering::Relaxed);
     }
 
     pub(super) fn word_image_identity(&self) -> Option<std::num::NonZeroU64> {
@@ -384,9 +421,9 @@ impl LebChunkCache {
     pub fn set_byte_budget(&self, max_bytes: usize) {
         let mut inner = self.lock_inner();
         inner.max_bytes = max_bytes;
-        self.retains_frames
-            .store(max_bytes > DEFAULT_CHUNK_CACHE_BYTES, Ordering::Relaxed);
+        self.select_storage(max_bytes);
         if inner.resident_bytes > max_bytes || max_bytes == 0 {
+            self.forget_thread_rows();
             inner.entries.clear();
             inner.resident_bytes = 0;
         }
@@ -399,6 +436,7 @@ impl LebChunkCache {
     /// container after clearing.
     pub fn clear(&self) {
         let mut inner = self.lock_inner();
+        self.forget_thread_rows();
         inner.entries.clear();
         inner.resident_bytes = 0;
     }
@@ -406,7 +444,10 @@ impl LebChunkCache {
     /// `(hits, misses, resident_entries)` for measurement.
     pub fn stats(&self) -> (u64, u64, usize) {
         let inner = self.lock_inner();
-        (inner.hits, inner.misses, inner.entries.len())
+        let hits = inner
+            .hits
+            .saturating_add(self.row_hits.load(Ordering::Relaxed));
+        (hits, inner.misses, inner.entries.len())
     }
 
     /// Lock the memo, recovering the guard if a foreign panic
@@ -511,7 +552,9 @@ impl LebChunkCache {
                 },
             );
         }
-        let max_entries = if self.resources.is_some() || inner.max_bytes > DEFAULT_CHUNK_CACHE_BYTES
+        let max_entries = if self.resources.is_some()
+            || self.keeps_whole_frames()
+            || inner.max_bytes > DEFAULT_CHUNK_CACHE_BYTES
         {
             MAX_INDEXED_CACHED_CHUNKS
         } else {
@@ -1522,6 +1565,18 @@ impl FileIndex {
                     cache.filter(|memo| memo.keeps_whole_frames()),
                     u32::try_from(chunk_idx),
                 ) {
+                    // Read the owner before the frame: a concurrent clear can
+                    // then only leave a row that nobody will find.
+                    let row_key = row_memo::RowKey {
+                        owner: memo.row_owner.load(Ordering::Relaxed),
+                        body: body_id,
+                        chunk: key_idx,
+                        segment: local,
+                    };
+                    if let Some(row) = row_memo::find(&row_key) {
+                        memo.row_hits.fetch_add(1, Ordering::Relaxed);
+                        return consume(row.words());
+                    }
                     let decode = || {
                         let what = format!("LEB2 chunk (body {body_id}, chunk {chunk_idx})");
                         let expected = reader::checked_chunk_uncompressed_size(
@@ -1550,9 +1605,19 @@ impl FileIndex {
                         body: body_id,
                         chunk: key_idx,
                     };
-                    return memo
-                        .get_or_decode_storage(key, Some(self), decode)?
-                        .with_segment(entry, local, seg_count, body_id, consume);
+                    let storage = match memo.hit(&key) {
+                        Some(storage) => storage,
+                        // Looks the frame up again: the thread waited for may
+                        // have decoded this very one.
+                        None => {
+                            let _permit = decode_permits::acquire();
+                            memo.get_or_decode_storage(key, Some(self), decode)?
+                        }
+                    };
+                    return storage.with_segment(entry, local, seg_count, body_id, |row| {
+                        row_memo::keep(row_key, row);
+                        consume(row)
+                    });
                 }
                 if let (Some(memo), Ok(key_idx), Some(window)) = (
                     cache.filter(|memo| memo.segment_windows),

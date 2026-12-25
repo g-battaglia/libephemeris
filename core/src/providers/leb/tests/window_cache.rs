@@ -336,6 +336,12 @@ fn an_enlarged_budget_keeps_whole_frames_with_identical_rows() {
     }
     let cache = framed.chunk_cache().unwrap();
     assert_eq!(cache.stats(), (5, 1, 1));
+    // A repeated row is one more hit; after clearing it is decoded again.
+    framed.eval_leb2_body(0, 4999.25).unwrap();
+    assert_eq!(cache.stats(), (6, 1, 1));
+    cache.clear();
+    framed.eval_leb2_body(0, 4999.25).unwrap();
+    assert_eq!(cache.stats(), (6, 2, 1));
     let inner = cache.lock_inner();
     assert!(
         inner

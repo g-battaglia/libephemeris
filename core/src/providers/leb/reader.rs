@@ -905,8 +905,7 @@ pub(super) fn decompress_body_window_words_limited(
 }
 
 /// Decompress and validate one frame, then retain only its varying bytes.
-/// The complete shuffled bytes live in a buffer reused by this thread, so a
-/// fresh date does not map and unmap a few hundred KiB for every chunk.
+/// Decoding is rare once frames are retained, so no scratch outlives the call.
 pub(super) fn decompress_compact_frame(
     compressed: &[u8],
     uncompressed_size: u64,
@@ -915,26 +914,19 @@ pub(super) fn decompress_compact_frame(
     components: u32,
     window_log_max: Option<u32>,
 ) -> Result<compact_frame::CompactFrame> {
-    const MAX_REUSED_BYTES: usize = 512 * 1024;
-    thread_local! {
-        static SHUFFLED: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
-    }
-    let decoded = decompress_shuffled_into(
+    let decoded = decompress_shuffled_limited(
         compressed,
         uncompressed_size,
         segment_count,
         degree,
         components,
         window_log_max,
-        SHUFFLED.take(),
     )?;
-    let frame = compact_frame::CompactFrame::new(&decoded, segment_count as usize);
-    if decoded.capacity() <= MAX_REUSED_BYTES {
-        SHUFFLED.set(decoded);
-    }
-    frame.ok_or_else(|| Error::LebCorrupt {
-        what: "LEB2 coefficient blob".into(),
-        offset: 0,
+    compact_frame::CompactFrame::new(&decoded, segment_count as usize).ok_or_else(|| {
+        Error::LebCorrupt {
+            what: "LEB2 coefficient blob".into(),
+            offset: 0,
+        }
     })
 }
 
@@ -963,47 +955,6 @@ fn for_each_segment_word(
     }
 }
 
-/// Decode one complete frame, reusing this thread's zstd workspace (about
-/// 100 KiB). Every call starts a new frame, so no frame depends on another.
-/// A window limit outlives its call, so limited decodes use a second
-/// workspace and set their own limit every time.
-fn decompress_with_thread_workspace(
-    compressed: &[u8],
-    decoded: &mut Vec<u8>,
-    window_log_max: Option<u32>,
-) -> Result<()> {
-    type Workspace = std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>>;
-    thread_local! {
-        static UNLIMITED: Workspace = const { std::cell::RefCell::new(None) };
-        static LIMITED: Workspace = const { std::cell::RefCell::new(None) };
-    }
-    let corrupt = |what: &str| Error::LebCorrupt {
-        what: what.into(),
-        offset: 0,
-    };
-    let workspace = if window_log_max.is_some() {
-        &LIMITED
-    } else {
-        &UNLIMITED
-    };
-    workspace.with_borrow_mut(|slot| {
-        let decoder = match slot {
-            Some(decoder) => decoder,
-            None => slot
-                .insert(zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?),
-        };
-        if let Some(window) = window_log_max {
-            decoder
-                .window_log_max(window)
-                .map_err(|_| corrupt("LEB2 zstd window"))?;
-        }
-        decoder
-            .decompress_to_buffer(compressed, decoded)
-            .map(|_| ())
-            .map_err(|_| corrupt("LEB2 zstd frame"))
-    })
-}
-
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
 fn decompress_shuffled_limited(
@@ -1014,28 +965,6 @@ fn decompress_shuffled_limited(
     components: u32,
     window_log_max: Option<u32>,
 ) -> Result<Vec<u8>> {
-    decompress_shuffled_into(
-        compressed,
-        uncompressed_size,
-        segment_count,
-        degree,
-        components,
-        window_log_max,
-        Vec::new(),
-    )
-}
-
-/// The same decode into the caller's buffer, whose previous bytes are dropped.
-fn decompress_shuffled_into(
-    compressed: &[u8],
-    uncompressed_size: u64,
-    segment_count: u32,
-    degree: u32,
-    components: u32,
-    window_log_max: Option<u32>,
-    mut decoded: Vec<u8>,
-) -> Result<Vec<u8>> {
-    decoded.clear();
     const WHAT: &str = "LEB2 coefficient blob";
     let expected = coeff_bytes(segment_count, degree, components, WHAT, 0)?;
     if uncompressed_size != expected {
@@ -1077,8 +1006,21 @@ fn decompress_shuffled_into(
         && zstd::zstd_safe::find_frame_compressed_size(compressed)
             .is_ok_and(|frame_size| frame_size == compressed.len())
     {
-        decoded.reserve_exact(limit);
-        decompress_with_thread_workspace(compressed, &mut decoded, window_log_max)?;
+        let corrupt = |what: &str| Error::LebCorrupt {
+            what: what.into(),
+            offset: 0,
+        };
+        let mut decoder =
+            zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?;
+        if let Some(window) = window_log_max {
+            decoder
+                .window_log_max(window)
+                .map_err(|_| corrupt("LEB2 zstd window"))?;
+        }
+        let mut decoded = Vec::with_capacity(limit);
+        decoder
+            .decompress_to_buffer(compressed, &mut decoded)
+            .map_err(|_| corrupt("LEB2 zstd frame"))?;
         if decoded.len() != expected_len {
             return Err(Error::LebCorrupt {
                 what: "LEB2 zstd frame".into(),
@@ -1102,9 +1044,11 @@ fn decompress_shuffled_into(
     // On this streaming path, only an admitted positional frame may reserve
     // its complete output. Larger unrestricted slice inputs keep incremental
     // growth, so forged geometry cannot trigger a huge eager allocation.
-    if window_log_max.is_some() {
-        decoded.reserve_exact(limit);
-    }
+    let mut decoded = if window_log_max.is_some() {
+        Vec::with_capacity(limit)
+    } else {
+        Vec::new()
+    };
     {
         use std::io::Read as _;
         let mut capped = (&mut decoder).take(limit as u64);

@@ -113,14 +113,14 @@ fn indexed_storage_charges_only_retained_bytes_to_the_live_budget() {
         // exhaust for a later decode, keeps bounded row windows.
         (
             IndexedLimits {
-                cache_bytes: DEFAULT_CHUNK_CACHE_BYTES,
+                cache_bytes: 256 * 1024,
                 ..defaults
             },
             (1, 3, 3),
         ),
         (
             IndexedLimits {
-                working_bytes: 48 * 1024 * 1024,
+                working_bytes: 44 * 1024 * 1024,
                 ..defaults
             },
             (1, 3, 3),

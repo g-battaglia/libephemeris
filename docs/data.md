@@ -214,9 +214,11 @@ preserves the discovered path and gives each admitted image a fresh
 coefficient cache. Explicit paths and indexed readers use their
 configured acquisition policy.
 
-The bundled base image retains up to 8 MiB of decoded coefficients, instead
-of the 1 MiB default of other owned images. One decade of every body takes
-about 1.4 MiB; memory grows only with the decades actually requested.
+The bundled base image and indexed files retain whole decoded chunks in a
+compact lossless form, 512 KiB by default. One decade of every body takes
+about 0.3 MiB. A service that calculates many scattered dates can trade memory
+for speed with a larger budget: 3 MiB (`cache_bytes = 3145728`) holds the last
+hundred years.
 
 On macOS, set `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` to hold the automatically
 discovered pinned medium core as a private APFS clone in LEB mode with the
@@ -267,7 +269,7 @@ leb_reader = "indexed"
 
 [libephemeris.leb_limits]
 metadata_bytes = 8388608
-cache_bytes = 8388608
+cache_bytes = 524288
 working_bytes = 67108864
 compressed_bytes = 4194304
 frame_bytes = 8388608

@@ -4,8 +4,10 @@
 
 - Remove work that was computed and then discarded or repeated in positions,
   houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
-  speeds, errors and warnings keep the same bits. Decoded coefficients of the
-  bundled image now use a larger cache, which raises peak memory.
+  speeds, errors and warnings keep the same bits.
+- Retain decoded LEB2 chunks of the bundled image and of indexed files in a
+  compact lossless form. `leb_limits.cache_bytes` now defaults to 512 KiB
+  instead of 8 MiB; an explicit value is still honored.
 
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 
