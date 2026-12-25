@@ -1366,33 +1366,41 @@ pub fn ordered_minor_body_multi_elements() -> Vec<(i32, OrbitalElements)> {
 
 /// Base + multi-epoch nodes for a body in ascending epoch order: the curated base entry is woven in unless a
 /// table node already sits at its epoch. `None` without a multi-epoch
-/// table. Recomputed per call (tens of rows); the model caches the
-/// immutable merge, which is observationally identical. The curated
-/// epoch is the closest present-decade fit: dropping it loses ~300
-/// arcsec near the present, and cross-fading avoids steps at node
+/// table. The curated epoch is the closest present-decade fit: dropping it
+/// loses ~300 arcsec near the present, and cross-fading avoids steps at node
 /// switches.
 pub fn merged_epoch_nodes(body_id: i32) -> Option<Vec<OrbitalElements>> {
-    let base = minor_body_elements(body_id)?;
-    let mut nodes: Vec<OrbitalElements> = MINOR_BODY_MULTI_TABLE
-        .iter()
-        .filter(|row| row.body_id == body_id)
-        .map(elements_from_row)
-        .collect();
-    if nodes.is_empty() {
-        return None;
-    }
-    if nodes
-        .iter()
-        .all(|e| (base.epoch - e.epoch).abs() > EPOCH_MERGE_TOL_DAYS)
-    {
-        nodes.push(base);
-    }
-    nodes.sort_by(|a, b| {
-        a.epoch
-            .partial_cmp(&b.epoch)
-            .unwrap_or(std::cmp::Ordering::Equal)
+    merged_epoch_rows(body_id).map(|rows| rows.iter().map(|row| elements_from_row(row)).collect())
+}
+
+/// The table rows behind [`merged_epoch_nodes`], merged once per process.
+fn merged_epoch_rows(body_id: i32) -> Option<&'static [&'static MinorBodyRow]> {
+    type RowsByBody = std::collections::HashMap<i32, Vec<&'static MinorBodyRow>>;
+    static MERGED_ROWS: std::sync::LazyLock<RowsByBody> = std::sync::LazyLock::new(|| {
+        let mut rows_by_body = RowsByBody::new();
+        for row in MINOR_BODY_MULTI_TABLE {
+            rows_by_body.entry(row.body_id).or_default().push(row);
+        }
+        rows_by_body.retain(|body_id, rows| {
+            let Some(base) = MINOR_BODY_TABLE.iter().find(|row| row.body_id == *body_id) else {
+                return false;
+            };
+            if rows
+                .iter()
+                .all(|row| (base.epoch - row.epoch).abs() > EPOCH_MERGE_TOL_DAYS)
+            {
+                rows.push(base);
+            }
+            rows.sort_by(|a, b| {
+                a.epoch
+                    .partial_cmp(&b.epoch)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            true
+        });
+        rows_by_body
     });
-    Some(nodes)
+    MERGED_ROWS.get(&body_id).map(Vec::as_slice)
 }
 
 /// Nearest element epoch plus a cross-fade partner near midpoints
@@ -1407,8 +1415,8 @@ pub fn epoch_elements_blend(
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
-    let base = minor_body_elements(body_id).ok_or(Error::UnknownBody { body_id })?;
-    let Some(entries) = merged_epoch_nodes(body_id) else {
+    let Some(entries) = merged_epoch_rows(body_id) else {
+        let base = minor_body_elements(body_id).ok_or(Error::UnknownBody { body_id })?;
         return Ok((base, None, 0.0));
     };
     let mut nearest_idx = 0;
@@ -1420,24 +1428,28 @@ pub fn epoch_elements_blend(
             nearest_idx = idx;
         }
     }
-    let nearest = &entries[nearest_idx];
+    let nearest = entries[nearest_idx];
     let other = if jd_tt >= nearest.epoch && nearest_idx + 1 < entries.len() {
-        Some(&entries[nearest_idx + 1])
+        Some(entries[nearest_idx + 1])
     } else if jd_tt < nearest.epoch && nearest_idx > 0 {
-        Some(&entries[nearest_idx - 1])
+        Some(entries[nearest_idx - 1])
     } else {
         None
     };
     let Some(other) = other else {
-        return Ok((entries[nearest_idx].clone(), None, 0.0));
+        return Ok((elements_from_row(nearest), None, 0.0));
     };
     let midpoint = (nearest.epoch + other.epoch) / 2.0;
     let dist = (jd_tt - midpoint).abs();
     if dist >= EPOCH_BLEND_HALF_DAYS {
-        return Ok((entries[nearest_idx].clone(), None, 0.0));
+        return Ok((elements_from_row(nearest), None, 0.0));
     }
     let weight = 0.5 * (1.0 - dist / EPOCH_BLEND_HALF_DAYS);
-    Ok((entries[nearest_idx].clone(), Some(other.clone()), weight))
+    Ok((
+        elements_from_row(nearest),
+        Some(elements_from_row(other)),
+        weight,
+    ))
 }
 
 /// Best elements for a body at the target time: the blend primary. The
@@ -3553,6 +3565,33 @@ mod laplace_retention_tests {
         for outside in [0.0, -0.0, -0.5, 1.0, 2.0] {
             assert_eq!(laplace_coefficient(outside, 1.5, 1).to_bits(), 0);
         }
+    }
+
+    /// Every body keeps the merge that a direct table scan produces.
+    #[test]
+    fn merged_nodes_equal_a_direct_scan_of_the_tables() {
+        for base in MINOR_BODY_TABLE {
+            let mut epochs: Vec<f64> = MINOR_BODY_MULTI_TABLE
+                .iter()
+                .filter(|row| row.body_id == base.body_id)
+                .map(|row| row.epoch)
+                .collect();
+            let nodes = merged_epoch_nodes(base.body_id);
+            if epochs.is_empty() {
+                assert!(nodes.is_none());
+                continue;
+            }
+            if epochs
+                .iter()
+                .all(|epoch| (base.epoch - epoch).abs() > EPOCH_MERGE_TOL_DAYS)
+            {
+                epochs.push(base.epoch);
+            }
+            epochs.sort_by(f64::total_cmp);
+            let merged: Vec<f64> = nodes.unwrap().iter().map(|node| node.epoch).collect();
+            assert_eq!(merged, epochs);
+        }
+        assert!(merged_epoch_nodes(999_999).is_none());
     }
 
     #[test]
