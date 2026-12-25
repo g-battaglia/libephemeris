@@ -66,13 +66,19 @@ impl Session {
         let fast_live = fast_owner
             .as_ref()
             .map(|owner| owner as &dyn crate::sidereal::DynamicAnchorProvider);
-        let owned_apparent_id = (self.ctx.mode() == ProviderMode::SealedLeb
-            && !self.ctx.leb_files().is_empty()
-            && self
+        // Both modes serve this attempt from the same Session-owned images. An
+        // indexed or mapped image is immutable for as long as its handle lives,
+        // the contract its decoded-chunk cache already relies on. A refused
+        // request retains nothing, so Auto's later routes are unaffected.
+        let owned_apparent_id = (matches!(
+            self.ctx.mode(),
+            ProviderMode::SealedLeb | ProviderMode::Auto
+        ) && !self.ctx.leb_files().is_empty()
+            && !self
                 .ctx
                 .leb_files()
                 .iter()
-                .all(crate::leb::LebFile::is_owned_image)
+                .any(crate::leb::LebFile::is_closed)
             && acquisitions.anchor_rows.is_none()
             && acquisitions.models.is_none())
         .then_some(self.owned_apparent_id)

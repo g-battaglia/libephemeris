@@ -2238,6 +2238,7 @@ impl LebFile {
 
     /// Whether this live handle owns immutable heap bytes, without mappings or
     /// positional admission. Session reuse must also establish native dispatch.
+    #[cfg(test)]
     pub(crate) fn is_owned_image(&self) -> bool {
         self.image.as_ref().is_some_and(|image| {
             matches!(

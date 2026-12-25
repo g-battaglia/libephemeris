@@ -3282,8 +3282,14 @@ fn serving_position_core_ordered<P: StateProvider>(
     )
 }
 
-/// Original physical-query words. EQUATORIAL selects only the output frame
-/// in this geocentric stored core; no other flag, epoch part or layout is erased.
+/// Flags read only by the frame projection that follows the physical state.
+///
+/// Light time, deflection, aberration and their motion are complete before
+/// `frame_transform` and `projected_apparent_rates` consume any of these.
+const OUTPUT_FRAME_FLAGS: i32 = FLG_EQUATORIAL | FLG_SIDEREAL | FLG_J2000 | FLG_NONUT | FLG_ICRS;
+
+/// Original physical-query words. Only [`OUTPUT_FRAME_FLAGS`] are erased in
+/// this geocentric stored core; no other flag, epoch part or layout is.
 fn owned_apparent_query(
     producer: std::num::NonZeroU64,
     tt: f64,
@@ -3301,7 +3307,7 @@ fn owned_apparent_query(
         hi,
         lo,
         body as u32 as u64,
-        (flags & !FLG_EQUATORIAL) as u32 as u64,
+        (flags & !OUTPUT_FRAME_FLAGS) as u32 as u64,
         u64::from(order == CentralStateOrder::ObserverFirst),
         u64::from(xyz),
     ]
@@ -4746,7 +4752,7 @@ mod owned_apparent_operand_tests {
     use super::*;
 
     #[test]
-    fn physical_query_erases_only_equatorial_and_preserves_split_and_sidereal() {
+    fn physical_query_erases_only_output_frames_and_preserves_split() {
         let producer = std::num::NonZeroU64::new(9).unwrap();
         let query = |tt, parts, flags, order, xyz| {
             owned_apparent_query(producer, tt, parts, MARS, flags, order, xyz)
@@ -4758,26 +4764,25 @@ mod owned_apparent_operand_tests {
             CentralStateOrder::TargetFirst,
             false,
         );
-        assert_eq!(
-            base,
-            query(
-                2451545.0,
-                None,
-                FLG_SPEED | FLG_EQUATORIAL,
-                CentralStateOrder::TargetFirst,
-                false
-            )
-        );
-        assert_ne!(
-            base,
-            query(
-                2451545.0,
-                None,
-                FLG_SPEED | FLG_SIDEREAL,
-                CentralStateOrder::TargetFirst,
-                false
-            )
-        );
+        for frame in [
+            FLG_EQUATORIAL,
+            FLG_SIDEREAL,
+            FLG_NONUT,
+            FLG_J2000,
+            FLG_ICRS,
+            FLG_SIDEREAL | FLG_NONUT | FLG_EQUATORIAL,
+        ] {
+            assert_eq!(
+                base,
+                query(
+                    2451545.0,
+                    None,
+                    FLG_SPEED | frame,
+                    CentralStateOrder::TargetFirst,
+                    false
+                )
+            );
+        }
         assert_ne!(
             base,
             query(
@@ -4826,8 +4831,6 @@ mod owned_apparent_operand_tests {
             )
         );
         for flag in [
-            FLG_NONUT,
-            FLG_J2000,
             FLG_TRUEPOS,
             FLG_NOGDEFL,
             FLG_NOABERR,
