@@ -1878,7 +1878,7 @@ where
     /// Topocentric apparent ecliptic `(lon, lat, dist)` for one body at
     /// a UT epoch over the bound observer triple.
     fn topo_ecliptic_at_ut(&self, body_id: i32, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        use crate::constants::{FLG_SPEED, FLG_TOPOCTR};
+        use crate::constants::FLG_TOPOCTR;
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
@@ -1890,7 +1890,12 @@ where
             jd_tt,
             jd_ut,
             body_id,
-            self.calc_flags | FLG_TOPOCTR | FLG_SPEED,
+            crate::positions::position_only_flags(
+                self.serving,
+                jd_tt,
+                body_id,
+                self.calc_flags | FLG_TOPOCTR,
+            ),
             site,
             &c2t_at,
             false,

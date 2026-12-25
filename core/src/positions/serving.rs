@@ -3704,6 +3704,41 @@ pub fn serving_compute_tt_topocentric<P: StateProvider>(
     }
 }
 
+/// Flags for a topocentric place whose caller reads only its position.
+///
+/// The position is complete before any rate is differentiated, so `FLG_SPEED`
+/// is dropped. Rate sampling can still change the outcome beside a coverage
+/// end: a sample outside the image moves the whole request, position included,
+/// to the vector fallback. There, and wherever coverage is unknown, the
+/// complete `FLG_SPEED` request is kept so served words stay the same.
+pub(crate) fn position_only_flags<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    calc_flags: i32,
+) -> i32 {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    let well_covered = |body: i32| {
+        serving
+            .provider
+            .body_coverage(body)
+            .is_some_and(|(start, end)| {
+                jd_tt - COVERAGE_MARGIN_DAYS >= start && jd_tt + COVERAGE_MARGIN_DAYS <= end
+            })
+    };
+    let rates_stay_inside = well_covered(EARTH)
+        && well_covered(body_id)
+        && [SUN, JUPITER, SATURN]
+            .into_iter()
+            .all(|deflector| !serving.provider.has_body(deflector) || well_covered(deflector));
+    if rates_stay_inside {
+        calc_flags & !FLG_SPEED
+    } else {
+        calc_flags | FLG_SPEED
+    }
+}
+
 /// Direct topocentric Cartesian position and velocity, in AU and AU/day.
 ///
 /// The site, TT/UT1 partners, observer correction, c2t provider, frozen

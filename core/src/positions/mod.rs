@@ -1934,6 +1934,7 @@ pub use serving::serving_channel_gate;
 pub use serving::serving_compute_tt;
 pub use serving::serving_compute_tt_direct;
 pub use serving::serving_compute_tt_split;
+pub(crate) use serving::position_only_flags;
 pub use serving::serving_compute_tt_topocentric;
 pub use serving::serving_compute_tt_topocentric_direct;
 pub use serving::serving_compute_tt_topocentric_split;
