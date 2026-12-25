@@ -89,7 +89,7 @@ const BLOCKS: usize = 432;
 const ENTRIES: usize = 384;
 const BUCKETS: usize = 1024;
 const MASK: usize = BUCKETS - 1;
-const DOMAINS: usize = 12;
+const DOMAINS: usize = 14;
 const NONE: u16 = u16::MAX;
 
 /// Each domain has one fixed codec and the original independent entry limit.
@@ -109,6 +109,8 @@ enum Kind {
     SupportState,
     EclipticOfDate,
     NutationRates,
+    KeplerianPlace,
+    ObservedEarth,
 }
 
 impl Kind {
@@ -124,8 +126,8 @@ impl Kind {
             Self::FrameRate | Self::AnalyticFrame => 6,
             Self::Houses => 5,
             Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 1,
-            Self::TerrestrialRotation | Self::EclipticOfDate => 2,
-            Self::SupportState => 3,
+            Self::TerrestrialRotation | Self::EclipticOfDate | Self::ObservedEarth => 2,
+            Self::SupportState | Self::KeplerianPlace => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -141,6 +143,7 @@ impl Kind {
             Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 2,
             Self::TerrestrialRotation | Self::EclipticOfDate => 9,
             Self::SupportState => 7,
+            Self::KeplerianPlace | Self::ObservedEarth => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -152,10 +155,10 @@ impl Kind {
     fn limit(self) -> u16 {
         match self {
             Self::Frame => 31,
-            Self::RawWord | Self::TerrestrialRotation => 64,
+            Self::RawWord | Self::TerrestrialRotation | Self::KeplerianPlace => 64,
             Self::SupportState => 96,
             Self::FrameRate | Self::AnalyticFrame => 16,
-            Self::EclipticOfDate | Self::NutationRates => 32,
+            Self::EclipticOfDate | Self::NutationRates | Self::ObservedEarth => 32,
             Self::Houses | Self::ReferenceNutation | Self::ErfaNutation => 128,
             // Only this domain may use otherwise unoccupied global capacity.
             Self::OwnedApparent => ENTRIES as u16,
@@ -669,6 +672,34 @@ pub(crate) fn retain_nutation_rates(key: u64, value: (f64, f64)) {
     with_cache(|cache| cache.insert(Kind::NutationRates, &[key], &words));
 }
 
+/// Heliocentric place of a tabulated minor body, in degrees and AU.
+/// The key is `[body, TT day, nutation in longitude]`, all the model reads.
+pub(crate) fn keplerian_place(key: [u64; 3]) -> Option<[f64; 3]> {
+    let mut words = [0; 3];
+    with_cache(|cache| cache.get(Kind::KeplerianPlace, &key, &mut words))
+        .then(|| words.map(f64::from_bits))
+}
+
+/// Retain a place for the other coordinate frames requested at the same date.
+pub(crate) fn retain_keplerian_place(key: [u64; 3], place: [f64; 3]) {
+    let words = place.map(f64::to_bits);
+    with_cache(|cache| cache.insert(Kind::KeplerianPlace, &key, &words));
+}
+
+/// Heliocentric Earth observed by every minor body of a chart, in AU of the
+/// true ecliptic of date. The key is `[session producer, TT day]`.
+pub(crate) fn observed_earth(key: [u64; 2]) -> Option<[f64; 3]> {
+    let mut words = [0; 3];
+    with_cache(|cache| cache.get(Kind::ObservedEarth, &key, &mut words))
+        .then(|| words.map(f64::from_bits))
+}
+
+/// Retain only a vector that the immutable producer has already served.
+pub(crate) fn retain_observed_earth(key: [u64; 2], earth: [f64; 3]) {
+    let words = earth.map(f64::to_bits);
+    with_cache(|cache| cache.insert(Kind::ObservedEarth, &key, &words));
+}
+
 /// Observation-epoch state of an observer or deflector shared by many targets.
 /// The key is `[session producer, body, TT]`; callers own the word layout.
 pub(crate) fn support_state(key: [u64; 3]) -> Option<[u64; 7]> {
@@ -754,6 +785,8 @@ mod test_support {
             Kind::SupportState,
             Kind::EclipticOfDate,
             Kind::NutationRates,
+            Kind::KeplerianPlace,
+            Kind::ObservedEarth,
         ] {
             let domain = kind.index();
             assert!(counts[domain] <= kind.limit());
@@ -1201,6 +1234,8 @@ mod raw_word_retention_tests {
             (Kind::SupportState, 96),
             (Kind::EclipticOfDate, 32),
             (Kind::NutationRates, 32),
+            (Kind::KeplerianPlace, 64),
+            (Kind::ObservedEarth, 32),
         ] {
             let mut cache = PureCache::new();
             assert_eq!(kind.limit(), limit);

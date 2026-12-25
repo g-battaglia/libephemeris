@@ -4178,9 +4178,60 @@ fn keplerian_position_with_earth(
     earth_at: &dyn Fn(f64) -> Result<[f64; 3]>,
 ) -> Result<(f64, f64, f64)> {
     let dpsi = crate::erfa::nut06a(jd_tt)?.0;
-    let (lon_hel, lat_hel, r_hel) =
+    let heliocentric = tabulated_heliocentric_place(body, jd_tt, dpsi)?;
+    keplerian_sample_with_earth(jd_tt, flags, dpsi, heliocentric, earth_at)
+}
+
+/// Heliocentric true-of-date place of a curated body, reused for identical
+/// words of its operands. The elements are compiled tables, so nothing else
+/// selects the result; the ecliptic and equatorial places of a chart share it.
+/// Errors, including every nonfinite operand, are never retained.
+fn tabulated_heliocentric_place(body: i32, jd_tt: f64, dpsi: f64) -> Result<(f64, f64, f64)> {
+    let key = [u64::from(body as u32), jd_tt.to_bits(), dpsi.to_bits()];
+    if let Some([lon, lat, radius]) = crate::pure_cache::keplerian_place(key) {
+        return Ok((lon, lat, radius));
+    }
+    let (lon, lat, radius) =
         crate::minor_bodies::calc_minor_body_heliocentric(body, jd_tt, false, None, dpsi)?;
-    keplerian_sample_with_earth(jd_tt, flags, dpsi, (lon_hel, lat_hel, r_hel), earth_at)
+    crate::pure_cache::retain_keplerian_place(key, [lon, lat, radius]);
+    Ok((lon, lat, radius))
+}
+
+#[cfg(test)]
+mod tabulated_place_tests {
+    use super::*;
+
+    #[test]
+    fn retained_place_keeps_every_word_of_each_operand() {
+        let bits = |place: Result<(f64, f64, f64)>| {
+            format!(
+                "{:?}",
+                place.map(|(lon, lat, r)| [lon, lat, r].map(f64::to_bits))
+            )
+        };
+        let dates = [
+            2_460_000.25,
+            2_460_000.25_f64.next_up(),
+            2_400_000.5,
+            f64::NAN,
+        ];
+        for body in [CHIRON, PHOLUS, CERES, MARS] {
+            for jd_tt in dates {
+                for dpsi in [0.0, -0.0, 7.5e-5, f64::INFINITY] {
+                    let direct = crate::minor_bodies::calc_minor_body_heliocentric(
+                        body, jd_tt, false, None, dpsi,
+                    );
+                    let direct = bits(direct);
+                    for _ in 0..2 {
+                        assert_eq!(
+                            bits(tabulated_heliocentric_place(body, jd_tt, dpsi)),
+                            direct
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Shape a heliocentric true-of-date minor-body place over scalar TT.

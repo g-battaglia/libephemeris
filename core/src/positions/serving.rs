@@ -3066,6 +3066,11 @@ impl<'a, P> SealedServing<'a, P> {
         }
     }
 
+    /// The token lent by [`Self::with_owned_apparent_token`], if any.
+    pub(crate) fn immutable_producer(&self) -> Option<std::num::NonZeroU64> {
+        self.owned_apparent_id
+    }
+
     /// Serving geometric-state provider (shared borrow; the
     /// pre-existing by-value form was unusable through a shared
     /// reference, which is how every serving binding holds it).

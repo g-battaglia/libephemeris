@@ -2130,6 +2130,7 @@ fn model_entry_with_models_and_anchors_prepared(
         positions::context_serving::model_position_with_owned_support(
             models,
             stack.serving.provider(),
+            stack.serving.immutable_producer(),
             request_ut1,
             global_tt,
             id,

@@ -40,6 +40,10 @@ impl Session {
                 self.ctx.effective_iers_delta_t(),
                 true,
                 |stack| {
+                    let owned_serving = stack
+                        .serving
+                        .with_owned_apparent_token(self.immutable_producer(acquisitions));
+                    let stack = &stack.with_derivative_serving(&owned_serving);
                     curated_entry_with_anchors(stack, &self.ctx, jd, body, input_flags, is_ut, live)
                 },
             )

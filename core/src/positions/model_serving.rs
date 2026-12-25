@@ -40,12 +40,15 @@ pub fn serving_model_position<P: StateProvider>(
         }
     }
     if crate::minor_bodies::minor_body_elements(body).is_some() {
-        let mut state = curated_keplerian_state(provider, global_tt, body, flags)?;
-        if flags & FLG_SIDEREAL != 0 && flags & FLG_EQUATORIAL == 0 {
-            state = horizons_output::local_sidereal(state, request_ut1, flags, ayanamsha_at)?;
-        }
-        state = horizons_output::local_convert(state, global_tt, flags, false)?;
-        return Ok((apply_output_flags(state, flags), flags));
+        return curated_position(
+            provider,
+            None,
+            request_ut1,
+            global_tt,
+            body,
+            flags,
+            ayanamsha_at,
+        );
     }
     if !(CUPIDO..=WALDEMATH).contains(&body) || body == NIBIRU {
         return Err(Error::UnknownBody { body_id: body });
@@ -165,6 +168,25 @@ pub(super) fn classic_model_state_source_time(
     )
 }
 
+/// Curated minor-body place in the requested frame and representation.
+/// `producer` is the token of an immutable native Session, when one lends it.
+pub(in crate::positions) fn curated_position<P: StateProvider>(
+    provider: &P,
+    producer: Option<std::num::NonZeroU64>,
+    request_ut1: f64,
+    global_tt: f64,
+    body: i32,
+    flags: i32,
+    ayanamsha_at: &dyn Fn(f64, i32) -> Result<f64>,
+) -> Result<(PositionResult, i32)> {
+    let mut state = curated_keplerian_state(provider, producer, global_tt, body, flags)?;
+    if flags & FLG_SIDEREAL != 0 && flags & FLG_EQUATORIAL == 0 {
+        state = horizons_output::local_sidereal(state, request_ut1, flags, ayanamsha_at)?;
+    }
+    state = horizons_output::local_convert(state, global_tt, flags, false)?;
+    Ok((apply_output_flags(state, flags), flags))
+}
+
 /// Curated Keplerian fallback in ecliptic degrees/AU and per-day rates.
 /// The model's heliocentric place is independent of the provider; geocentric
 /// and BARYCTR requests resolve Earth then Sun aliases before observing the
@@ -172,13 +194,20 @@ pub(super) fn classic_model_state_source_time(
 /// independent scalar epoch object, not configured fast TT or stored nutation.
 /// Missing aliases and support ranges retain their public body identity;
 /// corrupt central/retarded states propagate without another fallback.
+/// The observed Earth is the same for every body, so a native Session token
+/// lets it be reused; without one each call reads the provider again.
 fn curated_keplerian_state<P: StateProvider>(
     provider: &P,
+    producer: Option<std::num::NonZeroU64>,
     tt: f64,
     body: i32,
     flags: i32,
 ) -> Result<PositionResult> {
     let earth_at = |jd: f64| {
+        let key = producer.map(|producer| [producer.get(), jd.to_bits()]);
+        if let Some(earth) = key.and_then(crate::pure_cache::observed_earth) {
+            return Ok(earth);
+        }
         // Alias resolution precedes Sun-first vector evaluation. In
         // particular, a missing Earth wins over a missing/outside Sun.
         for endpoint in [EARTH, SUN] {
@@ -202,7 +231,11 @@ fn curated_keplerian_state<P: StateProvider>(
         let fraction = jd - whole;
         let tdb =
             whole + (fraction + reference_frames::tdb_minus_tt_seconds(whole, fraction)? / 86400.0);
-        true_ecliptic_vector_at(jd, tdb, relative)
+        let earth = true_ecliptic_vector_at(jd, tdb, relative)?;
+        if let Some(key) = key {
+            crate::pure_cache::retain_observed_earth(key, earth);
+        }
+        Ok(earth)
     };
     keplerian_fallback_with_earth(tt, body, flags, &earth_at)
 }
@@ -3120,12 +3153,15 @@ pub fn serving_model_position_with_models<P: StateProvider>(
         }
     }
     if crate::minor_bodies::minor_body_elements(body).is_some() {
-        let mut state = curated_keplerian_state(provider, global_tt, body, flags)?;
-        if flags & FLG_SIDEREAL != 0 && flags & FLG_EQUATORIAL == 0 {
-            state = horizons_output::local_sidereal(state, request_ut1, flags, ayanamsha_at)?;
-        }
-        state = horizons_output::local_convert(state, global_tt, flags, false)?;
-        return Ok((apply_output_flags(state, flags), flags));
+        return curated_position(
+            provider,
+            None,
+            request_ut1,
+            global_tt,
+            body,
+            flags,
+            ayanamsha_at,
+        );
     }
     if !(CUPIDO..=WALDEMATH).contains(&body) || body == NIBIRU {
         return Err(Error::UnknownBody { body_id: body });
