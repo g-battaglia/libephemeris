@@ -4095,13 +4095,56 @@ fn earth_helio_true_of_date(leg: &JplLeg<'_>, jd: f64) -> Result<[f64; 3]> {
 /// obliquity. The caller provides both observation clocks. Non-finite input
 /// and frame errors propagate.
 fn true_ecliptic_vector_at(tt: f64, tdb: f64, relative: [f64; 3]) -> Result<[f64; 3]> {
+    reference_frames::matvec3(true_ecliptic_frame_at(tt, tdb)?, relative)
+}
+
+/// The rotation of [`true_ecliptic_vector_at`], reused for identical TT/TDB
+/// words. It depends on nothing else, and every minor body of a chart asks for
+/// the same three epochs. Errors and nonfinite clocks are never retained.
+fn true_ecliptic_frame_at(tt: f64, tdb: f64) -> Result<[[f64; 3]; 3]> {
+    let key = [tt.to_bits(), tdb.to_bits()];
+    let reusable = tt.is_finite() && tdb.is_finite();
+    if reusable && let Some(frame) = crate::pure_cache::ecliptic_of_date(key) {
+        return Ok(frame);
+    }
+    let frame = evaluate_true_ecliptic_frame(tt, tdb)?;
+    if reusable {
+        crate::pure_cache::retain_ecliptic_of_date(key, frame);
+    }
+    Ok(frame)
+}
+
+fn evaluate_true_ecliptic_frame(tt: f64, tdb: f64) -> Result<[[f64; 3]; 3]> {
     let eps = (reference_frames::mean_obliquity_arcsec(tdb)? / 3600.0).to_radians();
     let (psi, deps) = reference_frames::iau2000a_tenth_microarcsec(tt)?;
     let scale = reference_frames::FRAME_TENTH_USEC_2_RAD;
     let nut = reference_frames::nutation_matrix(eps, eps + deps * scale, psi * scale)?;
     let equinox = reference_frames::equinox_matrix(nut, reference_frames::precession_matrix(tdb)?)?;
-    let frame = reference_frames::ecliptic_date_matrix(equinox, eps, deps * scale)?;
-    reference_frames::matvec3(frame, relative)
+    reference_frames::ecliptic_date_matrix(equinox, eps, deps * scale)
+}
+
+#[cfg(test)]
+mod true_ecliptic_frame_tests {
+    use super::*;
+
+    #[test]
+    fn retained_frame_keeps_every_word_and_both_clocks() {
+        let bits = |frame: [[f64; 3]; 3]| frame.map(|row| row.map(f64::to_bits));
+        for tt in [2_460_000.25, 2_460_000.25_f64.next_up(), 1_500_000.5] {
+            for tdb in [tt, tt.next_up(), tt + 0.25] {
+                let direct = evaluate_true_ecliptic_frame(tt, tdb).unwrap();
+                for _ in 0..2 {
+                    assert_eq!(bits(true_ecliptic_frame_at(tt, tdb).unwrap()), bits(direct));
+                }
+            }
+        }
+        for (tt, tdb) in [(f64::NAN, 2_460_000.25), (2_460_000.25, f64::INFINITY)] {
+            assert_eq!(
+                format!("{:?}", true_ecliptic_frame_at(tt, tdb)),
+                format!("{:?}", evaluate_true_ecliptic_frame(tt, tdb))
+            );
+        }
+    }
 }
 
 /// One minor-body Keplerian sample at scalar TT: curated heliocentric

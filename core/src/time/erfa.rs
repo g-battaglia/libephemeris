@@ -800,7 +800,22 @@ pub(crate) fn source_nut06a_longitude_rate(jd_tt: f64) -> f64 {
     nut06a_rates_centuries((jd_tt - DJ00) / DJC).0
 }
 
+/// Reuse the rates only for the exact same finite TT-century word. Every body
+/// of a chart converts its speed at the same date; nonfinite operands follow
+/// the original arithmetic without retention.
 fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
+    if !t.is_finite() {
+        return nut06a_rates_uncached(t);
+    }
+    if let Some(rates) = crate::pure_cache::nutation_rates(t.to_bits()) {
+        return rates;
+    }
+    let rates = nut06a_rates_uncached(t);
+    crate::pure_cache::retain_nutation_rates(t.to_bits(), rates);
+    rates
+}
+
+fn nut06a_rates_uncached(t: f64) -> (f64, f64) {
     let polynomial_rate = |(_, c1, c2, c3, c4): (f64, f64, f64, f64, f64)| {
         (4.0 * c4)
             .mul_add(t, 3.0 * c3)
@@ -2104,6 +2119,18 @@ mod tests {
         let m = pnm06a(J2000).unwrap();
         let diff = (m[0][0] - FRAME_BIAS_J2000[0][0]).abs();
         assert!(diff > 1e-9 && diff < 1e-3, "diff {diff}");
+    }
+
+    #[test]
+    fn retained_nutation_rates_keep_every_word() {
+        for t in [-30.0, -0.25, 0.0, 0.25, 0.25_f64.next_up()] {
+            let direct = nut06a_rates_uncached(t);
+            for _ in 0..2 {
+                let retained = nut06a_rates_centuries(t);
+                assert_eq!(retained.0.to_bits(), direct.0.to_bits());
+                assert_eq!(retained.1.to_bits(), direct.1.to_bits());
+            }
+        }
     }
 
     #[test]

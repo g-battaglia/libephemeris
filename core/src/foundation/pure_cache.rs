@@ -89,7 +89,7 @@ const BLOCKS: usize = 432;
 const ENTRIES: usize = 384;
 const BUCKETS: usize = 1024;
 const MASK: usize = BUCKETS - 1;
-const DOMAINS: usize = 10;
+const DOMAINS: usize = 12;
 const NONE: u16 = u16::MAX;
 
 /// Each domain has one fixed codec and the original independent entry limit.
@@ -107,6 +107,8 @@ enum Kind {
     ErfaNutation,
     TerrestrialRotation,
     SupportState,
+    EclipticOfDate,
+    NutationRates,
 }
 
 impl Kind {
@@ -121,8 +123,8 @@ impl Kind {
             Self::RawWord => 4,
             Self::FrameRate | Self::AnalyticFrame => 6,
             Self::Houses => 5,
-            Self::ReferenceNutation | Self::ErfaNutation => 1,
-            Self::TerrestrialRotation => 2,
+            Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 1,
+            Self::TerrestrialRotation | Self::EclipticOfDate => 2,
             Self::SupportState => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
@@ -136,8 +138,8 @@ impl Kind {
             Self::FrameRate => 18,
             Self::AnalyticFrame => 36,
             Self::Houses => 20,
-            Self::ReferenceNutation | Self::ErfaNutation => 2,
-            Self::TerrestrialRotation => 9,
+            Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 2,
+            Self::TerrestrialRotation | Self::EclipticOfDate => 9,
             Self::SupportState => 7,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
@@ -153,6 +155,7 @@ impl Kind {
             Self::RawWord | Self::TerrestrialRotation => 64,
             Self::SupportState => 96,
             Self::FrameRate | Self::AnalyticFrame => 16,
+            Self::EclipticOfDate | Self::NutationRates => 32,
             Self::Houses | Self::ReferenceNutation | Self::ErfaNutation => 128,
             // Only this domain may use otherwise unoccupied global capacity.
             Self::OwnedApparent => ENTRIES as u16,
@@ -637,6 +640,35 @@ pub(crate) fn retain_terrestrial_rotation(key: [u64; 2], value: [[f64; 3]; 3]) {
     with_cache(|cache| cache.insert(Kind::TerrestrialRotation, &key, &words));
 }
 
+/// ICRS-to-true-ecliptic-of-date rotation for exact scalar TT/TDB days.
+pub(crate) fn ecliptic_of_date(key: [u64; 2]) -> Option<[[f64; 3]; 3]> {
+    let mut words = [0; 9];
+    with_cache(|cache| cache.get(Kind::EclipticOfDate, &key, &mut words)).then(|| {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| f64::from_bits(words[3 * row + column]))
+        })
+    })
+}
+
+/// Retain the frame in which every minor body of a chart observes the Earth.
+pub(crate) fn retain_ecliptic_of_date(key: [u64; 2], value: [[f64; 3]; 3]) {
+    let words: [u64; 9] = std::array::from_fn(|index| value[index / 3][index % 3].to_bits());
+    with_cache(|cache| cache.insert(Kind::EclipticOfDate, &key, &words));
+}
+
+/// Analytic `(longitude, obliquity)` nutation rates at exact TT centuries.
+pub(crate) fn nutation_rates(key: u64) -> Option<(f64, f64)> {
+    let mut words = [0; 2];
+    with_cache(|cache| cache.get(Kind::NutationRates, &[key], &mut words))
+        .then(|| (f64::from_bits(words[0]), f64::from_bits(words[1])))
+}
+
+/// Retain the rates shared by every body converted at one date.
+pub(crate) fn retain_nutation_rates(key: u64, value: (f64, f64)) {
+    let words = [value.0.to_bits(), value.1.to_bits()];
+    with_cache(|cache| cache.insert(Kind::NutationRates, &[key], &words));
+}
+
 /// Observation-epoch state of an observer or deflector shared by many targets.
 /// The key is `[session producer, body, TT]`; callers own the word layout.
 pub(crate) fn support_state(key: [u64; 3]) -> Option<[u64; 7]> {
@@ -720,6 +752,8 @@ mod test_support {
             Kind::ErfaNutation,
             Kind::TerrestrialRotation,
             Kind::SupportState,
+            Kind::EclipticOfDate,
+            Kind::NutationRates,
         ] {
             let domain = kind.index();
             assert!(counts[domain] <= kind.limit());
@@ -1165,6 +1199,8 @@ mod raw_word_retention_tests {
             (Kind::ErfaNutation, 128),
             (Kind::TerrestrialRotation, 64),
             (Kind::SupportState, 96),
+            (Kind::EclipticOfDate, 32),
+            (Kind::NutationRates, 32),
         ] {
             let mut cache = PureCache::new();
             assert_eq!(kind.limit(), limit);
