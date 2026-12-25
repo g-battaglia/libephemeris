@@ -1292,6 +1292,13 @@ pub trait OccultGlobalEphemeris {
     fn sep_minus_radii_deg(&self, jd_ut: f64) -> Result<f64>;
     /// Shadow-axis ground geometry at `jd_ut`.
     fn where_core(&self, jd_ut: f64) -> Result<WhereGeometry>;
+    /// Type bits and shadow words of [`Self::where_core`], for a caller that
+    /// does not read the ground point. A provider may then skip whatever only
+    /// places the shadow axis on the rotating Earth.
+    fn shadow_core(&self, jd_ut: f64) -> Result<(i32, [f64; 10])> {
+        self.where_core(jd_ut)
+            .map(|geometry| (geometry.retc(), geometry.dcore()))
+    }
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
     fn ra_gap_deg(&self, jd_ut: f64) -> Result<f64>;
 }

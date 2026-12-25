@@ -3044,6 +3044,11 @@ impl<'a, P> SealedServing<'a, P> {
         self.reuse_immutable_central && !crate::trace::is_observed()
     }
 
+    /// Whether nutation is available at one TT epoch.
+    pub(crate) fn serves_nutation_at(&self, jd_tt: f64) -> bool {
+        (self.nutation_at)(jd_tt).is_ok()
+    }
+
     /// Lend a producer token only at the native immutable Owned Session entry.
     /// This fresh invocation owns no inherited output-motion capture scope.
     pub(crate) fn with_owned_apparent_token(

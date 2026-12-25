@@ -213,7 +213,7 @@ pub fn compose_occult_where_outcome(
 /// [`OCC_EARTH_EQ_RADIUS_KM`]). The contact solve (below) roots this
 /// over the where-core provider.
 pub fn occult_global_outer_residual_km(eph: &impl OccultGlobalEphemeris, jd: f64) -> Result<f64> {
-    let dc = eph.where_core(jd)?.dcore();
+    let (_, dc) = eph.shadow_core(jd)?;
     Ok(dc[4] / 2.0 + OCC_EARTH_EQ_RADIUS_KM / dc[5] - dc[2])
 }
 
@@ -221,7 +221,7 @@ pub fn occult_global_outer_residual_km(eph: &impl OccultGlobalEphemeris, jd: f64
 /// the release `lun_occult_when_glob._f_total` body: `abs(dc[3]) / 2.0 +
 /// de_km / dc[6] - dc[2]`).
 pub fn occult_global_total_residual_km(eph: &impl OccultGlobalEphemeris, jd: f64) -> Result<f64> {
-    let dc = eph.where_core(jd)?.dcore();
+    let (_, dc) = eph.shadow_core(jd)?;
     Ok(dc[3].abs() / 2.0 + OCC_EARTH_EQ_RADIUS_KM / dc[6] - dc[2])
 }
 
@@ -229,7 +229,7 @@ pub fn occult_global_total_residual_km(eph: &impl OccultGlobalEphemeris, jd: f64
 /// as the release `lun_occult_when_glob._f_central` body: `de_km / dc[6] -
 /// dc[2]`).
 pub fn occult_global_central_residual_km(eph: &impl OccultGlobalEphemeris, jd: f64) -> Result<f64> {
-    let dc = eph.where_core(jd)?.dcore();
+    let (_, dc) = eph.shadow_core(jd)?;
     Ok(OCC_EARTH_EQ_RADIUS_KM / dc[6] - dc[2])
 }
 
@@ -384,8 +384,8 @@ fn lun_occult_when_glob_walk(
             GOLDEN_SECTION_ITERATIONS,
         )?;
 
-        let where_max = eph.where_core(tjd)?;
-        if where_max.retc() == 0 {
+        let (character_at_max, _) = eph.shadow_core(tjd)?;
+        if character_at_max == 0 {
             if one_try {
                 let mut tret = [0.0; 10];
                 tret[0] = tjd;
@@ -404,7 +404,7 @@ fn lun_occult_when_glob_walk(
             continue;
         }
 
-        let mut retflag = where_max.retc();
+        let mut retflag = character_at_max;
         let unwanted = [ECL_NONCENTRAL, ECL_CENTRAL, ECL_ANNULAR, ECL_PARTIAL]
             .iter()
             .any(|bit| (retflag & bit) != 0 && (ifltype & bit) == 0)
@@ -459,14 +459,14 @@ fn lun_occult_when_glob_walk(
         // A total occultation that loses its core shadow at begin or end
         // of totality is annular-total (only possible for the Sun).
         if (retflag & ECL_TOTAL) != 0 {
-            let d_max = eph.where_core(tret[0])?.dcore()[0];
+            let d_max = eph.shadow_core(tret[0])?.1[0];
             let d_beg = if tret[4] != 0.0 {
-                eph.where_core(tret[4])?.dcore()[0]
+                eph.shadow_core(tret[4])?.1[0]
             } else {
                 d_max
             };
             let d_end = if tret[5] != 0.0 {
-                eph.where_core(tret[5])?.dcore()[0]
+                eph.shadow_core(tret[5])?.1[0]
             } else {
                 d_max
             };
@@ -1025,18 +1025,16 @@ where
         }
     }
 
-    /// Apparent ecliptic words `(lon, lat, dist, dlon, dlat, ddist)` for
-    /// one planet id at a TT epoch.
-    fn ecliptic_words_at_tt(&self, body_id: i32, jd_tt: f64) -> Result<[f64; 6]> {
-        use crate::constants::FLG_SPEED;
+    /// Apparent ecliptic `(lon, lat)` for one planet id at a TT epoch.
+    fn ecliptic_lonlat_at_tt(&self, body_id: i32, jd_tt: f64) -> Result<(f64, f64)> {
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
         let (pos, _) = self
             .places
-            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .geocentric_position(self.serving, jd_tt, body_id, self.calc_flags)
             .map_err(|e| self.escalate(jd_tt, body_id, e))?;
-        Ok(pos)
+        Ok((pos[0], pos[1]))
     }
 
     /// Geocentric apparent ecliptic `(lon, lat)` of the occulted body,
@@ -1045,8 +1043,7 @@ where
         match &self.body {
             OccultBodyLeg::Planet(id) => {
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-                let words = self.ecliptic_words_at_tt(*id, jd_tt)?;
-                Ok((words[0], words[1]))
+                self.ecliptic_lonlat_at_tt(*id, jd_tt)
             }
             OccultBodyLeg::Star { star, .. } => {
                 use crate::constants::FLG_SPEED;
@@ -1060,8 +1057,7 @@ where
     fn moon_lonlat_impl(&self, jd_ut: f64) -> Result<(f64, f64)> {
         use crate::constants::MOON;
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-        let words = self.ecliptic_words_at_tt(MOON, jd_tt)?;
-        Ok((words[0], words[1]))
+        self.ecliptic_lonlat_at_tt(MOON, jd_tt)
     }
 
     /// Geocentric apparent equatorial Cartesian AU vector of the
@@ -1188,6 +1184,19 @@ where
         let gast_deg = self.gast_deg_at_ut(jd_ut)?;
         eclipse_where_core_via(moon_xyz, body_xyz, gast_deg, self.body.radius_au())
     }
+
+    /// Shadow geometry whose caller reads only the type bits and `dcore`.
+    /// Neither depends on the Earth's rotation, so the sidereal angle is not
+    /// acquired and the longitude is meaningless. The apparent places have
+    /// already read the nutation that the angle would read again.
+    fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
+        if !super::sidereal_angle_cannot_fail(jd_ut) {
+            return self.where_geometry_at_ut(jd_ut);
+        }
+        let moon_xyz = self.moon_equatorial_xyz_au(jd_ut)?;
+        let body_xyz = self.body_equatorial_xyz_au(jd_ut)?;
+        eclipse_where_core_via(moon_xyz, body_xyz, 0.0, self.body.radius_au())
+    }
 }
 
 impl<'a, P> OccultGlobalEphemeris for SealedOccultGlobalServing<'a, P>
@@ -1214,6 +1223,12 @@ where
     /// Shadow-axis ground geometry at `jd_ut`.
     fn where_core(&self, jd_ut: f64) -> Result<WhereGeometry> {
         self.where_geometry_at_ut(jd_ut)
+    }
+
+    /// Type bits and shadow words at `jd_ut`.
+    fn shadow_core(&self, jd_ut: f64) -> Result<(i32, [f64; 10])> {
+        let geometry = self.shadow_geometry_at_ut(jd_ut)?;
+        Ok((geometry.retc(), geometry.dcore()))
     }
 
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
@@ -1431,18 +1446,16 @@ where
         }
     }
 
-    /// Apparent ecliptic words `(lon, lat, dist, dlon, dlat, ddist)` for
-    /// one planet id at a TT epoch.
-    fn ecliptic_words_at_tt(&self, body_id: i32, jd_tt: f64) -> Result<[f64; 6]> {
-        use crate::constants::FLG_SPEED;
+    /// Apparent ecliptic `(lon, lat)` for one planet id at a TT epoch.
+    fn ecliptic_lonlat_at_tt(&self, body_id: i32, jd_tt: f64) -> Result<(f64, f64)> {
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
         let (pos, _) = self
             .places
-            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .geocentric_position(self.serving, jd_tt, body_id, self.calc_flags)
             .map_err(|e| self.escalate(jd_tt, body_id, e))?;
-        Ok(pos)
+        Ok((pos[0], pos[1]))
     }
 
     /// Geocentric apparent ecliptic `(lon, lat)` of the occulted body,
@@ -1451,8 +1464,7 @@ where
         match &self.body {
             OccultBodyLeg::Planet(id) => {
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-                let words = self.ecliptic_words_at_tt(*id, jd_tt)?;
-                Ok((words[0], words[1]))
+                self.ecliptic_lonlat_at_tt(*id, jd_tt)
             }
             OccultBodyLeg::Star { star, .. } => {
                 use crate::constants::FLG_SPEED;
@@ -1466,8 +1478,7 @@ where
     fn moon_lonlat_impl(&self, jd_ut: f64) -> Result<(f64, f64)> {
         use crate::constants::MOON;
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-        let words = self.ecliptic_words_at_tt(MOON, jd_tt)?;
-        Ok((words[0], words[1]))
+        self.ecliptic_lonlat_at_tt(MOON, jd_tt)
     }
 
     /// Geocentric apparent equatorial Cartesian AU vector of the
