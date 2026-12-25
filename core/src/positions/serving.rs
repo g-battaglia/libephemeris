@@ -1323,18 +1323,17 @@ mod physical_angular_model_tests {
                 }
             );
         }
-        // Non-geocentric centers retain the original route even when the
-        // immutable capability is present.
+        // Non-geocentric places have an identically zero correction. Only an
+        // immutable producer may skip the second read that samples it.
         for extra in [FLG_HELCTR, FLG_BARYCTR] {
-            model.central_reads.set(0);
-            serving_compute_tt(
-                &SealedServing::new_stored(&model, &nutation),
-                FRAME_J2000,
-                MERCURY,
-                flags | extra,
-            )
-            .unwrap();
-            assert_eq!(model.central_reads.get(), 2);
+            for (serving, reads) in [
+                (SealedServing::new(&model, &nutation), 2),
+                (SealedServing::new_stored(&model, &nutation), 1),
+            ] {
+                model.central_reads.set(0);
+                serving_compute_tt(&serving, FRAME_J2000, MERCURY, flags | extra).unwrap();
+                assert_eq!(model.central_reads.get(), reads);
+            }
         }
     }
 
@@ -1410,9 +1409,11 @@ mod physical_angular_model_tests {
         let mut model = CountedModel::new();
         model.reuse_states = true;
         let nutation = |_| Ok((0.0, 0.0));
-        for serving in [
-            SealedServing::new(&model, &nutation),
-            SealedServing::new_stored(&model, &nutation),
+        // Without deflection and aberration an immutable producer has no
+        // correction to sample, so it asks for the site rotation only once.
+        for (serving, clock_calls) in [
+            (SealedServing::new(&model, &nutation), 2),
+            (SealedServing::new_stored(&model, &nutation), 1),
         ] {
             let central_calls = std::cell::Cell::new(0);
             let c2t = |tt: f64, _ut: f64| {
@@ -1435,9 +1436,14 @@ mod physical_angular_model_tests {
                 false,
                 SiteEllipsoid::Wgs84,
             );
-            assert!(matches!(outcome, Err(Error::MathDomain { .. })));
-            assert_eq!(central_calls.get(), 2);
-            assert_eq!(model.proof_calls.get(), 0);
+            assert_eq!(
+                matches!(outcome, Err(Error::MathDomain { .. })),
+                clock_calls == 2
+            );
+            assert_eq!(outcome.is_ok(), clock_calls == 1);
+            assert_eq!(central_calls.get(), clock_calls);
+            // The refused request never reaches the native record proof.
+            assert_eq!(model.proof_calls.get() == 0, clock_calls == 2);
         }
     }
 
