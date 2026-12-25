@@ -89,7 +89,7 @@ const BLOCKS: usize = 432;
 const ENTRIES: usize = 384;
 const BUCKETS: usize = 1024;
 const MASK: usize = BUCKETS - 1;
-const DOMAINS: usize = 8;
+const DOMAINS: usize = 9;
 const NONE: u16 = u16::MAX;
 
 /// Each domain has one fixed codec and the original independent entry limit.
@@ -105,6 +105,7 @@ enum Kind {
     Houses,
     ReferenceNutation,
     ErfaNutation,
+    TerrestrialRotation,
 }
 
 impl Kind {
@@ -120,6 +121,7 @@ impl Kind {
             Self::FrameRate | Self::AnalyticFrame => 6,
             Self::Houses => 5,
             Self::ReferenceNutation | Self::ErfaNutation => 1,
+            Self::TerrestrialRotation => 2,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -133,6 +135,7 @@ impl Kind {
             Self::AnalyticFrame => 36,
             Self::Houses => 20,
             Self::ReferenceNutation | Self::ErfaNutation => 2,
+            Self::TerrestrialRotation => 9,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -144,7 +147,7 @@ impl Kind {
     fn limit(self) -> u16 {
         match self {
             Self::Frame => 31,
-            Self::RawWord => 64,
+            Self::RawWord | Self::TerrestrialRotation => 64,
             Self::FrameRate | Self::AnalyticFrame => 16,
             Self::Houses | Self::ReferenceNutation | Self::ErfaNutation => 128,
             // Only this domain may use otherwise unoccupied global capacity.
@@ -614,6 +617,22 @@ pub(crate) fn retain_erfa_nutation(key: u64, value: (f64, f64)) {
     with_cache(|cache| cache.insert(Kind::ErfaNutation, &[key], &words));
 }
 
+/// GCRS-to-ITRF rotation with zero polar motion, for exact TT/UT1 J2000 offsets.
+pub(crate) fn terrestrial_rotation(key: [u64; 2]) -> Option<[[f64; 3]; 3]> {
+    let mut words = [0; 9];
+    with_cache(|cache| cache.get(Kind::TerrestrialRotation, &key, &mut words)).then(|| {
+        std::array::from_fn(|row| {
+            std::array::from_fn(|column| f64::from_bits(words[3 * row + column]))
+        })
+    })
+}
+
+/// Retain the rotation shared by every body and rate sample of one site clock.
+pub(crate) fn retain_terrestrial_rotation(key: [u64; 2], value: [[f64; 3]; 3]) {
+    let words: [u64; 9] = std::array::from_fn(|index| value[index / 3][index % 3].to_bits());
+    with_cache(|cache| cache.insert(Kind::TerrestrialRotation, &key, &words));
+}
+
 #[cfg(test)]
 mod test_support {
     use super::*;
@@ -683,6 +702,7 @@ mod test_support {
             Kind::Houses,
             Kind::ReferenceNutation,
             Kind::ErfaNutation,
+            Kind::TerrestrialRotation,
         ] {
             let domain = kind.index();
             assert!(counts[domain] <= kind.limit());
@@ -1126,6 +1146,7 @@ mod raw_word_retention_tests {
             (Kind::Houses, 128),
             (Kind::ReferenceNutation, 128),
             (Kind::ErfaNutation, 128),
+            (Kind::TerrestrialRotation, 64),
         ] {
             let mut cache = PureCache::new();
             assert_eq!(kind.limit(), limit);

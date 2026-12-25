@@ -1443,8 +1443,29 @@ pub fn source_c2t06a_from_j2000_offsets(tt_offset: f64, ut_offset: f64) -> [[f64
     c2t06a_from_offsets(tt_offset, ut_offset, 0.0, 0.0)
 }
 
-/// Common IAU orientation model for finite scalar dates or retained offsets.
+/// Reuse the orientation only for identical TT/UT1 offset words and zero polar
+/// motion, the form of every observing site. All bodies of a topocentric chart
+/// and their rate samples ask for the same few clocks. Nonfinite operands and
+/// supplied polar motion follow the original arithmetic without retention.
 fn c2t06a_from_offsets(tt_offset: f64, ut_offset: f64, xp: f64, yp: f64) -> [[f64; 3]; 3] {
+    let reusable = tt_offset.is_finite()
+        && ut_offset.is_finite()
+        && xp.to_bits() == 0.0_f64.to_bits()
+        && yp.to_bits() == 0.0_f64.to_bits();
+    if !reusable {
+        return c2t06a_uncached(tt_offset, ut_offset, xp, yp);
+    }
+    let key = [tt_offset.to_bits(), ut_offset.to_bits()];
+    if let Some(rotation) = crate::pure_cache::terrestrial_rotation(key) {
+        return rotation;
+    }
+    let rotation = c2t06a_uncached(tt_offset, ut_offset, xp, yp);
+    crate::pure_cache::retain_terrestrial_rotation(key, rotation);
+    rotation
+}
+
+/// Common IAU orientation model for finite scalar dates or retained offsets.
+fn c2t06a_uncached(tt_offset: f64, ut_offset: f64, xp: f64, yp: f64) -> [[f64; 3]; 3] {
     let t = tt_offset / DJC;
     let (gamb, phib, psib, epsa) = pfw06_centuries(t);
     let (dpsi, deps) = source_nut06a_from_j2000_offset(tt_offset);
@@ -2016,6 +2037,24 @@ mod tests {
         let m = pnm06a(J2000).unwrap();
         let diff = (m[0][0] - FRAME_BIAS_J2000[0][0]).abs();
         assert!(diff > 1e-9 && diff < 1e-3, "diff {diff}");
+    }
+
+    #[test]
+    fn retained_rotation_keeps_every_word_and_polar_motion_stays_separate() {
+        let (tt, ut) = (8766.246_364_593_5, 8766.245_565_874);
+        let direct = c2t06a_uncached(tt, ut, 0.0, 0.0);
+        let bits = |matrix: [[f64; 3]; 3]| matrix.map(|row| row.map(f64::to_bits));
+        for _ in 0..2 {
+            assert_eq!(bits(c2t06a_from_offsets(tt, ut, 0.0, 0.0)), bits(direct));
+        }
+        // Another clock partner and a real pole must not read that entry.
+        assert_eq!(
+            bits(c2t06a_from_offsets(tt, ut.next_up(), 0.0, 0.0)),
+            bits(c2t06a_uncached(tt, ut.next_up(), 0.0, 0.0))
+        );
+        let pole = c2t06a_from_offsets(tt, ut, 1e-6, 2e-6);
+        assert_eq!(bits(pole), bits(c2t06a_uncached(tt, ut, 1e-6, 2e-6)));
+        assert_ne!(bits(pole), bits(direct));
     }
 
     #[test]
