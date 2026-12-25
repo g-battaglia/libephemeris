@@ -1358,9 +1358,10 @@ pub fn ordered_minor_body_elements() -> Vec<(i32, OrbitalElements)> {
 /// epochs. Each result owns its elements with the same units and epoch basis
 /// as [`minor_body_elements`]. No model evaluation or source acquisition runs.
 pub fn ordered_minor_body_multi_elements() -> Vec<(i32, OrbitalElements)> {
-    MINOR_BODY_MULTI_TABLE
+    EPOCH_NODES
         .iter()
-        .map(|row| (row.body_id, elements_from_row(row)))
+        .flat_map(|group| group.nodes.iter().map(|node| group.row(node)))
+        .map(|row| (row.body_id, elements_from_row(&row)))
         .collect()
 }
 
@@ -1370,37 +1371,163 @@ pub fn ordered_minor_body_multi_elements() -> Vec<(i32, OrbitalElements)> {
 /// loses ~300 arcsec near the present, and cross-fading avoids steps at node
 /// switches.
 pub fn merged_epoch_nodes(body_id: i32) -> Option<Vec<OrbitalElements>> {
-    merged_epoch_rows(body_id).map(|rows| rows.iter().map(|row| elements_from_row(row)).collect())
+    merged_epoch_rows(body_id).map(|rows| rows.iter().map(|row| elements_from_row(&row)).collect())
 }
 
-/// The table rows behind [`merged_epoch_nodes`], merged once per process.
-fn merged_epoch_rows(body_id: i32) -> Option<&'static [&'static MinorBodyRow]> {
-    type RowsByBody = std::collections::HashMap<i32, Vec<&'static MinorBodyRow>>;
-    static MERGED_ROWS: std::sync::LazyLock<RowsByBody> = std::sync::LazyLock::new(|| {
-        let mut rows_by_body = RowsByBody::new();
-        for row in MINOR_BODY_MULTI_TABLE {
-            rows_by_body.entry(row.body_id).or_default().push(row);
+/// Consecutive rows of each body in [`MINOR_BODY_MULTI_TABLE`].
+const NODES_PER_BODY: usize = 81;
+
+/// The numbers of one multi-epoch row, in the units of [`MinorBodyRow`].
+#[derive(Clone, Copy)]
+struct EpochNode {
+    epoch: f64,
+    a: f64,
+    e: f64,
+    i_deg: f64,
+    omega_deg: f64,
+    node_deg: f64,
+    m0_deg: f64,
+    n_deg_day: f64,
+}
+
+/// All nodes of one body, in ascending epoch order.
+#[derive(Clone, Copy)]
+struct BodyNodes {
+    body_id: i32,
+    name: &'static str,
+    nodes: &'static [EpochNode; NODES_PER_BODY],
+}
+
+impl BodyNodes {
+    fn row(&self, node: &EpochNode) -> MinorBodyRow {
+        MinorBodyRow {
+            body_id: self.body_id,
+            name: self.name,
+            epoch: node.epoch,
+            a: node.a,
+            e: node.e,
+            i_deg: node.i_deg,
+            omega_deg: node.omega_deg,
+            node_deg: node.node_deg,
+            m0_deg: node.m0_deg,
+            n_deg_day: node.n_deg_day,
         }
-        rows_by_body.retain(|body_id, rows| {
-            let Some(base) = MINOR_BODY_TABLE.iter().find(|row| row.body_id == *body_id) else {
-                return false;
-            };
-            if rows
-                .iter()
-                .all(|row| (base.epoch - row.epoch).abs() > EPOCH_MERGE_TOL_DAYS)
-            {
-                rows.push(base);
+    }
+}
+
+const NODE_BODIES: usize = MINOR_BODY_MULTI_TABLE.len() / NODES_PER_BODY;
+
+/// [`MINOR_BODY_MULTI_TABLE`] without its 2,916 name pointers. A table with
+/// pointers is relocated into private memory when the program is loaded; plain
+/// numbers stay in the shared pages of the executable.
+static NODE_NUMBERS: [[EpochNode; NODES_PER_BODY]; NODE_BODIES] = {
+    let rows = MINOR_BODY_MULTI_TABLE;
+    assert!(rows.len() % NODES_PER_BODY == 0);
+    let mut numbers = [[EpochNode {
+        epoch: 0.0,
+        a: 0.0,
+        e: 0.0,
+        i_deg: 0.0,
+        omega_deg: 0.0,
+        node_deg: 0.0,
+        m0_deg: 0.0,
+        n_deg_day: 0.0,
+    }; NODES_PER_BODY]; NODE_BODIES];
+    let mut index = 0;
+    while index < rows.len() {
+        let row = rows[index];
+        numbers[index / NODES_PER_BODY][index % NODES_PER_BODY] = EpochNode {
+            epoch: row.epoch,
+            a: row.a,
+            e: row.e,
+            i_deg: row.i_deg,
+            omega_deg: row.omega_deg,
+            node_deg: row.node_deg,
+            m0_deg: row.m0_deg,
+            n_deg_day: row.n_deg_day,
+        };
+        index += 1;
+    }
+    numbers
+};
+
+/// The bodies of [`NODE_NUMBERS`]. The build fails unless the table holds one
+/// complete group per body, with one name and ascending epochs, so a lookup
+/// borrows its group and needs no index of the rows.
+static EPOCH_NODES: [BodyNodes; NODE_BODIES] = {
+    let rows = MINOR_BODY_MULTI_TABLE;
+    let mut bodies = [BodyNodes {
+        body_id: 0,
+        name: "",
+        nodes: &NODE_NUMBERS[0],
+    }; NODE_BODIES];
+    let mut index = 0;
+    while index < rows.len() {
+        let (row, group) = (&rows[index], index / NODES_PER_BODY);
+        if index % NODES_PER_BODY == 0 {
+            let mut earlier = 0;
+            while earlier < group {
+                assert!(bodies[earlier].body_id != row.body_id);
+                earlier += 1;
             }
-            rows.sort_by(|a, b| {
-                a.epoch
-                    .partial_cmp(&b.epoch)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            true
-        });
-        rows_by_body
-    });
-    MERGED_ROWS.get(&body_id).map(Vec::as_slice)
+            bodies[group] = BodyNodes {
+                body_id: row.body_id,
+                name: row.name,
+                nodes: &NODE_NUMBERS[group],
+            };
+        } else {
+            assert!(row.body_id == bodies[group].body_id);
+            assert!(rows[index - 1].epoch < row.epoch);
+            let (name, first) = (row.name.as_bytes(), bodies[group].name.as_bytes());
+            assert!(name.len() == first.len());
+            let mut byte = 0;
+            while byte < name.len() {
+                assert!(name[byte] == first[byte]);
+                byte += 1;
+            }
+        }
+        index += 1;
+    }
+    bodies
+};
+
+/// The table rows behind [`merged_epoch_nodes`], in epoch order.
+struct MergedRows {
+    body: &'static BodyNodes,
+    /// Position and row of the curated entry, unless a node replaces it.
+    base: Option<(usize, &'static MinorBodyRow)>,
+}
+
+impl MergedRows {
+    fn len(&self) -> usize {
+        NODES_PER_BODY + usize::from(self.base.is_some())
+    }
+
+    fn row(&self, index: usize) -> MinorBodyRow {
+        match self.base {
+            Some((position, base)) if index == position => *base,
+            Some((position, _)) if index > position => self.body.row(&self.body.nodes[index - 1]),
+            _ => self.body.row(&self.body.nodes[index]),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = MinorBodyRow> + '_ {
+        (0..self.len()).map(|index| self.row(index))
+    }
+}
+
+fn merged_epoch_rows(body_id: i32) -> Option<MergedRows> {
+    let body = EPOCH_NODES.iter().find(|body| body.body_id == body_id)?;
+    let base = MINOR_BODY_TABLE.iter().find(|row| row.body_id == body_id)?;
+    let distinct = body
+        .nodes
+        .iter()
+        .all(|node| (base.epoch - node.epoch).abs() > EPOCH_MERGE_TOL_DAYS);
+    let position = body.nodes.partition_point(|node| node.epoch < base.epoch);
+    Some(MergedRows {
+        body,
+        base: distinct.then_some((position, base)),
+    })
 }
 
 /// Nearest element epoch plus a cross-fade partner near midpoints
@@ -1428,26 +1555,26 @@ pub fn epoch_elements_blend(
             nearest_idx = idx;
         }
     }
-    let nearest = entries[nearest_idx];
+    let nearest = entries.row(nearest_idx);
     let other = if jd_tt >= nearest.epoch && nearest_idx + 1 < entries.len() {
-        Some(entries[nearest_idx + 1])
+        Some(entries.row(nearest_idx + 1))
     } else if jd_tt < nearest.epoch && nearest_idx > 0 {
-        Some(entries[nearest_idx - 1])
+        Some(entries.row(nearest_idx - 1))
     } else {
         None
     };
     let Some(other) = other else {
-        return Ok((elements_from_row(nearest), None, 0.0));
+        return Ok((elements_from_row(&nearest), None, 0.0));
     };
     let midpoint = (nearest.epoch + other.epoch) / 2.0;
     let dist = (jd_tt - midpoint).abs();
     if dist >= EPOCH_BLEND_HALF_DAYS {
-        return Ok((elements_from_row(nearest), None, 0.0));
+        return Ok((elements_from_row(&nearest), None, 0.0));
     }
     let weight = 0.5 * (1.0 - dist / EPOCH_BLEND_HALF_DAYS);
     Ok((
-        elements_from_row(nearest),
-        Some(elements_from_row(other)),
+        elements_from_row(&nearest),
+        Some(elements_from_row(&other)),
         weight,
     ))
 }
@@ -2706,6 +2833,20 @@ mod tests {
                 .iter()
                 .all(|row| row.physical_spice_id() == Some(2_000_001))
         );
+    }
+
+    /// The pointer-free copy returns every word and name of the source table.
+    #[test]
+    fn epoch_nodes_equal_the_source_rows() {
+        let ordered = ordered_minor_body_multi_elements();
+        assert_eq!(ordered.len(), MINOR_BODY_MULTI_TABLE.len());
+        for ((body_id, elements), row) in ordered.iter().zip(MINOR_BODY_MULTI_TABLE) {
+            assert_eq!(*body_id, row.body_id);
+            assert_eq!(
+                format!("{elements:?}"),
+                format!("{:?}", elements_from_row(row))
+            );
+        }
     }
 
     #[test]
