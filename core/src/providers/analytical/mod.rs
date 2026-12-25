@@ -215,15 +215,9 @@ thread_local! {
 }
 
 /// Samples retained for one channel, independently of the number of dates,
-/// sessions or charts. One chart reads the shared Sun and Earth channels at
-/// reception and at the retarded epochs of several bodies; a planet needs
-/// reception, two light-time updates and one recent supporting sample.
-const fn retained_samples(index: usize) -> usize {
-    match index {
-        0 | 3 | 10 => 8,
-        _ => 4,
-    }
-}
+/// sessions or charts. One chart reads a channel at reception and at the
+/// retarded epochs of several bodies; fewer samples evaluate series again.
+const RETAINED_SAMPLES: usize = 8;
 
 /// Reuse common solar, barycentric and lunar states in multi-body requests.
 fn channel(index: usize, tt: TwoPartEpoch) -> Result<Motion> {
@@ -233,14 +227,15 @@ fn channel(index: usize, tt: TwoPartEpoch) -> Result<Motion> {
             return Ok(*motion);
         }
         let motion = evaluate(libephemeris_harmonics::CHANNELS[index], tt)?;
-        let limit = retained_samples(index);
-        if samples.slots.len() < limit {
-            samples.slots.reserve_exact(limit - samples.slots.len());
+        if samples.slots.len() < RETAINED_SAMPLES {
+            samples
+                .slots
+                .reserve_exact(RETAINED_SAMPLES - samples.slots.len());
             samples.slots.push((tt, motion));
         } else {
             samples.slots[samples.next] = (tt, motion);
         }
-        samples.next = (samples.next + 1) % limit;
+        samples.next = (samples.next + 1) % RETAINED_SAMPLES;
         Ok(motion)
     })
 }
