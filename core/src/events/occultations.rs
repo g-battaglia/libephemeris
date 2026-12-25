@@ -418,40 +418,105 @@ fn lun_occult_when_glob_walk(
             continue;
         }
 
+        let has_no_joint_near = |jd| eph.has_no_joint_near(jd, CONTACT_JOINT_WIDTH_DAYS);
+        let residuals_are_smooth = eph.contact_residuals_are_smooth(tjd);
+        let smooth = |floor| {
+            residuals_are_smooth.then_some(SmoothResidual {
+                floor,
+                has_no_joint_near: &has_no_joint_near,
+            })
+        };
+        let smooth_contact = smooth(SMOOTH_CONTACT_FLOOR_KM);
         // Phase times from the shadow geometry: occultation begin/end,
         // totality begin/end, center-line begin/end.
         let mut f_outer = |jd: f64| occult_global_outer_residual_km(eph, jd);
-        tret[2] = bisect_sign_change(&mut f_outer, tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS, tjd)?;
+        tret[2] = bisect_sign_change_near_root(
+            &mut f_outer,
+            tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS,
+            tjd,
+            smooth_contact,
+        )?;
         if tret[2] == 0.0 {
-            tret[2] = bisect_sign_change(&mut f_outer, tjd - OCC_GLOBAL_OUTER_WIDE_DAYS, tjd)?;
+            tret[2] = bisect_sign_change_near_root(
+                &mut f_outer,
+                tjd - OCC_GLOBAL_OUTER_WIDE_DAYS,
+                tjd,
+                smooth_contact,
+            )?;
         }
-        tret[3] = bisect_sign_change(&mut f_outer, tjd, tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS)?;
+        tret[3] = bisect_sign_change_near_root(
+            &mut f_outer,
+            tjd,
+            tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS,
+            smooth_contact,
+        )?;
         if tret[3] == 0.0 {
-            tret[3] = bisect_sign_change(&mut f_outer, tjd, tjd + OCC_GLOBAL_OUTER_WIDE_DAYS)?;
+            tret[3] = bisect_sign_change_near_root(
+                &mut f_outer,
+                tjd,
+                tjd + OCC_GLOBAL_OUTER_WIDE_DAYS,
+                smooth_contact,
+            )?;
         }
         if (retflag & ECL_PARTIAL) == 0 {
             let mut f_total = |jd: f64| occult_global_total_residual_km(eph, jd);
-            tret[4] = bisect_sign_change(&mut f_total, tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS, tjd)?;
+            tret[4] = bisect_sign_change_near_root(
+                &mut f_total,
+                tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS,
+                tjd,
+                smooth_contact,
+            )?;
             if tret[4] == 0.0 {
-                tret[4] = bisect_sign_change(&mut f_total, tjd - OCC_GLOBAL_OUTER_WIDE_DAYS, tjd)?;
+                tret[4] = bisect_sign_change_near_root(
+                    &mut f_total,
+                    tjd - OCC_GLOBAL_OUTER_WIDE_DAYS,
+                    tjd,
+                    smooth_contact,
+                )?;
             }
-            tret[5] = bisect_sign_change(&mut f_total, tjd, tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS)?;
+            tret[5] = bisect_sign_change_near_root(
+                &mut f_total,
+                tjd,
+                tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS,
+                smooth_contact,
+            )?;
             if tret[5] == 0.0 {
-                tret[5] = bisect_sign_change(&mut f_total, tjd, tjd + OCC_GLOBAL_OUTER_WIDE_DAYS)?;
+                tret[5] = bisect_sign_change_near_root(
+                    &mut f_total,
+                    tjd,
+                    tjd + OCC_GLOBAL_OUTER_WIDE_DAYS,
+                    smooth_contact,
+                )?;
             }
             if (retflag & ECL_NONCENTRAL) == 0 {
                 let mut f_central = |jd: f64| occult_global_central_residual_km(eph, jd);
-                tret[6] =
-                    bisect_sign_change(&mut f_central, tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS, tjd)?;
+                tret[6] = bisect_sign_change_near_root(
+                    &mut f_central,
+                    tjd - OCC_GLOBAL_OUTER_WINDOW_DAYS,
+                    tjd,
+                    smooth_contact,
+                )?;
                 if tret[6] == 0.0 {
-                    tret[6] =
-                        bisect_sign_change(&mut f_central, tjd - OCC_GLOBAL_OUTER_WIDE_DAYS, tjd)?;
+                    tret[6] = bisect_sign_change_near_root(
+                        &mut f_central,
+                        tjd - OCC_GLOBAL_OUTER_WIDE_DAYS,
+                        tjd,
+                        smooth_contact,
+                    )?;
                 }
-                tret[7] =
-                    bisect_sign_change(&mut f_central, tjd, tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS)?;
+                tret[7] = bisect_sign_change_near_root(
+                    &mut f_central,
+                    tjd,
+                    tjd + OCC_GLOBAL_OUTER_WINDOW_DAYS,
+                    smooth_contact,
+                )?;
                 if tret[7] == 0.0 {
-                    tret[7] =
-                        bisect_sign_change(&mut f_central, tjd, tjd + OCC_GLOBAL_OUTER_WIDE_DAYS)?;
+                    tret[7] = bisect_sign_change_near_root(
+                        &mut f_central,
+                        tjd,
+                        tjd + OCC_GLOBAL_OUTER_WIDE_DAYS,
+                        smooth_contact,
+                    )?;
                 }
             }
         }
@@ -496,7 +561,12 @@ fn lun_occult_when_glob_walk(
             tret[1] = if d_beg * d_end >= 0.0 {
                 0.0
             } else {
-                bisect_sign_change(&mut lon_diff, tret[2], tret[3])?
+                bisect_sign_change_near_root(
+                    &mut lon_diff,
+                    tret[2],
+                    tret[3],
+                    smooth(SMOOTH_RA_GAP_FLOOR_DEG),
+                )?
             };
         }
 
@@ -1234,6 +1304,26 @@ where
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
     fn ra_gap_deg(&self, jd_ut: f64) -> Result<f64> {
         self.ra_gap_impl(jd_ut)
+    }
+
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        let OccultBodyLeg::Planet(body) = self.body else {
+            return false;
+        };
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(self.serving, body, jd_tt, half_width_days)
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        let OccultBodyLeg::Planet(body) = self.body else {
+            return false;
+        };
+        sidereal_angle_cannot_fail(jd_max_ut)
+            && self.serving.repeated_requests_are_identical()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::contacts_well_covered(self.serving, jd_max_tt, body)
+            })
     }
 }
 

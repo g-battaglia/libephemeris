@@ -1949,7 +1949,9 @@ pub use serving::validate_barycentric_moseph;
 pub use serving::{
     PreparedCalcFlags, calc_prepared, calc_ut_prepared, calc_with_cartesian_prepared,
 };
-pub(crate) use serving::{eclipse_contacts_well_covered, position_only_flags};
+pub(crate) use serving::{
+    contacts_well_covered, eclipse_contacts_well_covered, has_no_joint_near, position_only_flags,
+};
 
 #[cfg(test)]
 #[path = "tests/tests.rs"]

@@ -349,6 +349,25 @@ where
         Ok(self.shadow_geometry_at_ut(jd_ut)?.dcore()[0])
     }
 
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        sidereal_angle_cannot_fail(jd_max_ut)
+            && self.serving.repeated_requests_are_identical()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
+    }
+
     fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
         self.reads_only_maximum
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {

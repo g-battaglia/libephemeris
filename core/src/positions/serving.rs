@@ -3870,14 +3870,51 @@ pub(crate) fn eclipse_contacts_well_covered<P: StateProvider>(
     serving: &SealedServing<'_, P>,
     jd_max_tt: f64,
 ) -> bool {
+    contacts_well_covered(serving, jd_max_tt, SUN)
+}
+
+/// [`eclipse_contacts_well_covered`] for the Moon and one occulted `body_id`.
+pub(crate) fn contacts_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_max_tt: f64,
+    body_id: i32,
+) -> bool {
     // Wider than the contact windows plus the light time and rate samples.
     const CONTACT_MARGIN_DAYS: f64 = 2.0;
-    [SUN, MOON]
+    [body_id, MOON]
         .into_iter()
         .all(|body| apparent_place_well_covered(serving, jd_max_tt, body, CONTACT_MARGIN_DAYS))
         && [-CONTACT_MARGIN_DAYS, CONTACT_MARGIN_DAYS]
             .into_iter()
             .all(|offset| (serving.nutation_at)(jd_max_tt + offset).is_ok())
+}
+
+/// Whether one stored polynomial of each body serves the geocentric Moon and
+/// `body_id` within `half_width_days` of a TT epoch, light time included.
+///
+/// A provider without stored bounds answers no: it declares nothing.
+pub(crate) fn has_no_joint_near<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    body_id: i32,
+    jd_tt: f64,
+    half_width_days: f64,
+) -> bool {
+    // Longer than the light time of the Moon, and of any other served body.
+    const LUNAR_LIGHT_TIME_DAYS: f64 = 1e-4;
+    const LIGHT_TIME_DAYS: f64 = 0.5;
+    [
+        (EARTH, LUNAR_LIGHT_TIME_DAYS),
+        (MOON, LUNAR_LIGHT_TIME_DAYS),
+        (body_id, LIGHT_TIME_DAYS),
+    ]
+    .into_iter()
+    .all(|(body, light_time)| {
+        matches!(
+            serving.provider.smooth_interval_tt(body, jd_tt),
+            Ok(Some((start, end)))
+                if jd_tt - half_width_days - light_time >= start && jd_tt + half_width_days <= end
+        )
+    })
 }
 
 /// Flags for a topocentric place whose caller reads only its position.

@@ -917,6 +917,17 @@ pub struct SolarContactResiduals {
     pub cen_km: f64,
 }
 
+/// Half-width, days, that a contact root keeps free of polynomial joints. A
+/// joint farther away is negligible against the residual there.
+const CONTACT_JOINT_WIDTH_DAYS: f64 = 1e-3;
+/// Smallest trusted size of a smooth contact residual, km. Moon and Sun words
+/// round far below it; an ordinary contact passes it within a millisecond.
+const SMOOTH_CONTACT_FLOOR_KM: f64 = 1e-4;
+/// The same size for Besselian x, Earth radii.
+const SMOOTH_NOON_FLOOR_ER: f64 = 2e-8;
+/// The same size for the right-ascension gap from the Moon, degrees.
+const SMOOTH_RA_GAP_FLOOR_DEG: f64 = 2e-8;
+
 /// Call-local memo for the `(pen, umb, cen)` residual triple. Keyed by `f64` bits; slot selects the
 /// component. A non-boundary provider failure degrades to `None` (the
 /// contact-solve sentinel path); a coverage miss propagates.
@@ -1001,6 +1012,17 @@ pub trait SolarGlobalEphemeris {
     /// Ground-point core-shadow width (`dcore[0]`) at `jd_ut`, km, for
     /// the hybrid probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
     /// Whether the search may return the maximum and type without contacts.
     /// True only when the caller never reads them and solving them could not
     /// change the outcome. Contact slots are then zero.
@@ -1079,6 +1101,17 @@ pub trait LunarGlobalEphemeris {
     fn geocentric_xyz_au(&self, jd_ut: f64) -> Result<MoonSunXyzAu>;
     /// Canonical shadow classification plus shadow words.
     fn lun_shadow(&self, jd_ut: f64) -> Result<(i32, LunarShadowDcore)>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
     /// Whether the search may return the maximum and type without contacts.
     /// True only when the caller never reads them and solving them could not
     /// change the outcome. Contact slots are then zero.
@@ -1301,6 +1334,17 @@ pub trait OccultGlobalEphemeris {
     }
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
     fn ra_gap_deg(&self, jd_ut: f64) -> Result<f64>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
 }
 
 /// Ephemeris acquisition for the local occultation search. All methods take `&self`
@@ -2126,11 +2170,13 @@ pub struct SealedLunarLocalServing<'a, P> {
 mod place_memo;
 use place_memo::PlaceMemo;
 mod search;
+mod smooth_root;
 pub use search::bisection;
 pub use search::brent;
 pub use search::check_bracket;
 pub use search::newton;
 pub use search::scan_first_bracket;
+use smooth_root::{SmoothResidual, SmoothRoot};
 mod crossings;
 pub use crossings::adaptive_max_iterations;
 pub use crossings::backward_start_exclusion_days;
@@ -2371,11 +2417,11 @@ pub use solar_eclipses::solar_contact_c3_via;
 pub use solar_eclipses::solar_contact_c4_via;
 pub use solar_eclipses::solar_eclipse_duration_min_via;
 pub use solar_eclipses::solcross_ut_serving;
-use solar_eclipses::solve_contact_opt;
 pub use solar_eclipses::strip_one_try_bit;
 pub use solar_eclipses::umbra_limit_er;
 pub use solar_eclipses::validate_contact_time;
 pub use solar_eclipses::wrap_ra_gap_deg;
+use solar_eclipses::{bisect_sign_change_near_root, solve_contact_opt};
 pub(crate) use solar_eclipses::{eclipse_where_core_lazy, sol_how_core_lazy};
 pub use solar_local_search::sol_eclipse_when_loc_source_via;
 mod lunar_eclipses;

@@ -544,6 +544,21 @@ pub fn lun_eclipse_phase_times_via(
     retc: i32,
     shadow_at: &mut impl FnMut(f64) -> Result<(i32, LunarShadowDcore)>,
 ) -> Result<[f64; 10]> {
+    lunar_phase_times(jd_max, retc, shadow_at, None)
+}
+
+/// [`lun_eclipse_phase_times_via`], evaluating only the bisection midpoints
+/// next to each contact when the ephemeris declares its residuals smooth.
+pub(super) fn lunar_phase_times(
+    jd_max: f64,
+    retc: i32,
+    shadow_at: &mut impl FnMut(f64) -> Result<(i32, LunarShadowDcore)>,
+    has_no_joint_near: Option<&dyn Fn(f64) -> bool>,
+) -> Result<[f64; 10]> {
+    let smooth = has_no_joint_near.map(|has_no_joint_near| SmoothResidual {
+        floor: SMOOTH_CONTACT_FLOOR_KM / ECL_AU_KM,
+        has_no_joint_near,
+    });
     if !jd_max.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_max });
     }
@@ -567,18 +582,18 @@ pub fn lun_eclipse_phase_times_via(
     let win = LUNAR_CONTACT_SEARCH_RANGE_DAYS;
     {
         let mut f_pen = immersion!(0);
-        tret[6] = bisect_sign_change(&mut f_pen, jd_max - win, jd_max)?;
-        tret[7] = bisect_sign_change(&mut f_pen, jd_max, jd_max + win)?;
+        tret[6] = bisect_sign_change_near_root(&mut f_pen, jd_max - win, jd_max, smooth)?;
+        tret[7] = bisect_sign_change_near_root(&mut f_pen, jd_max, jd_max + win, smooth)?;
     }
     if retc & (ECL_PARTIAL | ECL_TOTAL) != 0 {
         let mut f_par = immersion!(1);
-        tret[2] = bisect_sign_change(&mut f_par, jd_max - win, jd_max)?;
-        tret[3] = bisect_sign_change(&mut f_par, jd_max, jd_max + win)?;
+        tret[2] = bisect_sign_change_near_root(&mut f_par, jd_max - win, jd_max, smooth)?;
+        tret[3] = bisect_sign_change_near_root(&mut f_par, jd_max, jd_max + win, smooth)?;
     }
     if retc & ECL_TOTAL != 0 {
         let mut f_tot = immersion!(2);
-        tret[4] = bisect_sign_change(&mut f_tot, jd_max - win, jd_max)?;
-        tret[5] = bisect_sign_change(&mut f_tot, jd_max, jd_max + win)?;
+        tret[4] = bisect_sign_change_near_root(&mut f_tot, jd_max - win, jd_max, smooth)?;
+        tret[5] = bisect_sign_change_near_root(&mut f_tot, jd_max, jd_max + win, smooth)?;
     }
     Ok(tret)
 }
@@ -1514,6 +1529,24 @@ where
             how.retc(),
             LunarShadowDcore::from_lun_how_dcore(how.dcore())?,
         ))
+    }
+
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        self.serving.repeated_requests_are_identical()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 
     fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {

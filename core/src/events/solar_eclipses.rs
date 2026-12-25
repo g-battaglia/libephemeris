@@ -28,7 +28,8 @@ pub use local_serving::{
 pub(crate) use circumstances::sol_how_core_lazy;
 pub use circumstances::{sol_eclipse_how_parts, sol_eclipse_where_parts, sol_how_core_via};
 pub(super) use contacts::{
-    besselian_contact_caught, contact_provider_value, details_contact_block, solve_contact_opt,
+    besselian_contact_caught, bisect_sign_change_near_root, contact_provider_value,
+    details_contact_block, solve_contact_opt,
 };
 pub use contacts::{
     bisect_sign_change, details_contact_time, find_local_contact_time, solar_contact_c1_via,
@@ -951,11 +952,13 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
             }
             let mut residuals = |jd: f64| eph.contact_residuals_km(jd);
             let mut x = |jd: f64| eph.besselian_x_er(jd);
-            let times = calculate_solar_phases_besselian(
+            let times = super::geometry::solar_phases_besselian(
                 jd_max,
                 classified.eclipse_type,
                 &mut residuals,
                 &mut x,
+                eph.contact_residuals_are_smooth(jd_max)
+                    .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
             )?;
             return Ok(Some((classified.eclipse_type, times)));
         }
@@ -1383,7 +1386,13 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
         return Ok(Some((retc, super::maximum_only_phases(jd_max))));
     }
     let mut shadow = |jd: f64| eph.lun_shadow(jd);
-    let times = lun_eclipse_phase_times_via(jd_max, retc, &mut shadow)?;
+    let times = super::lunar_eclipses::lunar_phase_times(
+        jd_max,
+        retc,
+        &mut shadow,
+        eph.contact_residuals_are_smooth(jd_max)
+            .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
+    )?;
     Ok(Some((retc, times)))
 }
 
@@ -3291,11 +3300,13 @@ fn check_new_moon_for_eclipse_consumed<E: SolarGlobalEphemeris + ?Sized>(
         if classified.eclipse_type != 0 && sol_glob_accepts(mask, classified.eclipse_type) {
             let mut residuals = |jd: f64| eph.contact_residuals_km(jd);
             let mut x = |jd: f64| eph.besselian_x_er(jd);
-            let times = calculate_solar_phases_besselian(
+            let times = super::geometry::solar_phases_besselian(
                 jd_max,
                 classified.eclipse_type,
                 &mut residuals,
                 &mut x,
+                eph.contact_residuals_are_smooth(jd_max)
+                    .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
             )?;
             return Ok(Some((classified.eclipse_type, times)));
         }
