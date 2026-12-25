@@ -204,15 +204,16 @@ fn evaluate(data: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
 /// depend solely on channel and exact epoch, never site, flags or session.
 #[derive(Default)]
 struct Samples {
-    /// Reception, two light-time updates and one recent supporting sample.
-    slots: [Option<(TwoPartEpoch, Motion)>; 4],
+    /// One chart reads the shared Sun and Earth channels at reception and at
+    /// the retarded epochs of several bodies.
+    slots: [Option<(TwoPartEpoch, Motion)>; 8],
     /// Circular replacement index; no heap allocation or growing date map.
     next: usize,
 }
 
 // Bound the entire per-thread cache independently of the number of dates,
 // sessions or charts. The harmonic coefficients themselves are shared.
-const _: () = assert!(std::mem::size_of::<[Samples; 11]>() <= 5 * 1024);
+const _: () = assert!(std::mem::size_of::<[Samples; 11]>() <= 9 * 1024);
 
 thread_local! {
     static CACHE: RefCell<[Samples; 11]> = RefCell::new(std::array::from_fn(|_| Samples::default()));
