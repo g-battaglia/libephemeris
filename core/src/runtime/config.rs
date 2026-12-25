@@ -41,6 +41,8 @@ use crate::leb::LebFile;
 use std::collections::HashMap;
 #[path = "config/data.rs"]
 pub mod data;
+#[path = "config/deferred_warnings.rs"]
+pub(crate) mod deferred_warnings;
 #[path = "config/download_surface.rs"]
 pub mod download_surface;
 #[path = "config/hypothetical.rs"]
@@ -135,7 +137,10 @@ enum SessionResources {
 // Keep this emission in the configuration module so logger targets and
 // module-path filters retain their existing meaning.
 fn warn_optional_leb_open(path: &std::path::Path, error: &Error) {
-    log::warn!("Failed to open optional LEB {}: {error}", path.display());
+    let (path, error) = (path.to_path_buf(), error.to_string());
+    deferred_warnings::emit_or_defer(move || {
+        log::warn!("Failed to open optional LEB {}: {error}", path.display());
+    });
 }
 
 impl Runtime {
@@ -739,6 +744,7 @@ impl Runtime {
     /// LEB mode propagates file errors; auto returns `None` for an unavailable or
     /// invalid optional container. Resource-policy failures always propagate.
     pub fn leb_reader(&self) -> Result<Option<LebFile>> {
+        let _warnings = deferred_warnings::DeferredWarnings::begin();
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;
@@ -794,6 +800,7 @@ impl Runtime {
         if !(0..=1).contains(&index) {
             return Ok((String::new(), 0.0, 0.0, 0));
         }
+        let _warnings = deferred_warnings::DeferredWarnings::begin();
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;
