@@ -780,6 +780,31 @@ pub const SOLAR_MAXIMUM_TOLERANCE_DAYS: f64 = 1e-8;
 pub const GOLDEN_MIN_TOLERANCE_DAYS: f64 = 1e-7;
 /// Lunar selenocentric-depth search half-window, days.
 pub const LUNAR_MAXIMUM_SEARCH_RANGE_DAYS: f64 = 0.3;
+/// Whether an eclipse refined around `jd_syzygy` could still start after the
+/// epoch margin that follows `jd_start`.
+///
+/// The golden section never leaves `jd_syzygy ± search_range_days`, so when
+/// that whole bracket ends before the margin the caller would solve a complete
+/// eclipse only to reject its epoch. The slack absorbs endpoint rounding and
+/// errs toward solving.
+pub(crate) fn maximum_can_follow_start(
+    jd_syzygy: f64,
+    search_range_days: f64,
+    jd_start: f64,
+) -> bool {
+    const ROUNDING_SLACK_DAYS: f64 = 1.0e-6;
+    jd_syzygy + search_range_days + ROUNDING_SLACK_DAYS > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS
+}
+
+/// Mirror of [`maximum_can_follow_start`] for a search running backwards.
+pub(crate) fn maximum_can_precede_start(
+    jd_syzygy: f64,
+    search_range_days: f64,
+    jd_start: f64,
+) -> bool {
+    maximum_can_follow_start(-jd_syzygy, search_range_days, -jd_start)
+}
+
 /// Lunar phase-contact search half-window, days.
 pub const LUNAR_CONTACT_SEARCH_RANGE_DAYS: f64 = 4.0 / 24.0;
 /// Besselian contact bracket-expansion cap, days.

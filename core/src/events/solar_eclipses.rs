@@ -982,7 +982,13 @@ pub fn sol_eclipse_when_glob_via(
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_new_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
-                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && super::maximum_can_follow_start(
+                        jd_prev,
+                        SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                        jd_start,
+                    )
+                {
                     match check_new_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -1010,7 +1016,13 @@ pub fn sol_eclipse_when_glob_via(
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_next_new_moon(&mut state, jd_start) {
             Ok(jd_next) => {
-                if jd_next - jd_start <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_next - jd_start <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && super::maximum_can_precede_start(
+                        jd_next,
+                        SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                        jd_start,
+                    )
+                {
                     match check_new_moon_for_eclipse(eph, jd_next, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] < jd_start - ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -1074,7 +1086,13 @@ pub fn sol_eclipse_when_glob_via(
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_new_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
-                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && super::maximum_can_follow_start(
+                        jd_prev,
+                        SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                        jd_start,
+                    )
+                {
                     match check_new_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
