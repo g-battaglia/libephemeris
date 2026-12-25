@@ -471,7 +471,18 @@ impl<const ROWS: usize, const TRAILING: usize> SeriesArguments<ROWS, TRAILING> {
 
     /// Argument sums reduced by [`nutation_argument_remainder`], in radians.
     fn reduced<const N: usize>(&self, fundamental: &[f64; N]) -> [f64; ROWS] {
-        self.sums(fundamental).map(nutation_argument_remainder)
+        let mut sums = self.sums(fundamental);
+        // Choosing the branch once for the whole series lets its loop vectorise.
+        if sums.iter().all(|sum| sum.abs() < SMALL_QUOTIENT_LIMIT) {
+            for sum in &mut sums {
+                *sum = small_quotient_remainder(*sum);
+            }
+        } else {
+            for sum in &mut sums {
+                *sum = nutation_argument_remainder(*sum);
+            }
+        }
+        sums
     }
 }
 
@@ -488,22 +499,30 @@ static ABBREVIATED_ARGUMENTS: SeriesArguments<
     { trailing_terms(&NUT00B_ROWS) },
 > = SeriesArguments::new(&NUT00B_ROWS);
 
+/// Magnitudes below 2^52 turns have an exactly representable quotient.
+const SMALL_QUOTIENT_LIMIT: f64 = D2PI * (1_u64 << 52) as f64;
+
 /// Exact binary64 remainder by the stored `D2PI` word for small quotients.
 ///
 /// Below 2^52 turns the truncated rounded quotient is the true integer quotient
 /// or one greater. FMA forms the exact residual: both operands are multiples of
 /// the divisor's ulp and a residual smaller than the divisor fits in binary64.
 /// A negative residual identifies the one-too-large quotient and is corrected
-/// by adding the divisor. The final sign preserves negative zero. Larger or
-/// non-finite arguments use the ordinary remainder operation.
+/// by adding the divisor. The final sign preserves negative zero.
 #[inline]
-fn nutation_argument_remainder(angle: f64) -> f64 {
+fn small_quotient_remainder(angle: f64) -> f64 {
     let magnitude = angle.abs();
-    if magnitude < D2PI * (1_u64 << 52) as f64 {
-        let quotient = (magnitude / D2PI).trunc();
-        let residual = (-quotient).mul_add(D2PI, magnitude);
-        let correction = if residual < 0.0 { D2PI } else { 0.0 };
-        (residual + correction).copysign(angle)
+    let quotient = (magnitude / D2PI).trunc();
+    let residual = (-quotient).mul_add(D2PI, magnitude);
+    let correction = if residual < 0.0 { D2PI } else { 0.0 };
+    (residual + correction).copysign(angle)
+}
+
+/// [`small_quotient_remainder`] in its domain; larger or non-finite arguments
+/// use the ordinary remainder operation.
+fn nutation_argument_remainder(angle: f64) -> f64 {
+    if angle.abs() < SMALL_QUOTIENT_LIMIT {
+        small_quotient_remainder(angle)
     } else {
         angle % D2PI
     }
