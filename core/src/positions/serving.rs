@@ -468,6 +468,7 @@ fn local_model_velocity<P: StateProvider>(
     topo_at: Option<&SiteStateAt<'_>>,
     angular_at: &dyn Fn(f64) -> Result<AngularModelSample>,
     geometric_support: (f64, f64),
+    uncorrected: bool,
 ) -> Result<(f64, f64, f64)> {
     let sample = |offset: f64| -> Result<[f64; 3]> {
         let epoch = jd_tt + offset;
@@ -550,6 +551,12 @@ fn local_model_velocity<P: StateProvider>(
     let correction_support = central.correction_support(support);
     let correction_rate = super::derivative::cartesian_rates_on_owned_domain(
         &|offset| {
+            // Every place around an uncorrected ray retains this exact zero.
+            // The derivative still runs, so support errors and the sign of
+            // its zero (negative on a backward stencil) are unchanged.
+            if uncorrected {
+                return Ok(Some(central.correction));
+            }
             let sample = angular_at(offset)?;
             Ok(central
                 .owns_correction_sample(sample)
@@ -3265,6 +3272,31 @@ pub(super) fn serving_position_core<P: StateProvider>(
     )
 }
 
+/// Whether every place near `jd_tt` has an identically zero correction.
+///
+/// The flags disable deflection and aberration at any light time, so sampling
+/// neighbouring places can only repeat that zero, or fail. The coverage margin
+/// and the owned nutation record rule the failure out for native images;
+/// other providers, and epochs beside a coverage end, keep the sampled route.
+fn has_no_apparent_correction<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    calc_flags: i32,
+) -> Result<bool> {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    Ok(serving.reuse_immutable_central
+        && serving.provider.has_analytic_kinematics()
+        && !wants_aberration(calc_flags)
+        && calc_flags & (FLG_NOGDEFL | FLG_HELCTR | FLG_BARYCTR | FLG_TRUEPOS) != 0
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && serving
+            .provider
+            .nutation_smooth_interval_tt(jd_tt)?
+            .is_some())
+}
+
 /// Shared numerical reduction after choosing the scalar or vector central
 /// acquisition order. Changing the order does not change support selection,
 /// target retardation, frame arithmetic or velocity formulas.
@@ -3511,15 +3543,11 @@ fn serving_position_core_recorded<P: StateProvider>(
             site_offset: [0.0; 3],
         },
         wants_light_time(calc_flags),
-        (serving.reuse_immutable_central
-            && calc_flags & FLG_TOPOCTR == 0
-            && matches!(center, ObservationCenter::Geocentric))
-        .then_some(target),
+        (serving.reuse_immutable_central && calc_flags & FLG_TOPOCTR == 0).then_some(target),
     )?;
     let reuse_central = serving.reuse_immutable_central
         && calc_flags & FLG_SPEED != 0
-        && calc_flags & FLG_TOPOCTR == 0
-        && matches!(center, ObservationCenter::Geocentric);
+        && calc_flags & FLG_TOPOCTR == 0;
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
     // Capture only producer-owned scalar samples. Lend them only after the
     // existing complete analytic source/acceleration branch has been selected.
@@ -4345,6 +4373,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             Some(&topo_at),
             &angular_at,
             support,
+            false,
         )?
     } else {
         (0.0, 0.0, 0.0)

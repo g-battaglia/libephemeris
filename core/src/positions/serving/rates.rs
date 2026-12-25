@@ -8,7 +8,8 @@ use super::{
     AngularModelSample, CentralAngularPlace, CentralAngularQuery, CentralStateOrder,
     LightTimeSolution, OwnedApparentMotion, PpnScalarSamples, SealedServing, StateProvider,
     StencilCenter, TwoPartEpoch, angular_geometry_support, central_angular_sample,
-    local_model_velocity, serving_position_core_recorded, shift_state_word_parts,
+    has_no_apparent_correction, local_model_velocity, serving_position_core_recorded,
+    shift_state_word_parts,
 };
 use crate::constants::{FLG_SPEED, FLG_SPEED3};
 use crate::errors::Result;
@@ -164,6 +165,7 @@ pub(super) fn sampled_apparent_rates<P: StateProvider>(
         None,
         &angular_at,
         support,
+        has_no_apparent_correction(serving, jd_tt, body_id, calc_flags)?,
     )
 }
 
