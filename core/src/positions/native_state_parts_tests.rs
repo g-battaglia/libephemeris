@@ -122,7 +122,7 @@ fn words() -> CartesianWordParts {
 }
 
 #[test]
-fn native_word_state_reuses_the_admitted_inline_or_vector_raw_once() {
+fn unmoved_word_state_equals_the_scalar_round_trip_without_reading_it() {
     for inline in [true, false] {
         let provider = StoredProvider::new(inline);
         let result = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap();
@@ -136,14 +136,51 @@ fn native_word_state_reuses_the_admitted_inline_or_vector_raw_once() {
             result.1.map(|pair| pair.map(f64::to_bits)),
             expected.1.map(|pair| pair.map(f64::to_bits))
         );
-        assert_eq!(provider.reads.get(), 1);
-        let events = if inline {
-            vec!["offsets", "entry", "inline", "tier"]
-        } else {
-            vec!["offsets", "entry", "inline", "vector", "tier"]
-        };
-        assert_eq!(*provider.events.borrow(), events);
+        assert_eq!(provider.reads.get(), 0);
+        assert_eq!(*provider.events.borrow(), ["offsets", "entry"]);
     }
+}
+
+#[test]
+fn zero_increment_matches_every_finite_scalar_round_trip() {
+    let scalars = [
+        0.0,
+        -0.0,
+        1.0,
+        -1.0,
+        0.1,
+        -30.070_9,
+        f64::MIN_POSITIVE,
+        -f64::from_bits(1),
+        1.0e-17,
+        -9.99e22,
+        f64::MAX / 4.0,
+    ];
+    let bits = |words: CartesianWordParts| {
+        [words.0, words.1].map(|vector| vector.map(|pair| pair.map(f64::to_bits)))
+    };
+    for scalar in scalars {
+        for hi in scalars {
+            for lo in [0.0, -0.0, hi * 1.0e-17, -hi * 3.0e-17] {
+                let words = ([[hi, lo]; 3], [[-hi, lo]; 3]);
+                let read = ([scalar; 3], [-scalar; 3]);
+                let zero = ([0.0; 3], [0.0; 3]);
+                assert_eq!(
+                    bits(shift_state_word_parts(words, read, read)),
+                    bits(shift_state_word_parts(words, zero, zero)),
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn nonfinite_words_keep_the_complete_scalar_route() {
+    let provider = StoredProvider::new(true);
+    let mut raw = words();
+    raw.1[2][1] = f64::INFINITY;
+    native_state_word_parts(&provider, MERCURY, epoch(), Some(raw)).unwrap();
+    assert_eq!(provider.reads.get(), 1);
 }
 
 #[test]
@@ -207,6 +244,7 @@ fn caller_word_failure_precedes_the_ordinary_scalar_prelude() {
 #[test]
 fn native_word_state_preserves_offset_raw_and_shape_failure_order() {
     let mut provider = StoredProvider::new(false);
+    provider.system_center = true;
     provider.reject_offsets = true;
     provider.reject_raw = true;
     let error = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap_err();
@@ -338,6 +376,7 @@ fn opaque_word_state_keeps_both_virtual_overrides_and_second_call_failure() {
 #[test]
 fn deferred_native_scalar_read_keeps_prelude_and_failure_order() {
     let mut provider = StoredProvider::new(true);
+    provider.system_center = true;
     let actual = native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), || {
         provider.events.borrow_mut().push("borrowed");
         provider.raw().map(Some)
