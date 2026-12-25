@@ -3023,7 +3023,7 @@ impl<'a, P> SealedServing<'a, P> {
     /// Bind a producer-owned immutable reader and its actual stored nutation.
     /// Callers must own the reader snapshot for the complete borrowed serving;
     /// custom providers or replacement feeds use the public constructor instead.
-    pub(super) fn new_stored(
+    pub(crate) fn new_stored(
         provider: &'a P,
         nutation_at: &'a dyn Fn(f64) -> Result<(f64, f64)>,
     ) -> Self {
@@ -3036,6 +3036,12 @@ impl<'a, P> SealedServing<'a, P> {
             rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
         }
+    }
+
+    /// Whether an equal request returns equal words with nothing else to
+    /// observe, so a search may keep a place instead of computing it again.
+    pub(crate) fn repeated_requests_are_identical(&self) -> bool {
+        self.reuse_immutable_central && !crate::trace::is_observed()
     }
 
     /// Lend a producer token only at the native immutable Owned Session entry.

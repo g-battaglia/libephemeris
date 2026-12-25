@@ -1358,6 +1358,7 @@ where
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     body: OccultBodyLeg,
+    places: PlaceMemo,
 }
 
 // Public `azalt` / `azalt_rev` horizon entries
@@ -1395,6 +1396,7 @@ where
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    places: PlaceMemo,
 }
 
 // Planetary-occultation global/local searches and contact mapping.
@@ -2035,6 +2037,7 @@ pub struct SealedSolarGlobalServing<'a, P> {
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     reads_only_maximum: bool,
+    places: PlaceMemo,
 }
 
 // Global lunar-eclipse serving over owned Sun/Moon/Earth data.
@@ -2057,6 +2060,7 @@ pub struct SealedLunarGlobalServing<'a, P> {
     deltat_at: &'a dyn Fn(f64) -> Result<f64>,
     calc_flags: i32,
     reads_only_maximum: bool,
+    places: PlaceMemo,
 }
 
 // Sealed local-solar-eclipse walk serving
@@ -2082,6 +2086,7 @@ pub struct SealedSolarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    places: PlaceMemo,
 }
 
 // Sealed local-lunar-eclipse walk serving
@@ -2107,9 +2112,12 @@ pub struct SealedLunarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    places: PlaceMemo,
 }
 
 // Private implementation boundaries; public logical paths remain unchanged.
+mod place_memo;
+use place_memo::PlaceMemo;
 mod search;
 pub use search::bisection;
 pub use search::brent;

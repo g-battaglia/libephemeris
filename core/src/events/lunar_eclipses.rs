@@ -1353,6 +1353,7 @@ where
             deltat_at,
             calc_flags,
             reads_only_maximum: false,
+            places: PlaceMemo::default(),
         })
     }
 
@@ -1412,13 +1413,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1437,9 +1435,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_xyz_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric_xyz(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             Ok((pos[0], pos[1], pos[2]))
         };
         Ok((vector(MOON)?, vector(SUN)?))
@@ -1809,6 +1808,7 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
+            places: PlaceMemo::default(),
         })
     }
 
@@ -1867,13 +1867,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1888,9 +1885,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_xyz_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric_xyz(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             Ok((pos[0], pos[1], pos[2]))
         };
         Ok((vector(MOON)?, vector(SUN)?))
@@ -1899,30 +1897,15 @@ where
     /// Topocentric apparent ecliptic `(lon, lat, dist)` for one body at
     /// a UT epoch over the bound observer triple.
     fn topo_ecliptic_at_ut(&self, body_id: i32, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        use crate::constants::FLG_TOPOCTR;
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let site = (self.lon_deg_east, self.lat_deg, self.alt_m);
-        let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-        let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-            self.serving,
-            jd_tt,
-            jd_ut,
-            body_id,
-            crate::positions::position_only_flags(
-                self.serving,
-                jd_tt,
-                body_id,
-                self.calc_flags | FLG_TOPOCTR,
-            ),
-            site,
-            &c2t_at,
-            false,
-            crate::positions::SiteEllipsoid::Wgs84,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .topocentric(self.serving, (jd_tt, jd_ut), body_id, self.calc_flags, site)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok((pos[0], pos[1], pos[2]))
     }
 

@@ -7,7 +7,7 @@
 
 use super::{
     BesselianCore, ECL_RMOON_AU, ECL_RSUN_AU, EclipseLimitEphemeris, EclipsePathEphemeris,
-    EclipsePathWidthEphemeris, EclipseSearchDirection, Error, PathWidthSample, Result,
+    EclipsePathWidthEphemeris, EclipseSearchDirection, Error, PathWidthSample, PlaceMemo, Result,
     SealedSolarGlobalServing, SealedSolarLocalServing, SolHowCircumstances, SolarDurationEphemeris,
     SolarGlobalEphemeris, SolarLocalEphemeris, SunMoonState, SunMoonXyz, WhereGeometry,
     altaz_of_topo_ecliptic_impl, besselian_contact_residuals, besselian_core_via,
@@ -68,6 +68,7 @@ where
             offset_lo_deg,
             offset_hi_deg,
             reads_only_maximum: false,
+            places: PlaceMemo::default(),
         })
     }
 
@@ -127,13 +128,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -152,9 +150,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
             Ok((xyz[0], xyz[1], xyz[2]))
         };
@@ -224,29 +223,14 @@ where
         jd_ut: f64,
         site: (f64, f64, f64),
     ) -> Result<(f64, f64, f64)> {
-        use crate::constants::FLG_TOPOCTR;
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-        let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-        let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-            self.serving,
-            jd_tt,
-            jd_ut,
-            body_id,
-            crate::positions::position_only_flags(
-                self.serving,
-                jd_tt,
-                body_id,
-                self.calc_flags | FLG_TOPOCTR,
-            ),
-            site,
-            &c2t_at,
-            false,
-            crate::positions::SiteEllipsoid::Wgs84,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .topocentric(self.serving, (jd_tt, jd_ut), body_id, self.calc_flags, site)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok((pos[0], pos[1], pos[2]))
     }
 

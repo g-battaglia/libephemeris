@@ -940,6 +940,7 @@ where
             offset_lo_deg,
             offset_hi_deg,
             body,
+            places: PlaceMemo::default(),
         })
     }
 
@@ -1031,13 +1032,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1079,9 +1077,10 @@ where
             OccultBodyLeg::Planet(id) => {
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
                 let shape = self.calc_flags | FLG_EQUATORIAL;
-                let (pos, _) =
-                    crate::positions::serving_compute_tt(self.serving, jd_tt, *id, shape)
-                        .map_err(|e| self.escalate(jd_tt, *id, e))?;
+                let (pos, _) = self
+                    .places
+                    .geocentric(self.serving, jd_tt, *id, shape)
+                    .map_err(|e| self.escalate(jd_tt, *id, e))?;
                 let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
                 Ok((xyz[0], xyz[1], xyz[2]))
             }
@@ -1099,7 +1098,9 @@ where
         use crate::constants::{FLG_EQUATORIAL, FLG_XYZ, MOON};
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let shape = self.calc_flags | FLG_EQUATORIAL;
-        let (pos, _) = crate::positions::serving_compute_tt(self.serving, jd_tt, MOON, shape)
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, MOON, shape)
             .map_err(|e| self.escalate(jd_tt, MOON, e))?;
         let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
         Ok((xyz[0], xyz[1], xyz[2]))
@@ -1137,13 +1138,10 @@ where
         let body_ra_deg = match &self.body {
             OccultBodyLeg::Planet(id) => {
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-                let (pos, _) = crate::positions::serving_compute_tt(
-                    self.serving,
-                    jd_tt,
-                    *id,
-                    self.calc_flags | FLG_EQUATORIAL,
-                )
-                .map_err(|e| self.escalate(jd_tt, *id, e))?;
+                let (pos, _) = self
+                    .places
+                    .geocentric(self.serving, jd_tt, *id, self.calc_flags | FLG_EQUATORIAL)
+                    .map_err(|e| self.escalate(jd_tt, *id, e))?;
                 pos[0]
             }
             OccultBodyLeg::Star { star, .. } => {
@@ -1154,13 +1152,10 @@ where
             }
         };
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-        let (moon_pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            MOON,
-            self.calc_flags | FLG_EQUATORIAL,
-        )
-        .map_err(|e| self.escalate(jd_tt, MOON, e))?;
+        let (moon_pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, MOON, self.calc_flags | FLG_EQUATORIAL)
+            .map_err(|e| self.escalate(jd_tt, MOON, e))?;
         Ok(wrap_ra_gap_deg(body_ra_deg - moon_pos[0]))
     }
 
@@ -1390,6 +1385,7 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
+            places: PlaceMemo::default(),
         })
     }
 
@@ -1442,13 +1438,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1485,9 +1478,10 @@ where
             OccultBodyLeg::Planet(id) => {
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
                 let shape = self.calc_flags | FLG_EQUATORIAL;
-                let (pos, _) =
-                    crate::positions::serving_compute_tt(self.serving, jd_tt, *id, shape)
-                        .map_err(|e| self.escalate(jd_tt, *id, e))?;
+                let (pos, _) = self
+                    .places
+                    .geocentric(self.serving, jd_tt, *id, shape)
+                    .map_err(|e| self.escalate(jd_tt, *id, e))?;
                 let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
                 Ok((xyz[0], xyz[1], xyz[2]))
             }
@@ -1505,30 +1499,15 @@ where
     fn body_topo_ecliptic_at_ut(&self, jd_ut: f64) -> Result<(f64, f64, f64)> {
         match &self.body {
             OccultBodyLeg::Planet(id) => {
-                use crate::constants::FLG_TOPOCTR;
                 if !jd_ut.is_finite() {
                     return Err(Error::NonFiniteArgument { value: jd_ut });
                 }
                 let jd_tt = self.jd_tt_for_ut(jd_ut)?;
                 let site = (self.lon_deg_east, self.lat_deg, self.alt_m);
-                let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-                let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-                    self.serving,
-                    jd_tt,
-                    jd_ut,
-                    *id,
-                    crate::positions::position_only_flags(
-                        self.serving,
-                        jd_tt,
-                        *id,
-                        self.calc_flags | FLG_TOPOCTR,
-                    ),
-                    site,
-                    &c2t_at,
-                    false,
-                    crate::positions::SiteEllipsoid::Wgs84,
-                )
-                .map_err(|e| self.escalate(jd_tt, *id, e))?;
+                let (pos, _) = self
+                    .places
+                    .topocentric(self.serving, (jd_tt, jd_ut), *id, self.calc_flags, site)
+                    .map_err(|e| self.escalate(jd_tt, *id, e))?;
                 Ok((pos[0], pos[1], pos[2]))
             }
             OccultBodyLeg::Star { star, .. } => {
@@ -1541,30 +1520,16 @@ where
 
     /// Topocentric apparent ecliptic `(lon, lat, dist)` of the Moon
     fn moon_topo_ecliptic_at_ut(&self, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        use crate::constants::{FLG_TOPOCTR, MOON};
+        use crate::constants::MOON;
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let site = (self.lon_deg_east, self.lat_deg, self.alt_m);
-        let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-        let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-            self.serving,
-            jd_tt,
-            jd_ut,
-            MOON,
-            crate::positions::position_only_flags(
-                self.serving,
-                jd_tt,
-                MOON,
-                self.calc_flags | FLG_TOPOCTR,
-            ),
-            site,
-            &c2t_at,
-            false,
-            crate::positions::SiteEllipsoid::Wgs84,
-        )
-        .map_err(|e| self.escalate(jd_tt, MOON, e))?;
+        let (pos, _) = self
+            .places
+            .topocentric(self.serving, (jd_tt, jd_ut), MOON, self.calc_flags, site)
+            .map_err(|e| self.escalate(jd_tt, MOON, e))?;
         Ok((pos[0], pos[1], pos[2]))
     }
 
@@ -1659,7 +1624,9 @@ where
             use crate::constants::{FLG_EQUATORIAL, FLG_XYZ, MOON};
             let jd_tt = self.jd_tt_for_ut(jd_ut)?;
             let shape = self.calc_flags | FLG_EQUATORIAL;
-            let (pos, _) = crate::positions::serving_compute_tt(self.serving, jd_tt, MOON, shape)
+            let (pos, _) = self
+                .places
+                .geocentric(self.serving, jd_tt, MOON, shape)
                 .map_err(|e| self.escalate(jd_tt, MOON, e))?;
             let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
             (xyz[0], xyz[1], xyz[2])
