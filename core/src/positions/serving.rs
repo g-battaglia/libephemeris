@@ -250,6 +250,16 @@ struct AngularModelSample {
     reads: [Option<CorrectionRead>; DEFLECTORS.len() * 2],
 }
 
+/// Where a rate sample stores its place, and how much of the place it needs.
+#[derive(Clone, Copy)]
+struct SampleCapture<'a> {
+    place: &'a std::cell::Cell<AngularModelSample>,
+    /// Only the correction and its read epochs are consumed: the sample's own
+    /// nutation, frame and output ray are not evaluated, and `output` stays
+    /// zero. See [`samples_stay_in_native_records`] for when this is allowed.
+    correction_only: bool,
+}
+
 /// One successful PPN lookup at its actual closest-approach or observing epoch.
 #[derive(Clone, Copy)]
 struct CorrectionRead {
@@ -306,6 +316,26 @@ impl AngularModelSample {
             }
         }
         support
+    }
+
+    /// [`Self::owns_correction_sample`] for a sample without resolved records.
+    ///
+    /// A native record interval is the maximal one owning its epoch, so an
+    /// epoch inside the central interval has exactly that interval. `None`
+    /// when a central interval is unknown and this proof does not apply.
+    fn owns_unresolved_sample(self, sample: Self) -> Option<bool> {
+        let mut owned = true;
+        for (central, sample) in self.reads.iter().zip(sample.reads) {
+            owned &= match (central, sample) {
+                (None, None) => true,
+                (Some(central), Some(sample)) => {
+                    let (start, end) = central.interval?;
+                    central.body == sample.body && start <= sample.epoch && sample.epoch <= end
+                }
+                _ => false,
+            };
+        }
+        Some(owned)
     }
 
     fn owns_correction_sample(self, sample: Self) -> bool {
@@ -460,6 +490,29 @@ fn cartesian_angular_velocity(
     )
 }
 
+/// Whether rate samples around `jd_tt` can only read native stored records.
+///
+/// Sample offsets stay inside the central nutation and body records, so with
+/// this coverage margin their nutation, frame and record metadata cannot fail
+/// and a caller may skip the ones whose values it does not read. Custom
+/// providers and feeds, and epochs beside a coverage end, never qualify.
+fn samples_stay_in_native_records<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+) -> Result<bool> {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    Ok(serving.reuse_immutable_central
+        && serving.stored_nutation_feed
+        && serving.provider.has_analytic_kinematics()
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && serving
+            .provider
+            .nutation_smooth_interval_tt(jd_tt)?
+            .is_some())
+}
+
 /// Differentiate the same owned local geometry in every serving branch.
 /// Angular rates use exact dyadic fourth-order samples. The established
 /// radial/Cartesian stencil remains independent of this angular improvement.
@@ -476,6 +529,7 @@ fn local_model_velocity<P: StateProvider>(
     angular_at: &dyn Fn(f64) -> Result<AngularModelSample>,
     geometric_support: (f64, f64),
     uncorrected: bool,
+    lean_samples: bool,
 ) -> Result<(f64, f64, f64)> {
     let sample = |offset: f64| -> Result<[f64; 3]> {
         let epoch = jd_tt + offset;
@@ -563,9 +617,18 @@ fn local_model_velocity<P: StateProvider>(
             if uncorrected {
                 return Ok(Some(central.correction));
             }
+            // A one-sided stencil asks for the place already held above.
+            if offset == 0.0 && serving.reuse_immutable_central {
+                return Ok(Some(central.correction));
+            }
             let sample = angular_at(offset)?;
-            Ok(central
-                .owns_correction_sample(sample)
+            let owned = if lean_samples {
+                central.owns_unresolved_sample(sample)
+            } else {
+                None
+            };
+            Ok(owned
+                .unwrap_or_else(|| central.owns_correction_sample(sample))
                 .then_some(sample.correction))
         },
         1.0 / 64.0,
@@ -4088,7 +4151,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     obs_split: Option<(f64, f64)>,
     order: CentralStateOrder,
     ut1_at: Option<SiteClock<'_>>,
-    capture: Option<&std::cell::Cell<AngularModelSample>>,
+    capture: Option<SampleCapture<'_>>,
 ) -> Result<(PositionResult, i32)> {
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
@@ -4105,7 +4168,14 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                     CentralStateOrder::ObserverFirst => obs_split,
                 };
                 return serving_position_core_recorded(
-                    serving, jd_tt, body_id, calc_flags, want_xyz, split, order, capture,
+                    serving,
+                    jd_tt,
+                    body_id,
+                    calc_flags,
+                    want_xyz,
+                    split,
+                    order,
+                    capture.map(|capture| capture.place),
                 );
             }
             TopoPlan::Topocentric {
@@ -4217,7 +4287,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         );
         op
     });
-    let lt = provider_light_time(
+    let lt = provider_light_time_with_initial(
         serving.provider,
         body_id,
         jd_tt,
@@ -4231,8 +4301,10 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 .unwrap_or([0.0; 3]),
         },
         wants_light_time(calc_flags),
+        serving.reuse_immutable_central.then_some(target),
     )?;
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
+    let reuse_central = serving.reuse_immutable_central && calc_flags & FLG_SPEED != 0;
     let corrected = apply_deflection_and_aberration(
         lt.geo_pos(),
         rel.aberration_vel(),
@@ -4247,7 +4319,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 id,
                 jd,
                 jd_tt,
-                capture.map(|_| &correction_reads),
+                (capture.is_some() || reuse_central).then_some(&correction_reads),
                 None,
             )
         },
@@ -4262,11 +4334,22 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     // `earth_vel` drives aberration: the observer velocity on the
     // topocentric branch (diurnal aberration), zeros elsewhere.
     debug_assert_eq!(rel.aberration_vel(), earth_vel);
+    if let Some(capture) = capture.filter(|capture| capture.correction_only) {
+        // The record interval of each read is resolved only when it is needed.
+        capture.place.set(AngularModelSample {
+            output: [0.0; 3],
+            apparent: corrected.pos(),
+            correction: corrected.correction_increment(),
+            reads: correction_reads.get(),
+        });
+        super::routing::record_stored_trace_source(body_id)?;
+        return Ok(([0.0; 6], calc_flags));
+    }
     let (dpsi, deps) = (serving.nutation_at)(jd_tt)?;
     let frames = frame_matrices_for_date(jd_tt, dpsi, deps)?;
     let shaped = frame_transform(corrected.pos(), jd_tt, calc_flags, want_xyz, frames)?;
     if let Some(capture) = capture {
-        capture.set(AngularModelSample {
+        capture.place.set(AngularModelSample {
             output: shaped,
             apparent: corrected.pos(),
             correction: corrected.correction_increment(),
@@ -4305,6 +4388,17 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             do_aber,
             Some(StencilTopo::new(topo_pos, topo_vel, None)?),
         )?;
+        // Only a native central place of this exact query replaces the
+        // sampler's own evaluation at the zero offset.
+        let central_place = reuse_central.then(|| CentralAngularPlace {
+            query: CentralAngularQuery::new(jd_tt, obs_split, body_id, calc_flags, order),
+            apparent: corrected.pos(),
+            correction: corrected.correction_increment(),
+            frames: &frames,
+            reads: correction_reads.get(),
+        });
+        // Cartesian rates differentiate the complete output ray instead.
+        let lean_samples = !want_xyz && samples_stay_in_native_records(serving, jd_tt, body_id)?;
         let angular_at = |offset: f64| {
             let epoch = jd_tt + offset;
             let sample_ut1 = match (offset == 0.0, ut1_at) {
@@ -4316,7 +4410,13 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 let whole = epoch.floor();
                 (whole, epoch - whole)
             });
-            let capture = std::cell::Cell::new(AngularModelSample::default());
+            if let (true, Some(central)) = (offset == 0.0, &central_place) {
+                let query = CentralAngularQuery::new(epoch, split, body_id, calc_flags, order);
+                if let Some(sample) = central_angular_sample(serving, central, query)? {
+                    return Ok(sample);
+                }
+            }
+            let place = std::cell::Cell::new(AngularModelSample::default());
             serving_topocentric_core_recorded(
                 serving,
                 epoch,
@@ -4331,9 +4431,12 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 split,
                 order,
                 ut1_at,
-                Some(&capture),
+                Some(SampleCapture {
+                    place: &place,
+                    correction_only: lean_samples && offset != 0.0,
+                }),
             )
-            .map(|_| capture.get())
+            .map(|_| place.get())
         };
         let mut support = angular_geometry_support(
             serving.provider,
@@ -4402,6 +4505,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             &angular_at,
             support,
             false,
+            lean_samples,
         )?
     } else {
         (0.0, 0.0, 0.0)

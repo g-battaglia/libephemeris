@@ -166,6 +166,7 @@ pub(super) fn sampled_apparent_rates<P: StateProvider>(
         &angular_at,
         support,
         has_no_apparent_correction(serving, jd_tt, body_id, calc_flags)?,
+        false,
     )
 }
 
