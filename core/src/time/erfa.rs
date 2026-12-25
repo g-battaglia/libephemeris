@@ -372,12 +372,26 @@ fn fused_arg_sum(mult: &[i8], fa: &[f64]) -> f64 {
     acc
 }
 
-/// Multiplier slots evaluated for every row without branching.
-const LEADING_TERMS: usize = 4;
-/// Column of the padding operand behind unused leading slots.
+/// Column of the padding operand, a negative zero.
 const PADDING_COLUMN: u8 = 15;
 
-/// The nonzero multipliers of one series, in evaluation (descending row) order.
+/// One partial argument sum: the fused product of a multiplier and a column's
+/// argument with an earlier partial sum.
+#[derive(Clone, Copy)]
+struct ArgumentStep {
+    earlier: u16,
+    multiplier: i8,
+    column: u8,
+}
+
+/// Adds nothing: `0 * -0 + sum` returns `sum`, a negative zero included.
+const NO_STEP: ArgumentStep = ArgumentStep {
+    earlier: 0,
+    multiplier: 0,
+    column: PADDING_COLUMN,
+};
+
+/// The nonzero multipliers of one series as a tree of shared partial sums.
 ///
 /// On average fewer than four of up to thirteen multipliers per row are nonzero.
 /// Skipping a zero one is exact: `0 * argument + sum` returns `sum`, except for
@@ -385,101 +399,164 @@ const PADDING_COLUMN: u8 = 15;
 /// whose sign cannot change the accumulators, which start at positive zero.
 /// The remaining terms keep the chain of [`fused_arg_sum`]: column one is the
 /// rounded product, column zero is fused onto it, then columns two and above.
-struct SeriesArguments<const ROWS: usize, const TRAILING: usize> {
-    /// `(multiplier, column)` of the first terms of each row.
-    leading: [[(i8, u8); LEADING_TERMS]; ROWS],
-    /// `(evaluation index, multiplier, column)` continuing the longer rows.
-    trailing: [(u16, i8, u8); TRAILING],
+/// Rows whose chains begin with the same terms read one common partial sum, the
+/// same operations on the same operands. This leaves about a third of them.
+struct SeriesArguments<const ROWS: usize, const SHARED: usize> {
+    /// Partial sums continued by some row; each refers only to earlier ones.
+    /// The first is the empty sum, negative zero, onto which a fused product
+    /// is the rounded product.
+    shared: [ArgumentStep; SHARED],
+    /// The last step of each row, in evaluation (descending row) order.
+    rows: [ArgumentStep; ROWS],
 }
 
-/// Nonzero multipliers which do not fit in the leading slots of their rows.
-const fn trailing_terms<const N: usize, const C: usize>(rows: &[([i8; N], [f64; C])]) -> usize {
-    let (mut total, mut row) = (0, 0);
-    while row < rows.len() {
-        let (mut nonzero, mut column) = (0, 0);
-        while column < N {
-            if rows[row].0[column] != 0 {
-                nonzero += 1;
+/// More partial sums than any series has.
+const STEP_CAPACITY: usize = 2048;
+
+/// The count of shared steps, these steps and the last step of every row.
+const fn argument_steps<const N: usize, const C: usize, const ROWS: usize>(
+    rows: &[([i8; N], [f64; C]); ROWS],
+) -> (usize, [ArgumentStep; STEP_CAPACITY], [ArgumentStep; ROWS]) {
+    assert!(N >= 2 && N <= PADDING_COLUMN as usize);
+    let mut steps = [NO_STEP; STEP_CAPACITY];
+    // Continuations of each step as linked lists; zero ends a list.
+    let mut first_continuation = [0_usize; STEP_CAPACITY];
+    let mut next_continuation = [0_usize; STEP_CAPACITY];
+    let mut last_steps = [0_usize; ROWS];
+    let (mut count, mut index) = (1, 0);
+    while index < ROWS {
+        let multipliers = &rows[ROWS - 1 - index].0;
+        let (mut current, mut position) = (0, 0);
+        while position < N {
+            // The chain starts from column one, then takes column zero.
+            let column = match position {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+            let multiplier = multipliers[column];
+            if multiplier != 0 {
+                let mut found = first_continuation[current];
+                while found != 0
+                    && (steps[found].multiplier != multiplier
+                        || steps[found].column as usize != column)
+                {
+                    found = next_continuation[found];
+                }
+                if found == 0 {
+                    found = count;
+                    steps[found] = ArgumentStep {
+                        earlier: current as u16,
+                        multiplier,
+                        column: column as u8,
+                    };
+                    next_continuation[found] = first_continuation[current];
+                    first_continuation[current] = found;
+                    count += 1;
+                }
+                current = found;
             }
-            column += 1;
+            position += 1;
         }
-        if nonzero > LEADING_TERMS {
-            total += nonzero - LEADING_TERMS;
-        }
-        row += 1;
+        last_steps[index] = current;
+        index += 1;
     }
-    total
+    // Number the continued steps breadth first: neighbours never wait for each
+    // other. The others are evaluated only where their row is read.
+    let mut shared = [NO_STEP; STEP_CAPACITY];
+    let mut number = [0_u16; STEP_CAPACITY];
+    let mut original = [0_usize; STEP_CAPACITY];
+    let (mut visited, mut placed) = (0, 1);
+    while visited < placed {
+        let mut continuation = first_continuation[original[visited]];
+        while continuation != 0 {
+            if first_continuation[continuation] != 0 {
+                shared[placed] = ArgumentStep {
+                    earlier: visited as u16,
+                    ..steps[continuation]
+                };
+                original[placed] = continuation;
+                number[continuation] = placed as u16;
+                placed += 1;
+            }
+            continuation = next_continuation[continuation];
+        }
+        visited += 1;
+    }
+    let mut row_steps = [NO_STEP; ROWS];
+    let mut index = 0;
+    while index < ROWS {
+        let last = last_steps[index];
+        row_steps[index] = if first_continuation[last] != 0 {
+            ArgumentStep {
+                earlier: number[last],
+                ..NO_STEP
+            }
+        } else {
+            ArgumentStep {
+                earlier: number[steps[last].earlier as usize],
+                ..steps[last]
+            }
+        };
+        index += 1;
+    }
+    (placed, shared, row_steps)
 }
 
-impl<const ROWS: usize, const TRAILING: usize> SeriesArguments<ROWS, TRAILING> {
+/// One row of operands per series column, then padding; one lane per epoch.
+type ArgumentOperands<const EPOCHS: usize> = [[f64; EPOCHS]; PADDING_COLUMN as usize + 1];
+
+impl ArgumentStep {
+    /// This partial sum. Each lane keeps the scalar chain of its own operands.
+    #[inline(always)]
+    fn sum<const EPOCHS: usize>(
+        self,
+        operands: &ArgumentOperands<EPOCHS>,
+        partial: &[[f64; EPOCHS]],
+    ) -> [f64; EPOCHS] {
+        let multiplier = f64::from(self.multiplier);
+        let arguments = &operands[usize::from(self.column & PADDING_COLUMN)];
+        let earlier = &partial[usize::from(self.earlier)];
+        std::array::from_fn(|epoch| multiplier.mul_add(arguments[epoch], earlier[epoch]))
+    }
+}
+
+impl<const ROWS: usize, const SHARED: usize> SeriesArguments<ROWS, SHARED> {
     /// Transcribe the multipliers of a coefficient table at compile time.
     const fn new<const N: usize, const C: usize>(rows: &[([i8; N], [f64; C]); ROWS]) -> Self {
-        assert!(N <= PADDING_COLUMN as usize && ROWS <= u16::MAX as usize);
-        let mut layout = Self {
-            leading: [[(0, PADDING_COLUMN); LEADING_TERMS]; ROWS],
-            trailing: [(0, 0, 0); TRAILING],
-        };
-        let (mut index, mut trailing) = (0, 0);
-        while index < ROWS {
-            let multipliers = &rows[ROWS - 1 - index].0;
-            let (mut nonzero, mut step) = (0, 0);
-            while step < N {
-                // The chain starts from column one, then takes column zero.
-                let column = match step {
-                    0 => 1,
-                    1 => 0,
-                    other => other,
-                };
-                if multipliers[column] != 0 {
-                    if nonzero < LEADING_TERMS {
-                        layout.leading[index][nonzero] = (multipliers[column], column as u8);
-                    } else {
-                        layout.trailing[trailing] =
-                            (index as u16, multipliers[column], column as u8);
-                        trailing += 1;
-                    }
-                    nonzero += 1;
-                }
-                step += 1;
-            }
+        let (count, all, rows) = argument_steps(rows);
+        assert!(count == SHARED);
+        let mut shared = [NO_STEP; SHARED];
+        let mut index = 0;
+        while index < SHARED {
+            shared[index] = all[index];
             index += 1;
         }
-        assert!(trailing == TRAILING);
-        layout
+        Self { shared, rows }
+    }
+
+    /// The operands and shared partial sums from which each row takes its sum.
+    #[inline(always)]
+    fn shared_sums<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> (ArgumentOperands<EPOCHS>, [[f64; EPOCHS]; SHARED]) {
+        let mut operands = [[-0.0; EPOCHS]; PADDING_COLUMN as usize + 1];
+        operands[..N].copy_from_slice(fundamental);
+        let mut partial = [[-0.0; EPOCHS]; SHARED];
+        for index in 1..SHARED {
+            partial[index] = self.shared[index].sum(&operands, &partial);
+        }
+        (operands, partial)
     }
 
     /// Every row's argument sum, in evaluation order and without reduction.
-    /// Each lane is one epoch and keeps the scalar chain of its own operands.
     fn sums<const N: usize, const EPOCHS: usize>(
         &self,
         fundamental: &[[f64; EPOCHS]; N],
     ) -> [[f64; EPOCHS]; ROWS] {
-        // Unused slots add `0 * -0`, which returns even a negative zero sum.
-        let mut operands = [[-0.0; EPOCHS]; PADDING_COLUMN as usize + 1];
-        operands[..N].copy_from_slice(fundamental);
-        let operand = |column: u8| &operands[usize::from(column & PADDING_COLUMN)];
-        let mut sums = [[0.0; EPOCHS]; ROWS];
-        for (sum, terms) in sums.iter_mut().zip(&self.leading) {
-            let [first, rest @ ..] = terms;
-            let multiplier = f64::from(first.0);
-            for (sum, argument) in sum.iter_mut().zip(operand(first.1)) {
-                *sum = multiplier * argument;
-            }
-            for &(multiplier, column) in rest {
-                let multiplier = f64::from(multiplier);
-                for (sum, &argument) in sum.iter_mut().zip(operand(column)) {
-                    *sum = multiplier.mul_add(argument, *sum);
-                }
-            }
-        }
-        for &(index, multiplier, column) in &self.trailing {
-            let multiplier = f64::from(multiplier);
-            let sum = &mut sums[usize::from(index)];
-            for (sum, &argument) in sum.iter_mut().zip(operand(column)) {
-                *sum = multiplier.mul_add(argument, *sum);
-            }
-        }
-        sums
+        let (operands, partial) = self.shared_sums(fundamental);
+        self.rows.map(|step| step.sum(&operands, &partial))
     }
 
     /// Argument sums reduced by [`nutation_argument_remainder`], in radians.
@@ -512,15 +589,15 @@ fn series_operands<const N: usize, const EPOCHS: usize>(
 
 static LUNISOLAR_ARGUMENTS: SeriesArguments<
     { NUT_LS_ROWS.len() },
-    { trailing_terms(&NUT_LS_ROWS) },
+    { argument_steps(&NUT_LS_ROWS).0 },
 > = SeriesArguments::new(&NUT_LS_ROWS);
 static PLANETARY_ARGUMENTS: SeriesArguments<
     { NUT_PL_ROWS.len() },
-    { trailing_terms(&NUT_PL_ROWS) },
+    { argument_steps(&NUT_PL_ROWS).0 },
 > = SeriesArguments::new(&NUT_PL_ROWS);
 static ABBREVIATED_ARGUMENTS: SeriesArguments<
     { NUT00B_ROWS.len() },
-    { trailing_terms(&NUT00B_ROWS) },
+    { argument_steps(&NUT00B_ROWS).0 },
 > = SeriesArguments::new(&NUT00B_ROWS);
 
 /// Magnitudes below 2^52 turns have an exactly representable quotient.
@@ -559,9 +636,9 @@ fn nutation_argument_remainder(angle: f64) -> f64 {
 /// `de += (ce + cet*t)*cos + se*sin`. Shared by the full MHB 2000
 /// series (`NUT_LS_ROWS`) and the 77-term IAU 2000 B series
 /// (`NUT00B_ROWS`), which differ only in the table.
-fn lunisolar_sum<const ROWS: usize, const TRAILING: usize, const EPOCHS: usize>(
+fn lunisolar_sum<const ROWS: usize, const SHARED: usize, const EPOCHS: usize>(
     rows: &[([i8; 5], [f64; 6]); ROWS],
-    arguments: &SeriesArguments<ROWS, TRAILING>,
+    arguments: &SeriesArguments<ROWS, SHARED>,
     centuries: [f64; EPOCHS],
     fundamental: [[f64; 5]; EPOCHS],
 ) -> [(f64, f64); EPOCHS] {
@@ -2545,10 +2622,10 @@ mod paired_argument_tests {
         const N: usize,
         const C: usize,
         const ROWS: usize,
-        const TRAILING: usize,
+        const SHARED: usize,
     >(
         rows: &[([i8; N], [f64; C]); ROWS],
-        arguments: &SeriesArguments<ROWS, TRAILING>,
+        arguments: &SeriesArguments<ROWS, SHARED>,
         fa: &[f64; N],
     ) {
         for ((mult, _), [sum]) in rows
@@ -2593,14 +2670,14 @@ mod paired_argument_tests {
     fn sparse_arguments_preserve_fused_cancellation_in_each_row() {
         let e = f64::EPSILON;
         // Exact products are 3 + 3*e: rounding them before the addition loses
-        // the residual, in the initial, later and trailing steps alike.
+        // the residual, in the initial and later steps alike.
         const ROWS: [([i8; 6], [f64; 1]); 4] = [
             ([3, 1, 0, 0, 0, 0], [0.0]),
             ([0, 1, 3, 0, 0, 0], [0.0]),
             ([0, -1, 0, -3, 0, 0], [0.0]),
             ([0, 1, 1, -1, 0, 3], [0.0]),
         ];
-        static ARGUMENTS: SeriesArguments<4, { trailing_terms(&ROWS) }> =
+        static ARGUMENTS: SeriesArguments<4, { argument_steps(&ROWS).0 }> =
             SeriesArguments::new(&ROWS);
         let small = 1.0 + e;
         let fa = [small, -(3.0 + 4.0 * e), small, small, 0.0, small];
@@ -2613,9 +2690,9 @@ mod paired_argument_tests {
 
     #[test]
     fn sparse_arguments_match_dense_tables_at_finite_edges() {
-        fn check<const N: usize, const C: usize, const ROWS: usize, const TRAILING: usize>(
+        fn check<const N: usize, const C: usize, const ROWS: usize, const SHARED: usize>(
             rows: &[([i8; N], [f64; C]); ROWS],
-            arguments: &SeriesArguments<ROWS, TRAILING>,
+            arguments: &SeriesArguments<ROWS, SHARED>,
         ) {
             for value in [
                 0.0,
