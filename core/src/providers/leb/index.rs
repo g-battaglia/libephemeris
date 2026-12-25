@@ -2,7 +2,7 @@
 //! Public entry points and types are exposed through the parent API.
 
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 #[path = "pressure_victim.rs"]
@@ -58,9 +58,6 @@ pub const DEFAULT_CHUNK_CACHE_BYTES: usize = 1024 * 1024;
 #[cfg(feature = "bundled-data")]
 pub(super) const BUNDLED_CHUNK_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
-/// Whole decoded chunks are retained when at least this many fit the budget.
-const MIN_WHOLE_CHUNKS_RETAINED: usize = 16;
-
 /// Decoded LEB2 chunks and directories retained for one immutable image.
 ///
 /// Entries are keyed by body and chunk index, with an additional segment
@@ -92,9 +89,9 @@ pub struct LebChunkCache {
     // segment windows. Raw slice and, independently, mapped callers use
     // their original complete-frame entries.
     segment_windows: bool,
-    // Largest decoded chunk retained whole, derived from the byte budget. It
-    // only selects the key and storage shape, never which words are evaluated.
-    whole_chunk_bytes: AtomicUsize,
+    // An enlarged budget keeps complete decoded frames and assembles only the
+    // requested row. It selects the key and storage shape, never the words.
+    retains_frames: AtomicBool,
 }
 
 /// Immutable per-body directories paired with the cache owner's snapshot.
@@ -152,6 +149,11 @@ pub(super) enum CacheKey {
     Table {
         offset: usize,
         bytes: usize,
+    },
+    /// A complete chunk in the byte order the frame decompresses to.
+    Frame {
+        body: i32,
+        chunk: u32,
     },
 }
 
@@ -247,7 +249,7 @@ impl LebChunkCache {
             resources: None,
             word_image_identity: None,
             segment_windows: false,
-            whole_chunk_bytes: AtomicUsize::new(max_bytes / MIN_WHOLE_CHUNKS_RETAINED),
+            retains_frames: AtomicBool::new(max_bytes > DEFAULT_CHUNK_CACHE_BYTES),
         }
     }
 
@@ -265,11 +267,13 @@ impl LebChunkCache {
         cache
     }
 
-    /// A window saves memory but discards the rest of a frame that had to be
-    /// decompressed completely. Prefer it only when the budget is too small.
-    fn retains_window_of(&self, decoded_bytes: u64) -> bool {
+    /// A frame must be decompressed completely even for one row, so a window
+    /// discards most of that work. Keep the whole frame when the budget can
+    /// hold several decades; indexed images keep their own leased windows.
+    fn keeps_whole_frames(&self) -> bool {
         self.segment_windows
-            && decoded_bytes > self.whole_chunk_bytes.load(Ordering::Relaxed) as u64
+            && self.resources.is_none()
+            && self.retains_frames.load(Ordering::Relaxed)
     }
 
     pub(super) fn word_image_identity(&self) -> Option<std::num::NonZeroU64> {
@@ -373,8 +377,8 @@ impl LebChunkCache {
     pub fn set_byte_budget(&self, max_bytes: usize) {
         let mut inner = self.lock_inner();
         inner.max_bytes = max_bytes;
-        self.whole_chunk_bytes
-            .store(max_bytes / MIN_WHOLE_CHUNKS_RETAINED, Ordering::Relaxed);
+        self.retains_frames
+            .store(max_bytes > DEFAULT_CHUNK_CACHE_BYTES, Ordering::Relaxed);
         if inner.resident_bytes > max_bytes || max_bytes == 0 {
             inner.entries.clear();
             inner.resident_bytes = 0;
@@ -439,9 +443,11 @@ impl LebChunkCache {
         key: CacheKey,
         decode: impl FnOnce() -> Result<TrackedVec<f64>>,
     ) -> Result<Arc<TrackedVec<f64>>> {
-        match self.get_or_decode_storage(key, None, decode)? {
+        match self.get_or_decode_storage(key, None, || decode().map(CachedStorage::dense))? {
             CachedStorage::Dense(words) => Ok(words),
-            CachedStorage::Packed(_) => unreachable!("raw cache entry remains dense"),
+            CachedStorage::Packed(_) | CachedStorage::Frame(_) => {
+                unreachable!("raw cache entry remains dense")
+            }
         }
     }
 
@@ -449,7 +455,7 @@ impl LebChunkCache {
         &self,
         key: CacheKey,
         index: Option<&FileIndex>,
-        decode: impl FnOnce() -> Result<TrackedVec<f64>>,
+        decode: impl FnOnce() -> Result<CachedStorage>,
     ) -> Result<CachedStorage> {
         if let Some(hit) = self.hit(&key) {
             if index.is_some() || matches!(hit, CachedStorage::Dense(_)) {
@@ -476,9 +482,8 @@ impl LebChunkCache {
             let mut inner = self.lock_inner();
             inner.misses = inner.misses.saturating_add(1);
         }
-        let words = decode()?;
-        let size = words.capacity().saturating_mul(std::mem::size_of::<f64>());
-        let shared = CachedStorage::Dense(Arc::new(words));
+        let shared = decode()?;
+        let size = shared.byte_capacity();
         let mut inner = self.lock_inner();
         if inner.max_bytes == 0
             || size > inner.max_bytes
@@ -1506,8 +1511,41 @@ impl FileIndex {
                         offset: 0,
                     })?;
                 let seg_count = chunk.segment_count();
+                if let (Some(memo), Ok(key_idx)) = (
+                    cache.filter(|memo| memo.keeps_whole_frames()),
+                    u32::try_from(chunk_idx),
+                ) {
+                    let decode = || {
+                        let what = format!("LEB2 chunk (body {body_id}, chunk {chunk_idx})");
+                        let expected = reader::checked_chunk_uncompressed_size(
+                            chunk,
+                            entry.degree(),
+                            entry.components(),
+                            &what,
+                        )?;
+                        bytes.check_frame(expected)?;
+                        let compressed =
+                            bytes.blob(chunk.blob_offset(), chunk.compressed_size(), &what)?;
+                        reader::decompress_shuffled_limited(
+                            &compressed,
+                            expected,
+                            seg_count,
+                            entry.degree(),
+                            entry.components(),
+                            bytes.window_limit(),
+                        )
+                        .map(CachedStorage::frame)
+                    };
+                    let key = CacheKey::Frame {
+                        body: body_id,
+                        chunk: key_idx,
+                    };
+                    return memo
+                        .get_or_decode_storage(key, Some(self), decode)?
+                        .with_segment(entry, local, seg_count, body_id, consume);
+                }
                 if let (Some(memo), Ok(key_idx), Some(window)) = (
-                    cache.filter(|memo| memo.retains_window_of(chunk.uncompressed_size())),
+                    cache.filter(|memo| memo.segment_windows),
                     u32::try_from(chunk_idx),
                     coefficient_window(entry, local, seg_count),
                 ) {

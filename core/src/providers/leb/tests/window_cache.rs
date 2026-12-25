@@ -315,3 +315,32 @@ fn window_entries_keep_existing_concurrency_lru_and_live_borrower_bounds() {
     assert_eq!(cache.memory_usage(), before);
     assert_eq!(cache.stats().2, MAX_CACHED_CHUNKS);
 }
+
+#[test]
+fn an_enlarged_budget_keeps_whole_frames_with_identical_rows() {
+    let words: Vec<_> = (0..30_000_u64)
+        .map(|word| f64::from_bits(0x3FE0_1234_5678_9ABC ^ (word * 0x9E37)).to_bits())
+        .collect();
+    let bytes = image(5000, 1, 3, &words);
+    let windowed = LebFile::from_bytes("window.leb2".into(), bytes.clone()).unwrap();
+    let framed = LebFile::from_bytes("frame.leb2".into(), bytes).unwrap();
+    framed
+        .set_chunk_cache_byte_budget(2 * DEFAULT_CHUNK_CACHE_BYTES)
+        .unwrap();
+    for segment in [0, 1, 1364, 1365, 4095, 4999] {
+        let jd = f64::from(segment) + 0.25;
+        let expected = windowed.eval_leb2_body(0, jd).unwrap();
+        let actual = framed.eval_leb2_body(0, jd).unwrap();
+        assert_eq!(bits(&actual.0), bits(&expected.0));
+        assert_eq!(bits(&actual.1), bits(&expected.1));
+    }
+    let cache = framed.chunk_cache().unwrap();
+    assert_eq!(cache.stats(), (5, 1, 1));
+    let inner = cache.lock_inner();
+    assert!(
+        inner
+            .entries
+            .keys()
+            .all(|key| matches!(key, CacheKey::Frame { .. }))
+    );
+}

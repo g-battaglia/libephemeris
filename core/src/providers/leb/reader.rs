@@ -904,6 +904,25 @@ pub(super) fn decompress_body_window_words_limited(
     Ok(words)
 }
 
+/// Assemble one segment's coefficients from validated shuffled frame bytes.
+/// The caller has proved that `decoded` holds `segments` rows of `row.len()`
+/// words and that `segment` is one of them. Bytes carry the payload bits
+/// without floating-point arithmetic, as in the complete reconstruction.
+pub(super) fn assemble_shuffled_row(
+    decoded: &[u8],
+    segments: usize,
+    segment: usize,
+    row: &mut [f64],
+) {
+    let words = segments * row.len();
+    let lanes: [&[u8]; SHUFFLE_LANES] =
+        std::array::from_fn(|lane| &decoded[lane * words..(lane + 1) * words]);
+    for (coefficient, value) in row.iter_mut().enumerate() {
+        let source_word = coefficient * segments + segment;
+        *value = f64::from_le_bytes(lanes.map(|lane| lane[source_word]));
+    }
+}
+
 /// Visit validated shuffled words in their final segment-major order.
 /// The shared decoder has proved exact geometry before this helper is called:
 /// `decoded.len() = segments * coefficients_per_segment * 8`. Thus every
@@ -929,9 +948,29 @@ fn for_each_segment_word(
     }
 }
 
+/// Decode one complete frame, reusing this thread's zstd workspace (about
+/// 100 KiB). Every call starts a new frame, so no frame depends on another;
+/// window limits are never set here because they would outlive the call.
+fn decompress_with_thread_workspace(
+    compressed: &[u8],
+    decoded: &mut Vec<u8>,
+) -> std::io::Result<usize> {
+    thread_local! {
+        static DECODER: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    DECODER.with_borrow_mut(|slot| {
+        let decoder = match slot {
+            Some(decoder) => decoder,
+            None => slot.insert(zstd::bulk::Decompressor::new()?),
+        };
+        decoder.decompress_to_buffer(compressed, decoded)
+    })
+}
+
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
-fn decompress_shuffled_limited(
+pub(super) fn decompress_shuffled_limited(
     compressed: &[u8],
     uncompressed_size: u64,
     segment_count: u32,
@@ -980,25 +1019,23 @@ fn decompress_shuffled_limited(
         && zstd::zstd_safe::find_frame_compressed_size(compressed)
             .is_ok_and(|frame_size| frame_size == compressed.len())
     {
-        let mut decoder = zstd::bulk::Decompressor::new().map_err(|_| Error::LebCorrupt {
-            what: "LEB2 zstd frame".into(),
+        let corrupt = |what: &str| Error::LebCorrupt {
+            what: what.into(),
             offset: 0,
-        })?;
-        if let Some(window) = window_log_max {
-            decoder
-                .window_log_max(window)
-                .map_err(|_| Error::LebCorrupt {
-                    what: "LEB2 zstd window".into(),
-                    offset: 0,
-                })?;
-        }
+        };
         let mut decoded = Vec::with_capacity(limit);
-        decoder
-            .decompress_to_buffer(compressed, &mut decoded)
-            .map_err(|_| Error::LebCorrupt {
-                what: "LEB2 zstd frame".into(),
-                offset: 0,
-            })?;
+        match window_log_max {
+            Some(window) => {
+                let mut decoder =
+                    zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?;
+                decoder
+                    .window_log_max(window)
+                    .map_err(|_| corrupt("LEB2 zstd window"))?;
+                decoder.decompress_to_buffer(compressed, &mut decoded)
+            }
+            None => decompress_with_thread_workspace(compressed, &mut decoded),
+        }
+        .map_err(|_| corrupt("LEB2 zstd frame"))?;
         if decoded.len() != expected_len {
             return Err(Error::LebCorrupt {
                 what: "LEB2 zstd frame".into(),

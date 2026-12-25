@@ -9,6 +9,8 @@ const INLINE_ROW_WORDS: usize = 64;
 pub(super) enum CachedStorage {
     Dense(Arc<TrackedVec<f64>>),
     Packed(Arc<PackedBody>),
+    /// Shuffled frame bytes, exactly as decompressed and validated.
+    Frame(Arc<Vec<u8>>),
 }
 
 #[derive(Debug)]
@@ -22,10 +24,19 @@ impl CachedStorage {
         match self {
             Self::Dense(words) => words.capacity() * std::mem::size_of::<f64>(),
             Self::Packed(words) => words.charged_bytes,
+            Self::Frame(bytes) => bytes.capacity(),
         }
     }
 
-    fn with_segment<R>(
+    pub(super) fn dense(words: TrackedVec<f64>) -> Self {
+        Self::Dense(Arc::new(words))
+    }
+
+    pub(super) fn frame(bytes: Vec<u8>) -> Self {
+        Self::Frame(Arc::new(bytes))
+    }
+
+    pub(super) fn with_segment<R>(
         &self,
         entry: &BodyEntry,
         local_idx: usize,
@@ -58,6 +69,27 @@ impl CachedStorage {
                     })?;
                 owner.words.decode_row(local_idx, selected)?;
                 consume(selected)
+            }
+            Self::Frame(bytes) => {
+                let width = segment_word_range(
+                    bytes.len() / SHUFFLE_LANES,
+                    entry,
+                    local_idx,
+                    buffer_segments,
+                    body_id,
+                )?
+                .len();
+                let mut inline = [0.0; INLINE_ROW_WORDS];
+                let mut wide = Vec::new();
+                let row = match inline.get_mut(..width) {
+                    Some(row) => row,
+                    None => {
+                        wide.resize(width, 0.0);
+                        &mut wide[..]
+                    }
+                };
+                reader::assemble_shuffled_row(bytes, buffer_segments as usize, local_idx, row);
+                consume(row)
             }
         }
     }
@@ -96,6 +128,7 @@ impl LebChunkCache {
         decode: impl FnOnce() -> Result<TrackedVec<f64>>,
         consume: impl FnOnce(&[f64]) -> Result<R>,
     ) -> Result<R> {
+        let decode = || decode().map(CachedStorage::dense);
         self.get_or_decode_storage(CacheKey::Body(key.0, key.1), Some(index), decode)?
             .with_segment(entry, local_idx, buffer_segments, key.0, consume)
     }
