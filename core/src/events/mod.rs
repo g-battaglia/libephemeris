@@ -716,6 +716,27 @@ pub struct LunHowCircumstances {
 // Global eclipse searches and contact mapping
 use crate::constants::{ECL_ALLTYPES_LUNAR, ECL_ANNULAR_TOTAL, ECL_ONE_TRY};
 
+/// Elongation error, degrees, whose Newton step lands within
+/// [`SYZYGY_CONVERGENCE_DEG`]: the relative speed changes by less than
+/// 0.5 degrees/day in a day, so the next error is below 5e-6 degrees.
+const SYZYGY_LAST_STEP_DEG: f64 = 0.05;
+
+/// Whether the syzygy before `now` ended too long ago for its eclipse maximum
+/// to follow `now`, as [`maximum_can_follow_start`] would find after solving it.
+/// The Moon never gains 15 degrees on the Sun in one day.
+fn previous_syzygy_is_early(
+    now: &SunMoonState,
+    target_elongation_deg: f64,
+    search_range_days: f64,
+) -> bool {
+    const FASTEST_ELONGATION_DEG_DAY: f64 = 15.0;
+    const SLACK_DAYS: f64 = 0.01;
+    let elongation =
+        solar_eclipses::fold_180_deg(now.moon_lon_deg - now.sun_lon_deg - target_elongation_deg);
+    // At or before the syzygy, the previous one is a whole lunation away.
+    elongation <= 0.0 || elongation > FASTEST_ELONGATION_DEG_DAY * (search_range_days + SLACK_DAYS)
+}
+
 /// Finite safety backstop for the global eclipse lunation walks, years
 /// The walks stop earlier at
 /// the active ephemeris boundary; this only bounds a never-matching
@@ -974,7 +995,16 @@ pub trait SolarGlobalEphemeris {
     /// Default serving consumes its existing full state. Native public search
     /// overrides this with the one Moon call carrying caller flags plus SPEED.
     fn candidate_moon_longitude_deg(&self, jd_ut: f64) -> Result<f64> {
-        self.sun_moon_state(jd_ut).map(|state| state.moon_lon_deg())
+        if let Some(positions) = self.sun_moon_positions(jd_ut) {
+            return Ok(positions.moon_lon_deg);
+        }
+        Ok(self.sun_moon_state(jd_ut)?.moon_lon_deg)
+    }
+    /// [`Self::sun_moon_state`] with zero rates, for a caller that reads only
+    /// positions. `None` means that the complete state must be asked: always
+    /// for a replaceable provider, and wherever a rate sample could fail.
+    fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
+        None
     }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
@@ -1091,7 +1121,16 @@ pub trait LunarGlobalEphemeris {
     /// public scalar acquisition override this channel; the default preserves
     /// the shared apparent state of existing checked providers.
     fn candidate_moon_longitude_deg(&self, jd_ut: f64) -> Result<f64> {
+        if let Some(positions) = self.sun_moon_positions(jd_ut) {
+            return Ok(positions.moon_lon_deg);
+        }
         Ok(self.sun_moon_state(jd_ut)?.moon_lon_deg)
+    }
+    /// [`Self::sun_moon_state`] with zero rates, for a caller that reads only
+    /// positions. `None` means that the complete state must be asked: always
+    /// for a replaceable provider, and wherever a rate sample could fail.
+    fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
+        None
     }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
@@ -2309,6 +2348,7 @@ pub(crate) use solar_path::{
     SolarPathWidthSource, solar_limit_source_via, solar_path_width_source_via,
 };
 mod solar_local_search;
+use lunar_eclipses::{find_next_syzygy_by_need, find_previous_syzygy_by_need};
 use solar_eclipses::altaz_of_topo_ecliptic_impl;
 pub use solar_eclipses::bisect_sign_change;
 #[cfg(test)]

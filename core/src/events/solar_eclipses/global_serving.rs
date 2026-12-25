@@ -279,6 +279,12 @@ where
         )
     }
 
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
+    }
+
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled
     /// from a kernel, so the sealed LEB branch takes
     /// [`crate::lunar::LunarCoverage::Unenforced`].
@@ -296,7 +302,10 @@ where
 
     /// Fundamental-plane shadow radii `(l1, l2)` in Earth radii
     fn shadow_limits_er(&self, jd_ut: f64) -> Result<(f64, f64)> {
-        let state = self.sun_moon_state(jd_ut)?;
+        let state = match self.sun_moon_positions(jd_ut) {
+            Some(state) => state,
+            None => self.sun_moon_state(jd_ut)?,
+        };
         Ok((
             penumbra_limit_er(state.sun_dist_au(), state.moon_dist_au())?,
             umbra_limit_er(state.sun_dist_au(), state.moon_dist_au())?,

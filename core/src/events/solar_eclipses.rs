@@ -919,7 +919,10 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
                 SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
             )?
         };
-        let state_max = eph.sun_moon_state(jd_max)?;
+        let state_max = match eph.sun_moon_positions(jd_max) {
+            Some(state) => state,
+            None => eph.sun_moon_state(jd_max)?,
+        };
         let gamma_max = eph.gamma_er(jd_max)?;
         let (l1, l2) = eph.shadow_limits_er(jd_max)?;
         let mut where_at_max = |reads_magnitude| eph.where_gate_for(jd_max, reads_magnitude);
@@ -1055,7 +1058,12 @@ pub fn sol_eclipse_when_glob_via(
         for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
             let jd_prev = {
                 let mut state = |jd: f64| eph.sun_moon_state(jd);
-                match find_previous_new_moon(&mut state, jd) {
+                match find_previous_syzygy_by_need(
+                    &mut state,
+                    &mut |jd| eph.sun_moon_positions(jd),
+                    jd,
+                    0.0,
+                ) {
                     Ok(jd_prev) => jd_prev,
                     Err(err) => {
                         if is_ephemeris_boundary(&err) {
@@ -1089,7 +1097,12 @@ pub fn sol_eclipse_when_glob_via(
         });
     }
 
-    if direction == EclipseSearchDirection::Forward {
+    let previous_is_early = || {
+        eph.sun_moon_positions(jd_start).is_some_and(|now| {
+            super::previous_syzygy_is_early(&now, 0.0, SOLAR_MAXIMUM_SEARCH_RANGE_DAYS)
+        })
+    };
+    if direction == EclipseSearchDirection::Forward && !previous_is_early() {
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_new_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
@@ -1127,7 +1140,12 @@ pub fn sol_eclipse_when_glob_via(
     for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
         let jd_new_moon = {
             let mut state = |jd: f64| eph.sun_moon_state(jd);
-            match find_next_new_moon(&mut state, jd) {
+            match find_next_syzygy_by_need(
+                &mut state,
+                &mut |jd| eph.sun_moon_positions(jd),
+                jd,
+                0.0,
+            ) {
                 Ok(jd_new_moon) => jd_new_moon,
                 Err(err) => {
                     if is_ephemeris_boundary(&err) {
@@ -1359,7 +1377,10 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
     jd_full_moon: f64,
     mask: i32,
 ) -> Result<Option<(i32, [f64; 10])>> {
-    let state = eph.sun_moon_state(jd_full_moon)?;
+    let state = match eph.sun_moon_positions(jd_full_moon) {
+        Some(state) => state,
+        None => eph.sun_moon_state(jd_full_moon)?,
+    };
     let node_lon = eph.mean_node_lon_deg(jd_full_moon)?;
     let node_dist = moon_node_distance_deg(node_lon, state.moon_lon_deg)?;
     if node_dist >= LUNAR_NODE_PREFILTER_DEG {

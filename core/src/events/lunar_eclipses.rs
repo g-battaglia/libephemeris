@@ -265,41 +265,14 @@ pub fn find_next_syzygy(
     jd_start: f64,
     target_elongation_deg: f64,
 ) -> Result<f64> {
-    if !jd_start.is_finite() || !target_elongation_deg.is_finite() {
-        return Err(Error::NonFiniteArgument {
-            value: if jd_start.is_finite() {
-                target_elongation_deg
-            } else {
-                jd_start
-            },
-        });
-    }
-    let first = state(jd_start)?;
-    let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
-    let dt = if elongation > 0.0 {
-        (360.0 - elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
-    } else {
-        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
-    };
-    let mut guess = jd_start + dt;
-    for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
-        let at = state(guess)?;
-        let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
-        if diff.abs() < SYZYGY_CONVERGENCE_DEG {
-            return Ok(guess);
-        }
-        let mut rel_speed = at.moon_speed_deg_day - at.sun_speed_deg_day;
-        if rel_speed.abs() < SYZYGY_SPEED_FLOOR_DEG_DAY {
-            rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
-        }
-        guess -= diff / rel_speed;
-    }
-    Ok(guess)
+    find_next_syzygy_by_need(state, &mut |_| None, jd_start, target_elongation_deg)
 }
 
-/// Previous syzygy before `jd_start`.
-pub fn find_previous_syzygy(
+/// [`find_next_syzygy`] with a second reading, `positions`, that omits the
+/// rates and serves the epochs whose rates no step consumes.
+pub(super) fn find_next_syzygy_by_need(
     state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    positions: &mut impl FnMut(f64) -> Option<SunMoonState>,
     jd_start: f64,
     target_elongation_deg: f64,
 ) -> Result<f64> {
@@ -312,15 +285,28 @@ pub fn find_previous_syzygy(
             },
         });
     }
-    let first = state(jd_start)?;
+    let first = match positions(jd_start) {
+        Some(first) => first,
+        None => state(jd_start)?,
+    };
     let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
     let dt = if elongation > 0.0 {
-        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+        (360.0 - elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
     } else {
-        -(360.0 + elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
     };
     let mut guess = jd_start + dt;
+    let mut converges_next = false;
     for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
+        // The converged epoch ends the search before its rates are read.
+        if converges_next
+            && positions(guess).is_some_and(|at| {
+                fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg).abs()
+                    < SYZYGY_CONVERGENCE_DEG
+            })
+        {
+            return Ok(guess);
+        }
         let at = state(guess)?;
         let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
         if diff.abs() < SYZYGY_CONVERGENCE_DEG {
@@ -331,6 +317,70 @@ pub fn find_previous_syzygy(
             rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
         }
         guess -= diff / rel_speed;
+        converges_next = diff.abs() < SYZYGY_LAST_STEP_DEG;
+    }
+    Ok(guess)
+}
+
+/// Previous syzygy before `jd_start`.
+pub fn find_previous_syzygy(
+    state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    jd_start: f64,
+    target_elongation_deg: f64,
+) -> Result<f64> {
+    find_previous_syzygy_by_need(state, &mut |_| None, jd_start, target_elongation_deg)
+}
+
+/// [`find_previous_syzygy`] with a second reading, `positions`, that omits the
+/// rates and serves the epochs whose rates no step consumes.
+pub(super) fn find_previous_syzygy_by_need(
+    state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    positions: &mut impl FnMut(f64) -> Option<SunMoonState>,
+    jd_start: f64,
+    target_elongation_deg: f64,
+) -> Result<f64> {
+    if !jd_start.is_finite() || !target_elongation_deg.is_finite() {
+        return Err(Error::NonFiniteArgument {
+            value: if jd_start.is_finite() {
+                target_elongation_deg
+            } else {
+                jd_start
+            },
+        });
+    }
+    let first = match positions(jd_start) {
+        Some(first) => first,
+        None => state(jd_start)?,
+    };
+    let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
+    let dt = if elongation > 0.0 {
+        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+    } else {
+        -(360.0 + elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+    };
+    let mut guess = jd_start + dt;
+    let mut converges_next = false;
+    for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
+        // The converged epoch ends the search before its rates are read.
+        if converges_next
+            && positions(guess).is_some_and(|at| {
+                fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg).abs()
+                    < SYZYGY_CONVERGENCE_DEG
+            })
+        {
+            return Ok(guess);
+        }
+        let at = state(guess)?;
+        let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
+        if diff.abs() < SYZYGY_CONVERGENCE_DEG {
+            return Ok(guess);
+        }
+        let mut rel_speed = at.moon_speed_deg_day - at.sun_speed_deg_day;
+        if rel_speed.abs() < SYZYGY_SPEED_FLOOR_DEG_DAY {
+            rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
+        }
+        guess -= diff / rel_speed;
+        converges_next = diff.abs() < SYZYGY_LAST_STEP_DEG;
     }
     Ok(guess)
 }
@@ -744,7 +794,12 @@ pub fn lun_eclipse_when_via(
     }
     let mask = normalize_lunar_filter_mask(mask)?;
 
-    if !backwards {
+    let previous_is_early = || {
+        eph.sun_moon_positions(jd_start).is_some_and(|now| {
+            super::previous_syzygy_is_early(&now, 180.0, super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS)
+        })
+    };
+    if !backwards && !previous_is_early() {
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_full_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
@@ -782,10 +837,11 @@ pub fn lun_eclipse_when_via(
     for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
         let jd_full_moon = {
             let mut state = |jd: f64| eph.sun_moon_state(jd);
+            let mut positions = |jd: f64| eph.sun_moon_positions(jd);
             let found = if backwards {
-                find_previous_full_moon(&mut state, jd)
+                find_previous_syzygy_by_need(&mut state, &mut positions, jd, 180.0)
             } else {
-                find_next_full_moon(&mut state, jd)
+                find_next_syzygy_by_need(&mut state, &mut positions, jd, 180.0)
             };
             match found {
                 Ok(jd_full_moon) => jd_full_moon,
@@ -1505,6 +1561,12 @@ where
         )
     }
 
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
+    }
+
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled
     /// from a kernel, so the sealed LEB branch takes
     /// [`crate::lunar::LunarCoverage::Unenforced`].
@@ -2010,6 +2072,12 @@ where
         SunMoonState::try_new(
             sun[0], sun[1], sun[2], sun[3], moon[0], moon[1], moon[2], moon[3],
         )
+    }
+
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
     }
 
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled

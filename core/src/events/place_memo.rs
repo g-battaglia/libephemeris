@@ -78,6 +78,30 @@ impl PlaceMemo {
         self.geocentric(serving, jd_tt, body_id, calc_flags)
     }
 
+    /// Apparent ecliptic Sun and Moon with zero rates, or `None` where only the
+    /// complete request is known to give the same outcome.
+    pub(super) fn sun_moon_positions<P: StateProvider>(
+        &self,
+        serving: &SealedServing<'_, P>,
+        jd_tt: f64,
+        calc_flags: i32,
+    ) -> Option<SunMoonState> {
+        use crate::constants::{FLG_SPEED, MOON, SUN};
+        if !self.rate_samples_cannot_fail(serving, jd_tt) {
+            return None;
+        }
+        let position = |body: i32| {
+            let flags = crate::positions::position_only_flags(serving, jd_tt, body, calc_flags);
+            if flags & FLG_SPEED != 0 {
+                return None;
+            }
+            self.geocentric(serving, jd_tt, body, flags).ok()
+        };
+        let (sun, _) = position(SUN)?;
+        let (moon, _) = position(MOON)?;
+        SunMoonState::try_new(sun[0], sun[1], sun[2], 0.0, moon[0], moon[1], moon[2], 0.0).ok()
+    }
+
     /// Whether the immutable serving has nutation throughout one day
     /// around `jd_tt`.
     /// Stored nutation is one contiguous span, so two served epochs vouch for
