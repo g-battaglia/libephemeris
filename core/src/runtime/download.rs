@@ -550,7 +550,7 @@ pub fn dest_path_for(data_dir: &Path, entry: &AssetEntry) -> PathBuf {
     }
 }
 
-/// SHA-256 of a local file as 64 lowercase hex digits, streamed in 1 MiB
+/// SHA-256 of a local file as 64 lowercase hex digits, streamed in 64 KiB
 /// blocks. A plain `io::Result`: hashing is
 /// a local filesystem read, not a protocol outcome.
 pub fn file_sha256(path: &Path) -> std::io::Result<String> {
@@ -559,7 +559,7 @@ pub fn file_sha256(path: &Path) -> std::io::Result<String> {
     let mut advice = crate::leb::HashCacheAdvice::new(&file);
     let mut consumed = 0;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 1024 * 1024];
+    let mut buf = [0u8; 64 * 1024];
     loop {
         let n = input.read(&mut buf)?;
         if n == 0 {
