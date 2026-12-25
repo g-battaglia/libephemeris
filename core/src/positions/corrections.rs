@@ -393,11 +393,17 @@ pub fn vondrak_mean_obliquity_rad(jd_tt: f64) -> Result<f64> {
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
-    let e = ecliptic_pole_vondrak(jd_tt);
-    let q = equator_pole_vondrak(jd_tt);
+    Ok(mean_obliquity_between_poles_rad(
+        ecliptic_pole_vondrak(jd_tt),
+        equator_pole_vondrak(jd_tt),
+    ))
+}
+
+/// Mean obliquity in radians from already evaluated Vondrák poles.
+pub(crate) fn mean_obliquity_between_poles_rad(e: [f64; 3], q: [f64; 3]) -> f64 {
     // Bound the direction cosine to the domain of acos despite roundoff.
     let d = (e[0] * q[0] + e[1] * q[1] + e[2] * q[2]).clamp(-1.0, 1.0);
-    Ok(d.acos())
+    d.acos()
 }
 
 /// Mean obliquity in radians from Vondrák poles at TT centuries from J2000.

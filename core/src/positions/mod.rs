@@ -1863,6 +1863,7 @@ pub use corrections::icrs_to_ecl_j2000_matrix;
 pub use corrections::is_topo_noop_point;
 pub use corrections::mat3_mul;
 pub use corrections::mat3_vec3;
+pub(crate) use corrections::mean_obliquity_between_poles_rad;
 pub use corrections::mean_obliquity_iau2006_deg;
 pub use corrections::nutation_matrix;
 pub use corrections::nutation_rate_deg_day;

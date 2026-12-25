@@ -14,6 +14,7 @@ use crate::positions::{
     ecliptic_pole_vondrak, equator_pole_vondrak,
 };
 use std::f64::consts::{PI, TAU};
+use std::sync::LazyLock;
 
 use super::canonical_sidereal_table::{CIO_S, GAUSS16, NODE_START_CENTURIES, NODE_STEP_CENTURIES};
 
@@ -55,6 +56,19 @@ pub(super) fn mean_degrees(jd_ut1: f64, jd_tt: f64) -> Result<f64> {
     mean_with_rule(jd_ut1, jd_tt, &GAUSS16)
 }
 
+/// [`mean_degrees`] for a caller which already evaluated both Vondrák poles
+/// at the same `jd_tt`.
+pub(super) fn mean_degrees_from_poles(
+    jd_ut1: f64,
+    jd_tt: f64,
+    equator_pole: [f64; 3],
+    ecliptic_pole: [f64; 3],
+) -> Result<f64> {
+    mean_with_phase(jd_ut1, jd_tt, &GAUSS16, || {
+        equinox_phase_from_poles(equator_pole, ecliptic_pole)
+    })
+}
+
 /// The same mean angle using the fixed 32-point correction rule.
 ///
 /// This independent-order comparison is a numerical control, not a
@@ -65,9 +79,21 @@ pub(super) fn mean_degrees_order32(jd_ut1: f64, jd_tt: f64) -> Result<f64> {
 }
 
 fn mean_with_rule(jd_ut1: f64, jd_tt: f64, rule: &[(f64, f64)]) -> Result<f64> {
+    mean_with_phase(jd_ut1, jd_tt, rule, || equinox_phase(jd_tt))
+}
+
+/// Equinox phase at J2000, evaluated once with the platform's own functions.
+static J2000_EQUINOX_PHASE: LazyLock<f64> = LazyLock::new(|| equinox_phase(J2000));
+
+fn mean_with_phase(
+    jd_ut1: f64,
+    jd_tt: f64,
+    rule: &[(f64, f64)],
+    phase: impl FnOnce() -> f64,
+) -> Result<f64> {
     let era = earth_rotation_angle_rad(jd_ut1)?;
     let t = (jd_tt - J2000) / DAYS_PER_CENTURY;
-    let relative_eo = locator(t, rule) - (equinox_phase(jd_tt) - equinox_phase(J2000));
+    let relative_eo = locator(t, rule) - (phase() - *J2000_EQUINOX_PHASE);
     let datum = (J2000_DATUM_ARCSEC + LINEAR_CORRECTION_ARCSEC * t) * ARCSEC_TO_RAD;
     let degrees = ((era - relative_eo + datum) * (180.0 / PI)).rem_euclid(360.0);
     // Rust's remainder can retain -0; callers receive the usual canonical zero.
@@ -94,6 +120,17 @@ fn locator(t: f64, rule: &[(f64, f64)]) -> f64 {
     CIO_S[index] + half * correction
 }
 
+/// Angular frequencies of the equator series, in radians per TT century.
+const EQUATOR_FREQUENCIES: [f64; VONDRAK_XYPER_PERIODS.len()] = {
+    let mut frequencies = [0.0; VONDRAK_XYPER_PERIODS.len()];
+    let mut i = 0;
+    while i < frequencies.len() {
+        frequencies[i] = TAU / VONDRAK_XYPER_PERIODS[i];
+        i += 1;
+    }
+    frequencies
+};
+
 /// Values and analytic first derivatives in radians per TT century.
 ///
 /// Coefficients and summation order are those of the engine's published
@@ -104,7 +141,7 @@ fn equator_xy_and_rate(t: f64) -> (f64, f64, f64, f64) {
     for i in 0..VONDRAK_XYPER_PERIODS.len() {
         let angle = TAU * t / VONDRAK_XYPER_PERIODS[i];
         let (s, c) = angle.sin_cos();
-        let frequency = TAU / VONDRAK_XYPER_PERIODS[i];
+        let frequency = EQUATOR_FREQUENCIES[i];
         x += c * VONDRAK_XYPER_X_COS[i] + s * VONDRAK_XYPER_X_SIN[i];
         y += c * VONDRAK_XYPER_Y_COS[i] + s * VONDRAK_XYPER_Y_SIN[i];
         dx += frequency * (-s * VONDRAK_XYPER_X_COS[i] + c * VONDRAK_XYPER_X_SIN[i]);
@@ -159,8 +196,12 @@ fn unit(v: [f64; 3]) -> [f64; 3] {
 }
 
 fn equinox_phase(jd_tt: f64) -> f64 {
-    let q = unit(equator_pole_vondrak(jd_tt));
-    let e = unit(ecliptic_pole_vondrak(jd_tt));
+    equinox_phase_from_poles(equator_pole_vondrak(jd_tt), ecliptic_pole_vondrak(jd_tt))
+}
+
+fn equinox_phase_from_poles(equator_pole: [f64; 3], ecliptic_pole: [f64; 3]) -> f64 {
+    let q = unit(equator_pole);
+    let e = unit(ecliptic_pole);
     let x = unit(cross(q, e));
     let y = cross(q, x);
     let denominator = 1.0 + q[2];
@@ -189,6 +230,27 @@ mod tests {
             assert_eq!(x.to_bits(), q[0].to_bits());
             assert_eq!(y.to_bits(), q[1].to_bits());
         }
+    }
+
+    #[test]
+    fn supplied_poles_keep_every_mean_angle_word() {
+        for t in [-2000.0, -20.0, -1.0, -0.25, 0.0, 0.26, 3.0, 2000.0] {
+            let tt = J2000 + t * DAYS_PER_CENTURY;
+            for ut1 in [tt, tt - 0.0008, tt + 0.3] {
+                let shared = mean_degrees_from_poles(
+                    ut1,
+                    tt,
+                    equator_pole_vondrak(tt),
+                    ecliptic_pole_vondrak(tt),
+                );
+                let separate = mean_degrees(ut1, tt);
+                assert_eq!(shared.unwrap().to_bits(), separate.unwrap().to_bits());
+            }
+        }
+        assert_eq!(
+            J2000_EQUINOX_PHASE.to_bits(),
+            equinox_phase(J2000).to_bits()
+        );
     }
 
     #[test]
