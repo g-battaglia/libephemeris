@@ -2545,7 +2545,9 @@ mod paired_argument_tests {
 
     #[test]
     fn small_quotient_remainder_equals_the_ieee_remainder() {
-        for quotient in (0..200).chain([1 << 20, (1 << 45) + 1, (1 << 52) - 1, 1 << 52, 1 << 54]) {
+        for quotient in
+            (0..200_u64).chain([1 << 20, (1 << 45) + 1, (1 << 52) - 1, 1 << 52, 1 << 54])
+        {
             let multiple = quotient as f64 * D2PI;
             for magnitude in [
                 multiple.next_down().max(0.0),
