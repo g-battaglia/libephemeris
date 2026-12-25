@@ -3115,6 +3115,22 @@ impl<P: StateProvider> SealedServing<'_, P> {
         Ok(state)
     }
 
+    /// Earth acceleration at the observation epoch, shared like
+    /// [`Self::support_state`]. A provider without one is asked every time.
+    fn earth_acceleration(&self, jd_tt: f64) -> Result<Option<[f64; 3]>> {
+        let key = self
+            .owned_apparent_id
+            .map(|producer| [producer.get(), jd_tt.to_bits()]);
+        if let Some(acceleration) = key.and_then(crate::pure_cache::earth_acceleration) {
+            return Ok(Some(acceleration));
+        }
+        let acceleration = self.provider.geometric_acceleration_tt(EARTH, jd_tt)?;
+        if let (Some(key), Some(acceleration)) = (key, acceleration) {
+            crate::pure_cache::retain_earth_acceleration(key, acceleration);
+        }
+        Ok(acceleration)
+    }
+
     /// Physical vector geometry at an original observation TT, in ecliptic
     /// degrees and AU with degree/day and AU/day rates. The observing center
     /// is evaluated before the target, while scalar stored-position entries
@@ -3712,7 +3728,7 @@ fn serving_position_core_recorded<P: StateProvider>(
             && serving.rate_policy != RatePolicy::Sampled
             && serving.provider.has_analytic_kinematics()
         {
-            serving.provider.geometric_acceleration_tt(EARTH, jd_tt)?
+            serving.earth_acceleration(jd_tt)?
         } else {
             None
         };
@@ -3726,7 +3742,15 @@ fn serving_position_core_recorded<P: StateProvider>(
             stencil: &stencil_center,
         };
         let motion = if let Some(acceleration) = acceleration {
-            let source = super::state_reads::ProviderReads::new(serving.provider);
+            let observation = match obs_split {
+                Some((hi, lo)) => TwoPartEpoch { hi, lo },
+                None => TwoPartEpoch::split(jd_tt)?,
+            };
+            let source = super::state_reads::ProviderReads::sharing_observation(
+                serving.provider,
+                serving.owned_apparent_id,
+                observation,
+            );
             Some(rates::analytic_apparent_motion(
                 &source,
                 &rate_observation,

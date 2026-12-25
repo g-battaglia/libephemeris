@@ -89,7 +89,7 @@ const BLOCKS: usize = 432;
 const ENTRIES: usize = 384;
 const BUCKETS: usize = 1024;
 const MASK: usize = BUCKETS - 1;
-const DOMAINS: usize = 14;
+const DOMAINS: usize = 16;
 const NONE: u16 = u16::MAX;
 
 /// Each domain has one fixed codec and the original independent entry limit.
@@ -111,6 +111,8 @@ enum Kind {
     NutationRates,
     KeplerianPlace,
     ObservedEarth,
+    SupportWords,
+    EarthAcceleration,
 }
 
 impl Kind {
@@ -122,11 +124,14 @@ impl Kind {
         match self {
             Self::Frame => 3,
             Self::OwnedApparent => 9,
-            Self::RawWord => 4,
+            Self::RawWord | Self::SupportWords => 4,
             Self::FrameRate | Self::AnalyticFrame => 6,
             Self::Houses => 5,
             Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 1,
-            Self::TerrestrialRotation | Self::EclipticOfDate | Self::ObservedEarth => 2,
+            Self::TerrestrialRotation
+            | Self::EclipticOfDate
+            | Self::ObservedEarth
+            | Self::EarthAcceleration => 2,
             Self::SupportState | Self::KeplerianPlace => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
@@ -136,14 +141,14 @@ impl Kind {
         match self {
             Self::Frame => 49,
             Self::OwnedApparent => 15,
-            Self::RawWord => 12,
+            Self::RawWord | Self::SupportWords => 12,
             Self::FrameRate => 18,
             Self::AnalyticFrame => 36,
             Self::Houses => 20,
             Self::ReferenceNutation | Self::ErfaNutation | Self::NutationRates => 2,
             Self::TerrestrialRotation | Self::EclipticOfDate => 9,
             Self::SupportState => 7,
-            Self::KeplerianPlace | Self::ObservedEarth => 3,
+            Self::KeplerianPlace | Self::ObservedEarth | Self::EarthAcceleration => 3,
             Self::Empty => unreachable!("empty numerical descriptor"),
         }
     }
@@ -155,10 +160,16 @@ impl Kind {
     fn limit(self) -> u16 {
         match self {
             Self::Frame => 31,
-            Self::RawWord | Self::TerrestrialRotation | Self::KeplerianPlace => 64,
+            Self::RawWord
+            | Self::TerrestrialRotation
+            | Self::KeplerianPlace
+            | Self::SupportWords => 64,
             Self::SupportState => 96,
             Self::FrameRate | Self::AnalyticFrame => 16,
-            Self::EclipticOfDate | Self::NutationRates | Self::ObservedEarth => 32,
+            Self::EclipticOfDate
+            | Self::NutationRates
+            | Self::ObservedEarth
+            | Self::EarthAcceleration => 32,
             Self::Houses | Self::ReferenceNutation | Self::ErfaNutation => 128,
             // Only this domain may use otherwise unoccupied global capacity.
             Self::OwnedApparent => ENTRIES as u16,
@@ -700,6 +711,34 @@ pub(crate) fn retain_observed_earth(key: [u64; 2], earth: [f64; 3]) {
     with_cache(|cache| cache.insert(Kind::ObservedEarth, &key, &words));
 }
 
+/// Compensated state of the Earth or a deflector at the observation epoch.
+/// The key is `[session producer, body, TT high word, TT low word]`.
+pub(crate) fn support_words(key: [u64; 4]) -> Option<CartesianWordParts> {
+    let mut words = [0; 12];
+    with_cache(|cache| cache.get(Kind::SupportWords, &key, &mut words))
+        .then(|| raw_from_words(words))
+}
+
+/// Retain only words that the immutable producer has already served.
+pub(crate) fn retain_support_words(key: [u64; 4], value: CartesianWordParts) {
+    let words = raw_words(value);
+    with_cache(|cache| cache.insert(Kind::SupportWords, &key, &words));
+}
+
+/// Barycentric Earth acceleration in AU/day². The key is
+/// `[session producer, TT day]`.
+pub(crate) fn earth_acceleration(key: [u64; 2]) -> Option<[f64; 3]> {
+    let mut words = [0; 3];
+    with_cache(|cache| cache.get(Kind::EarthAcceleration, &key, &mut words))
+        .then(|| words.map(f64::from_bits))
+}
+
+/// Retain only an acceleration that the immutable producer has already served.
+pub(crate) fn retain_earth_acceleration(key: [u64; 2], value: [f64; 3]) {
+    let words = value.map(f64::to_bits);
+    with_cache(|cache| cache.insert(Kind::EarthAcceleration, &key, &words));
+}
+
 /// Observation-epoch state of an observer or deflector shared by many targets.
 /// The key is `[session producer, body, TT]`; callers own the word layout.
 pub(crate) fn support_state(key: [u64; 3]) -> Option<[u64; 7]> {
@@ -787,6 +826,8 @@ mod test_support {
             Kind::NutationRates,
             Kind::KeplerianPlace,
             Kind::ObservedEarth,
+            Kind::SupportWords,
+            Kind::EarthAcceleration,
         ] {
             let domain = kind.index();
             assert!(counts[domain] <= kind.limit());
@@ -1236,6 +1277,8 @@ mod raw_word_retention_tests {
             (Kind::NutationRates, 32),
             (Kind::KeplerianPlace, 64),
             (Kind::ObservedEarth, 32),
+            (Kind::SupportWords, 64),
+            (Kind::EarthAcceleration, 32),
         ] {
             let mut cache = PureCache::new();
             assert_eq!(kind.limit(), limit);
