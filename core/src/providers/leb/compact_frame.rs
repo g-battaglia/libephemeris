@@ -5,7 +5,7 @@
 //! repeat one byte. Keeping the byte once instead of the run takes about 28%
 //! of the bundled image's decoded size, and a row reads only varying runs.
 
-use super::SHUFFLE_LANES;
+use super::{Result, SHUFFLE_LANES, resources::Reservation};
 
 /// One coefficient of every segment: the lanes shared by all segments, and
 /// which lanes (bit = byte index of the little-endian word) vary instead.
@@ -21,6 +21,8 @@ pub(super) struct CompactFrame {
     /// Varying runs only, `segments` bytes each, by column and then by lane.
     runs: Box<[u8]>,
     segments: usize,
+    /// Working lease of an indexed image, released by the last reader.
+    _allocation: Option<Reservation>,
 }
 
 impl CompactFrame {
@@ -70,7 +72,17 @@ impl CompactFrame {
             columns,
             runs: runs.into_boxed_slice(),
             segments,
+            _allocation: None,
         })
+    }
+
+    /// Reduce a decode reservation to the bytes this frame keeps alive.
+    pub(super) fn holding(mut self, decode_lease: Option<Reservation>) -> Result<Self> {
+        let kept_bytes = self.heap_bytes();
+        self._allocation = decode_lease
+            .map(|lease| lease.retain(kept_bytes))
+            .transpose()?;
+        Ok(self)
     }
 
     pub(super) fn heap_bytes(&self) -> usize {

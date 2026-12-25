@@ -223,9 +223,12 @@ impl LebChunkCache {
         let Ok(mut inner) = self.inner.try_lock() else {
             return false;
         };
-        inner.resident_bytes > requesting_bytes && inner.evict_oldest_matching(|storage| {
-            matches!(storage, CachedStorage::Dense(words) if Arc::strong_count(words) == 1)
-        })
+        inner.resident_bytes > requesting_bytes
+            && inner.evict_oldest_matching(|storage| match storage {
+                CachedStorage::Dense(words) => Arc::strong_count(words) == 1,
+                CachedStorage::Frame(frame) => Arc::strong_count(frame) == 1,
+                CachedStorage::Packed(_) => false,
+            })
     }
 
     /// Empty cache with [`DEFAULT_CHUNK_CACHE_BYTES`] retained-coefficient budget.
@@ -269,10 +272,14 @@ impl LebChunkCache {
 
     /// A frame must be decompressed completely even for one row, so a window
     /// discards most of that work. Keep the whole frame when the budget can
-    /// hold several decades; indexed images keep their own leased windows.
+    /// hold several decades. An indexed image also needs a working budget in
+    /// which retained frames can never make a later admitted decode fail.
     fn keeps_whole_frames(&self) -> bool {
         self.segment_windows
-            && self.resources.is_none()
+            && self
+                .resources
+                .as_ref()
+                .is_none_or(|resources| resources.limits.fits_retained_and_decoding())
             && self.retains_frames.load(Ordering::Relaxed)
     }
 
@@ -1524,17 +1531,20 @@ impl FileIndex {
                             &what,
                         )?;
                         bytes.check_frame(expected)?;
+                        let decode_lease =
+                            bytes.reserve_decode(expected, chunk.compressed_size())?;
                         let compressed =
                             bytes.blob(chunk.blob_offset(), chunk.compressed_size(), &what)?;
-                        reader::decompress_compact_frame(
+                        let frame = reader::decompress_compact_frame(
                             &compressed,
                             expected,
                             seg_count,
                             entry.degree(),
                             entry.components(),
                             bytes.window_limit(),
-                        )
-                        .map(CachedStorage::frame)
+                        )?;
+                        drop(compressed);
+                        frame.holding(decode_lease).map(CachedStorage::frame)
                     };
                     let key = CacheKey::Frame {
                         body: body_id,

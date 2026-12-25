@@ -964,22 +964,43 @@ fn for_each_segment_word(
 }
 
 /// Decode one complete frame, reusing this thread's zstd workspace (about
-/// 100 KiB). Every call starts a new frame, so no frame depends on another;
-/// window limits are never set here because they would outlive the call.
+/// 100 KiB). Every call starts a new frame, so no frame depends on another.
+/// A window limit outlives its call, so limited decodes use a second
+/// workspace and set their own limit every time.
 fn decompress_with_thread_workspace(
     compressed: &[u8],
     decoded: &mut Vec<u8>,
-) -> std::io::Result<usize> {
+    window_log_max: Option<u32>,
+) -> Result<()> {
+    type Workspace = std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>>;
     thread_local! {
-        static DECODER: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
-            const { std::cell::RefCell::new(None) };
+        static UNLIMITED: Workspace = const { std::cell::RefCell::new(None) };
+        static LIMITED: Workspace = const { std::cell::RefCell::new(None) };
     }
-    DECODER.with_borrow_mut(|slot| {
+    let corrupt = |what: &str| Error::LebCorrupt {
+        what: what.into(),
+        offset: 0,
+    };
+    let workspace = if window_log_max.is_some() {
+        &LIMITED
+    } else {
+        &UNLIMITED
+    };
+    workspace.with_borrow_mut(|slot| {
         let decoder = match slot {
             Some(decoder) => decoder,
-            None => slot.insert(zstd::bulk::Decompressor::new()?),
+            None => slot
+                .insert(zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?),
         };
-        decoder.decompress_to_buffer(compressed, decoded)
+        if let Some(window) = window_log_max {
+            decoder
+                .window_log_max(window)
+                .map_err(|_| corrupt("LEB2 zstd window"))?;
+        }
+        decoder
+            .decompress_to_buffer(compressed, decoded)
+            .map(|_| ())
+            .map_err(|_| corrupt("LEB2 zstd frame"))
     })
 }
 
@@ -1056,23 +1077,8 @@ fn decompress_shuffled_into(
         && zstd::zstd_safe::find_frame_compressed_size(compressed)
             .is_ok_and(|frame_size| frame_size == compressed.len())
     {
-        let corrupt = |what: &str| Error::LebCorrupt {
-            what: what.into(),
-            offset: 0,
-        };
         decoded.reserve_exact(limit);
-        match window_log_max {
-            Some(window) => {
-                let mut decoder =
-                    zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?;
-                decoder
-                    .window_log_max(window)
-                    .map_err(|_| corrupt("LEB2 zstd window"))?;
-                decoder.decompress_to_buffer(compressed, &mut decoded)
-            }
-            None => decompress_with_thread_workspace(compressed, &mut decoded),
-        }
-        .map_err(|_| corrupt("LEB2 zstd frame"))?;
+        decompress_with_thread_workspace(compressed, &mut decoded, window_log_max)?;
         if decoded.len() != expected_len {
             return Err(Error::LebCorrupt {
                 what: "LEB2 zstd frame".into(),

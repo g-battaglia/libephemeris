@@ -46,6 +46,22 @@ impl Default for IndexedLimits {
     }
 }
 
+impl IndexedLimits {
+    /// Whether a full retained cache leaves room for the largest decode
+    /// reservation these limits admit (see `LebSource::reserve_decode`).
+    pub(super) fn fits_retained_and_decoding(&self) -> bool {
+        let largest_decode = self
+            .frame_bytes
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(self.compressed_bytes))
+            .and_then(|bytes| bytes.checked_add(1usize.checked_shl(self.window_log_max)?))
+            .and_then(|bytes| bytes.checked_add(1));
+        largest_decode
+            .and_then(|bytes| bytes.checked_add(self.cache_bytes))
+            .is_some_and(|bytes| bytes <= self.working_bytes)
+    }
+}
+
 /// Storage policy for future LEB file acquisitions. Existing explicitly
 /// attached images and already acquired Session snapshots are never reopened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
