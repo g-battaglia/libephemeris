@@ -904,23 +904,38 @@ pub(super) fn decompress_body_window_words_limited(
     Ok(words)
 }
 
-/// Assemble one segment's coefficients from validated shuffled frame bytes.
-/// The caller has proved that `decoded` holds `segments` rows of `row.len()`
-/// words and that `segment` is one of them. Bytes carry the payload bits
-/// without floating-point arithmetic, as in the complete reconstruction.
-pub(super) fn assemble_shuffled_row(
-    decoded: &[u8],
-    segments: usize,
-    segment: usize,
-    row: &mut [f64],
-) {
-    let words = segments * row.len();
-    let lanes: [&[u8]; SHUFFLE_LANES] =
-        std::array::from_fn(|lane| &decoded[lane * words..(lane + 1) * words]);
-    for (coefficient, value) in row.iter_mut().enumerate() {
-        let source_word = coefficient * segments + segment;
-        *value = f64::from_le_bytes(lanes.map(|lane| lane[source_word]));
+/// Decompress and validate one frame, then retain only its varying bytes.
+/// The complete shuffled bytes live in a buffer reused by this thread, so a
+/// fresh date does not map and unmap a few hundred KiB for every chunk.
+pub(super) fn decompress_compact_frame(
+    compressed: &[u8],
+    uncompressed_size: u64,
+    segment_count: u32,
+    degree: u32,
+    components: u32,
+    window_log_max: Option<u32>,
+) -> Result<compact_frame::CompactFrame> {
+    const MAX_REUSED_BYTES: usize = 512 * 1024;
+    thread_local! {
+        static SHUFFLED: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
     }
+    let decoded = decompress_shuffled_into(
+        compressed,
+        uncompressed_size,
+        segment_count,
+        degree,
+        components,
+        window_log_max,
+        SHUFFLED.take(),
+    )?;
+    let frame = compact_frame::CompactFrame::new(&decoded, segment_count as usize);
+    if decoded.capacity() <= MAX_REUSED_BYTES {
+        SHUFFLED.set(decoded);
+    }
+    frame.ok_or_else(|| Error::LebCorrupt {
+        what: "LEB2 coefficient blob".into(),
+        offset: 0,
+    })
 }
 
 /// Visit validated shuffled words in their final segment-major order.
@@ -970,7 +985,7 @@ fn decompress_with_thread_workspace(
 
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
-pub(super) fn decompress_shuffled_limited(
+fn decompress_shuffled_limited(
     compressed: &[u8],
     uncompressed_size: u64,
     segment_count: u32,
@@ -978,6 +993,28 @@ pub(super) fn decompress_shuffled_limited(
     components: u32,
     window_log_max: Option<u32>,
 ) -> Result<Vec<u8>> {
+    decompress_shuffled_into(
+        compressed,
+        uncompressed_size,
+        segment_count,
+        degree,
+        components,
+        window_log_max,
+        Vec::new(),
+    )
+}
+
+/// The same decode into the caller's buffer, whose previous bytes are dropped.
+fn decompress_shuffled_into(
+    compressed: &[u8],
+    uncompressed_size: u64,
+    segment_count: u32,
+    degree: u32,
+    components: u32,
+    window_log_max: Option<u32>,
+    mut decoded: Vec<u8>,
+) -> Result<Vec<u8>> {
+    decoded.clear();
     const WHAT: &str = "LEB2 coefficient blob";
     let expected = coeff_bytes(segment_count, degree, components, WHAT, 0)?;
     if uncompressed_size != expected {
@@ -1023,7 +1060,7 @@ pub(super) fn decompress_shuffled_limited(
             what: what.into(),
             offset: 0,
         };
-        let mut decoded = Vec::with_capacity(limit);
+        decoded.reserve_exact(limit);
         match window_log_max {
             Some(window) => {
                 let mut decoder =
@@ -1059,11 +1096,9 @@ pub(super) fn decompress_shuffled_limited(
     // On this streaming path, only an admitted positional frame may reserve
     // its complete output. Larger unrestricted slice inputs keep incremental
     // growth, so forged geometry cannot trigger a huge eager allocation.
-    let mut decoded = if window_log_max.is_some() {
-        Vec::with_capacity(limit)
-    } else {
-        Vec::new()
-    };
+    if window_log_max.is_some() {
+        decoded.reserve_exact(limit);
+    }
     {
         use std::io::Read as _;
         let mut capped = (&mut decoder).take(limit as u64);

@@ -1,6 +1,7 @@
 //! Optional lossless compaction of the first byte-pressure LRU victim only.
 
 use super::*;
+use crate::leb::compact_frame::CompactFrame;
 use crate::leb::packing::PackedWords;
 
 const INLINE_ROW_WORDS: usize = 64;
@@ -9,8 +10,8 @@ const INLINE_ROW_WORDS: usize = 64;
 pub(super) enum CachedStorage {
     Dense(Arc<TrackedVec<f64>>),
     Packed(Arc<PackedBody>),
-    /// Shuffled frame bytes, exactly as decompressed and validated.
-    Frame(Arc<Vec<u8>>),
+    /// A complete validated frame without its repeated bytes.
+    Frame(Arc<CompactFrame>),
 }
 
 #[derive(Debug)]
@@ -24,7 +25,7 @@ impl CachedStorage {
         match self {
             Self::Dense(words) => words.capacity() * std::mem::size_of::<f64>(),
             Self::Packed(words) => words.charged_bytes,
-            Self::Frame(bytes) => bytes.capacity(),
+            Self::Frame(frame) => frame.heap_bytes(),
         }
     }
 
@@ -32,8 +33,8 @@ impl CachedStorage {
         Self::Dense(Arc::new(words))
     }
 
-    pub(super) fn frame(bytes: Vec<u8>) -> Self {
-        Self::Frame(Arc::new(bytes))
+    pub(super) fn frame(frame: CompactFrame) -> Self {
+        Self::Frame(Arc::new(frame))
     }
 
     pub(super) fn with_segment<R>(
@@ -70,9 +71,9 @@ impl CachedStorage {
                 owner.words.decode_row(local_idx, selected)?;
                 consume(selected)
             }
-            Self::Frame(bytes) => {
+            Self::Frame(frame) => {
                 let width = segment_word_range(
-                    bytes.len() / SHUFFLE_LANES,
+                    frame.word_count(),
                     entry,
                     local_idx,
                     buffer_segments,
@@ -88,7 +89,7 @@ impl CachedStorage {
                         &mut wide[..]
                     }
                 };
-                reader::assemble_shuffled_row(bytes, buffer_segments as usize, local_idx, row);
+                frame.assemble_row(local_idx, row);
                 consume(row)
             }
         }

@@ -150,7 +150,7 @@ pub(super) enum CacheKey {
         offset: usize,
         bytes: usize,
     },
-    /// A complete chunk in the byte order the frame decompresses to.
+    /// A complete chunk retained without its repeated bytes.
     Frame {
         body: i32,
         chunk: u32,
@@ -1526,7 +1526,7 @@ impl FileIndex {
                         bytes.check_frame(expected)?;
                         let compressed =
                             bytes.blob(chunk.blob_offset(), chunk.compressed_size(), &what)?;
-                        reader::decompress_shuffled_limited(
+                        reader::decompress_compact_frame(
                             &compressed,
                             expected,
                             seg_count,

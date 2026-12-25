@@ -71,6 +71,7 @@ use crate::types::{NormalizedTime, TwoPartEpoch};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod compact_frame;
 mod convert;
 pub(crate) use convert::validate_leb2_conversion_target;
 pub use convert::{Leb2ConversionReport, Leb2ConvertOptions, convert_leb1_to_leb2};
