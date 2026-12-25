@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Remove work that was computed and then discarded or repeated in positions,
+  houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
+  speeds, errors and warnings keep the same bits. Decoded coefficients of the
+  bundled image now use a larger cache, which raises peak memory.
+
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 
 - Add the optional DE441-H1 harmonic model and enable it in the Python wheel.
