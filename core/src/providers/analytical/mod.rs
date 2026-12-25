@@ -202,33 +202,45 @@ fn evaluate(data: &[u8], tt: TwoPartEpoch) -> Result<Motion> {
 
 /// Small per-thread cache of *uncomposed* harmonics. The immutable series
 /// depend solely on channel and exact epoch, never site, flags or session.
-#[derive(Default)]
+/// Threads which never leave the stored coverage allocate nothing.
 struct Samples {
-    /// One chart reads the shared Sun and Earth channels at reception and at
-    /// the retarded epochs of several bodies.
-    slots: [Option<(TwoPartEpoch, Motion)>; 8],
-    /// Circular replacement index; no heap allocation or growing date map.
+    slots: Vec<(TwoPartEpoch, Motion)>,
+    /// Circular replacement index; no growing date map.
     next: usize,
 }
 
-// Bound the entire per-thread cache independently of the number of dates,
-// sessions or charts. The harmonic coefficients themselves are shared.
-const _: () = assert!(std::mem::size_of::<[Samples; 11]>() <= 9 * 1024);
-
 thread_local! {
-    static CACHE: RefCell<[Samples; 11]> = RefCell::new(std::array::from_fn(|_| Samples::default()));
+    static CACHE: RefCell<[Samples; 11]> =
+        const { RefCell::new([const { Samples { slots: Vec::new(), next: 0 } }; 11]) };
+}
+
+/// Samples retained for one channel, independently of the number of dates,
+/// sessions or charts. One chart reads the shared Sun and Earth channels at
+/// reception and at the retarded epochs of several bodies; a planet needs
+/// reception, two light-time updates and one recent supporting sample.
+const fn retained_samples(index: usize) -> usize {
+    match index {
+        0 | 3 | 10 => 8,
+        _ => 4,
+    }
 }
 
 /// Reuse common solar, barycentric and lunar states in multi-body requests.
 fn channel(index: usize, tt: TwoPartEpoch) -> Result<Motion> {
     CACHE.with(|cache| {
-        let slot = &mut cache.borrow_mut()[index];
-        if let Some((_, motion)) = slot.slots.iter().flatten().find(|(key, _)| *key == tt) {
+        let samples = &mut cache.borrow_mut()[index];
+        if let Some((_, motion)) = samples.slots.iter().find(|(key, _)| *key == tt) {
             return Ok(*motion);
         }
         let motion = evaluate(libephemeris_harmonics::CHANNELS[index], tt)?;
-        slot.slots[slot.next] = Some((tt, motion));
-        slot.next = (slot.next + 1) % slot.slots.len();
+        let limit = retained_samples(index);
+        if samples.slots.len() < limit {
+            samples.slots.reserve_exact(limit - samples.slots.len());
+            samples.slots.push((tt, motion));
+        } else {
+            samples.slots[samples.next] = (tt, motion);
+        }
+        samples.next = (samples.next + 1) % limit;
         Ok(motion)
     })
 }
