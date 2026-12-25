@@ -21,6 +21,7 @@ pub fn bundled_base_core() -> Result<LebFile> {
     READER
         .get_or_init(|| {
             let file = LebFile::from_static_bytes("bundled/base_core.leb2".into(), BASE)?;
+            file.set_chunk_cache_byte_budget(super::index::BUNDLED_CHUNK_CACHE_BYTES)?;
             pin_digest(&file);
             Ok(file)
         })
@@ -51,6 +52,7 @@ pub(crate) fn exact_installed_base(path: &Path) -> Result<Option<LebFile>> {
         return Ok(None);
     }
     let image = LebFile::from_static_bytes(path.to_string_lossy().into_owned(), BASE)?;
+    image.set_chunk_cache_byte_budget(super::index::BUNDLED_CHUNK_CACHE_BYTES)?;
     pin_digest(&image);
     Ok(Some(image))
 }

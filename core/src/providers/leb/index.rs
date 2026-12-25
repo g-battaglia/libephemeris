@@ -2,6 +2,7 @@
 //! Public entry points and types are exposed through the parent API.
 
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard};
 
 #[path = "pressure_victim.rs"]
@@ -15,7 +16,7 @@ use pressure_victim::CachedStorage;
 /// The bound caps retained coefficient entries, never correctness: every entry is
 /// a pure memo of the owner's borrowed image.
 const MAX_CACHED_CHUNKS: usize = 16;
-// Bound map overhead independently of the indexed coefficient byte budget.
+// Bound map overhead independently of an indexed or enlarged byte budget.
 // With 64 KiB windows, the legacy limit could use only 1 MiB of an 8 MiB budget.
 const MAX_INDEXED_CACHED_CHUNKS: usize = 256;
 
@@ -50,6 +51,16 @@ fn coefficient_window(
 /// memory, so this is a cache bound, not a total-RSS promise.
 pub const DEFAULT_CHUNK_CACHE_BYTES: usize = 1024 * 1024;
 
+/// Retained decoded-coefficient budget of the bundled base image: 8 MiB, the
+/// indexed reader's default. One decade of every body decodes to about
+/// 1.4 MiB, so charts from the last several decades stop decompressing the
+/// same chunks again. Memory grows only with the decades actually requested.
+#[cfg(feature = "bundled-data")]
+pub(super) const BUNDLED_CHUNK_CACHE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Whole decoded chunks are retained when at least this many fit the budget.
+const MIN_WHOLE_CHUNKS_RETAINED: usize = 16;
+
 /// Decoded LEB2 chunks and directories retained for one immutable image.
 ///
 /// Entries are keyed by body and chunk index, with an additional segment
@@ -81,6 +92,9 @@ pub struct LebChunkCache {
     // segment windows. Raw slice and, independently, mapped callers use
     // their original complete-frame entries.
     segment_windows: bool,
+    // Largest decoded chunk retained whole, derived from the byte budget. It
+    // only selects the key and storage shape, never which words are evaluated.
+    whole_chunk_bytes: AtomicUsize,
 }
 
 /// Immutable per-body directories paired with the cache owner's snapshot.
@@ -220,7 +234,8 @@ impl LebChunkCache {
 
     /// Construct with a retained decoded-byte limit. Zero disables retention;
     /// oversize chunks are decoded normally on every request, never refused.
-    /// The entry count remains bounded at 16. Decode scratch space and live
+    /// The entry count remains bounded: 16 up to the default budget, 256 above
+    /// it. Decode scratch space and live
     /// callers' references are not included in retained-byte accounting.
     pub fn with_byte_budget(max_bytes: usize) -> Self {
         Self {
@@ -232,6 +247,7 @@ impl LebChunkCache {
             resources: None,
             word_image_identity: None,
             segment_windows: false,
+            whole_chunk_bytes: AtomicUsize::new(max_bytes / MIN_WHOLE_CHUNKS_RETAINED),
         }
     }
 
@@ -247,6 +263,13 @@ impl LebChunkCache {
         let mut cache = Self::with_image_byte_budget(max_bytes);
         cache.segment_windows = true;
         cache
+    }
+
+    /// A window saves memory but discards the rest of a frame that had to be
+    /// decompressed completely. Prefer it only when the budget is too small.
+    fn retains_window_of(&self, decoded_bytes: u64) -> bool {
+        self.segment_windows
+            && decoded_bytes > self.whole_chunk_bytes.load(Ordering::Relaxed) as u64
     }
 
     pub(super) fn word_image_identity(&self) -> Option<std::num::NonZeroU64> {
@@ -350,6 +373,8 @@ impl LebChunkCache {
     pub fn set_byte_budget(&self, max_bytes: usize) {
         let mut inner = self.lock_inner();
         inner.max_bytes = max_bytes;
+        self.whole_chunk_bytes
+            .store(max_bytes / MIN_WHOLE_CHUNKS_RETAINED, Ordering::Relaxed);
         if inner.resident_bytes > max_bytes || max_bytes == 0 {
             inner.entries.clear();
             inner.resident_bytes = 0;
@@ -474,7 +499,8 @@ impl LebChunkCache {
                 },
             );
         }
-        let max_entries = if self.resources.is_some() {
+        let max_entries = if self.resources.is_some() || inner.max_bytes > DEFAULT_CHUNK_CACHE_BYTES
+        {
             MAX_INDEXED_CACHED_CHUNKS
         } else {
             MAX_CACHED_CHUNKS
@@ -1481,7 +1507,7 @@ impl FileIndex {
                     })?;
                 let seg_count = chunk.segment_count();
                 if let (Some(memo), Ok(key_idx), Some(window)) = (
-                    cache.filter(|memo| memo.segment_windows),
+                    cache.filter(|memo| memo.retains_window_of(chunk.uncompressed_size())),
                     u32::try_from(chunk_idx),
                     coefficient_window(entry, local, seg_count),
                 ) {

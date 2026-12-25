@@ -214,6 +214,10 @@ preserves the discovered path and gives each admitted image a fresh
 coefficient cache. Explicit paths and indexed readers use their
 configured acquisition policy.
 
+The bundled base image retains up to 8 MiB of decoded coefficients, instead
+of the 1 MiB default of other owned images. One decade of every body takes
+about 1.4 MiB; memory grows only with the decades actually requested.
+
 On macOS, set `LIBEPHEMERIS_LEB_APFS_SNAPSHOT=1` to hold the automatically
 discovered pinned medium core as a private APFS clone in LEB mode with the
 `owned` reader. The process temporary directory must allow cloning on the
