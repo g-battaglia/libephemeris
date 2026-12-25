@@ -37,7 +37,7 @@ impl Default for IndexedLimits {
     fn default() -> Self {
         Self {
             metadata_bytes: 8 * 1024 * 1024,
-            cache_bytes: index::COMPACT_FRAME_CACHE_BYTES,
+            cache_bytes: index::INDEXED_FRAME_CACHE_BYTES,
             working_bytes: 64 * 1024 * 1024,
             compressed_bytes: 4 * 1024 * 1024,
             frame_bytes: 8 * 1024 * 1024,

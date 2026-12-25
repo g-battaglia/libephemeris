@@ -12,6 +12,8 @@ pub(super) enum CachedStorage {
     Packed(Arc<PackedBody>),
     /// A complete validated frame without its repeated bytes.
     Frame(Arc<CompactFrame>),
+    /// A few dense rows of one frame.
+    Rows(Arc<TrackedVec<f64>>),
 }
 
 #[derive(Debug)]
@@ -23,7 +25,7 @@ pub(super) struct PackedBody {
 impl CachedStorage {
     pub(super) fn byte_capacity(&self) -> usize {
         match self {
-            Self::Dense(words) => words.capacity() * std::mem::size_of::<f64>(),
+            Self::Dense(words) | Self::Rows(words) => words.capacity() * std::mem::size_of::<f64>(),
             Self::Packed(words) => words.charged_bytes,
             Self::Frame(frame) => frame.heap_bytes(),
         }
@@ -46,7 +48,7 @@ impl CachedStorage {
         consume: impl FnOnce(&[f64]) -> Result<R>,
     ) -> Result<R> {
         match self {
-            Self::Dense(words) => consume(slice_one_segment_in(
+            Self::Dense(words) | Self::Rows(words) => consume(slice_one_segment_in(
                 words,
                 entry,
                 local_idx,

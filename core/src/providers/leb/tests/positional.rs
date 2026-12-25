@@ -107,8 +107,8 @@ fn indexed_storage_charges_only_retained_bytes_to_the_live_budget() {
     let temporary = TemporaryImage::new(&bytes);
     let defaults = IndexedLimits::default();
     for (limits, stats) in [
-        // One complete frame, compacted, under the ordinary limits.
-        (defaults, (3, 1, 1)),
+        // Rows at the first use of a chunk, then its compact frame.
+        (defaults, (2, 2, 2)),
         // A small cache, or a working budget that retained frames could
         // exhaust for a later decode, keeps bounded row windows.
         (

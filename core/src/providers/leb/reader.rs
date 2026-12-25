@@ -904,30 +904,38 @@ pub(super) fn decompress_body_window_words_limited(
     Ok(words)
 }
 
-/// Decompress and validate one frame, then retain only its varying bytes.
-/// Decoding is rare once frames are retained, so no scratch outlives the call.
-pub(super) fn decompress_compact_frame(
-    compressed: &[u8],
-    uncompressed_size: u64,
+/// Retain only the varying bytes of validated shuffled frame bytes.
+pub(super) fn compact_frame(
+    shuffled: &[u8],
     segment_count: u32,
-    degree: u32,
-    components: u32,
-    window_log_max: Option<u32>,
 ) -> Result<compact_frame::CompactFrame> {
-    let decoded = decompress_shuffled_limited(
-        compressed,
-        uncompressed_size,
-        segment_count,
-        degree,
-        components,
-        window_log_max,
-    )?;
-    compact_frame::CompactFrame::new(&decoded, segment_count as usize).ok_or_else(|| {
+    compact_frame::CompactFrame::new(shuffled, segment_count as usize).ok_or_else(|| {
         Error::LebCorrupt {
             what: "LEB2 coefficient blob".into(),
             offset: 0,
         }
     })
+}
+
+/// Assemble consecutive complete rows of validated shuffled frame bytes.
+/// Bytes carry the payload bits without floating-point arithmetic.
+pub(super) fn shuffled_rows(
+    shuffled: &[u8],
+    segment_count: u32,
+    rows: std::ops::Range<u32>,
+) -> Vec<f64> {
+    let words = shuffled.len() / SHUFFLE_LANES;
+    let segments = segment_count as usize;
+    let lanes: [&[u8]; SHUFFLE_LANES] =
+        std::array::from_fn(|lane| &shuffled[lane * words..(lane + 1) * words]);
+    let mut values = Vec::with_capacity(rows.len() * (words / segments));
+    for segment in rows {
+        for column in 0..words / segments {
+            let word = column * segments + segment as usize;
+            values.push(f64::from_le_bytes(lanes.map(|lane| lane[word])));
+        }
+    }
+    values
 }
 
 /// Visit validated shuffled words in their final segment-major order.
@@ -957,7 +965,7 @@ fn for_each_segment_word(
 
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
-fn decompress_shuffled_limited(
+pub(super) fn decompress_shuffled_limited(
     compressed: &[u8],
     uncompressed_size: u64,
     segment_count: u32,

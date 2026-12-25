@@ -6,8 +6,9 @@
   houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
   speeds, errors and warnings keep the same bits.
 - Retain decoded LEB2 chunks of the bundled image and of indexed files in a
-  compact lossless form. `leb_limits.cache_bytes` now defaults to 512 KiB
-  instead of 8 MiB; an explicit value is still honored.
+  compact lossless form. The bundled image keeps at most 512 KiB, and
+  `leb_limits.cache_bytes` now defaults to 3 MiB instead of 8 MiB; an explicit
+  value is still honored. A chunk is retained from its second use.
 
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 
