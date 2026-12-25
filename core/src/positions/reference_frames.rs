@@ -306,40 +306,204 @@ pub fn iau2000a_tenth_microarcsec(jd_tt: f64) -> Result<(f64, f64), Error> {
 }
 
 fn iau2000a_uncached(jd_tt: f64) -> Result<(f64, f64), Error> {
-    let t = (jd_tt - FRAME_EPOCH_J2000) / 36525.0;
-    let fund = fundamental_arguments_radians(t)?;
-    // Luni-solar argument matrix (678 effective rows).
-    let arg = integer_matrix_vector(IAU2000_NALS_T.iter(), IAU2000_NALS_T.len(), 5, &fund)?;
-    let mut sarg = Vec::with_capacity(arg.len());
-    let mut carg = Vec::with_capacity(arg.len());
-    for &a in arg.iter() {
-        sarg.push(scalar_sin(a));
-        carg.push(scalar_cos(a));
+    let [angles] = iau2000a_epochs([jd_tt])?;
+    Ok(angles)
+}
+
+/// Multiplier slots evaluated for every row of a nutation series.
+const LEADING_TERMS: usize = 4;
+
+/// The nonzero multipliers of one nutation series, in row order.
+///
+/// On average fewer than four of up to fourteen multipliers per row are nonzero.
+/// Skipping a zero one is exact: a finite argument times zero adds a zero, which
+/// can only change the sign of a zero sum. Such an angle has a cosine of one and
+/// a zero sine whose sign cannot change the series, which start at positive zero.
+/// The remaining products are added from left to right, as in the dense row.
+struct NutationArguments<const ROWS: usize, const TRAILING: usize> {
+    /// `(multiplier, column)` of the first terms of each row; zero if unused.
+    leading: [[(i8, u8); LEADING_TERMS]; ROWS],
+    /// `(row, multiplier, column)` continuing the longer rows.
+    trailing: [(u16, i8, u8); TRAILING],
+}
+
+/// Nonzero multipliers which do not fit in the leading slots of their rows.
+const fn trailing_terms<const N: usize>(rows: &[[i32; N]]) -> usize {
+    let (mut total, mut row) = (0, 0);
+    while row < rows.len() {
+        let (mut nonzero, mut column) = (0, 0);
+        while column < N {
+            if rows[row][column] != 0 {
+                nonzero += 1;
+            }
+            column += 1;
+        }
+        if nonzero > LEADING_TERMS {
+            total += nonzero - LEADING_TERMS;
+        }
+        row += 1;
     }
-    let mut dpsi = strided_col_dot(&IAU2000_LUNISOLAR_LON, 0, &sarg)?
-        + strided_col_dot(&IAU2000_LUNISOLAR_LON, 1, &sarg)? * t
-        + strided_col_dot(&IAU2000_LUNISOLAR_LON, 2, &carg)?;
-    let mut deps = strided_col_dot(&IAU2000_LUNISOLAR_OBL, 0, &carg)?
-        + strided_col_dot(&IAU2000_LUNISOLAR_OBL, 1, &carg)? * t
-        + strided_col_dot(&IAU2000_LUNISOLAR_OBL, 2, &sarg)?;
-    // Planetary arguments: `t * rate + constant`, last row times `t`.
-    let mut parg = [0.0; 14];
-    for (i, row) in ANOMALY_ROWS.iter().enumerate() {
-        parg[i] = t * row[1] + row[0];
+    total
+}
+
+impl<const ROWS: usize, const TRAILING: usize> NutationArguments<ROWS, TRAILING> {
+    /// Transcribe a dense multiplier table at compile time.
+    const fn new<const N: usize>(rows: &[[i32; N]; ROWS]) -> Self {
+        assert!(ROWS <= u16::MAX as usize);
+        let mut layout = Self {
+            leading: [[(0, 0); LEADING_TERMS]; ROWS],
+            trailing: [(0, 0, 0); TRAILING],
+        };
+        let (mut row, mut trailing) = (0, 0);
+        while row < ROWS {
+            let (mut nonzero, mut column) = (0, 0);
+            while column < N {
+                let multiplier = rows[row][column] as i8;
+                assert!(multiplier as i32 == rows[row][column]);
+                if multiplier != 0 {
+                    if nonzero < LEADING_TERMS {
+                        layout.leading[row][nonzero] = (multiplier, column as u8);
+                    } else {
+                        layout.trailing[trailing] = (row as u16, multiplier, column as u8);
+                        trailing += 1;
+                    }
+                    nonzero += 1;
+                }
+                column += 1;
+            }
+            row += 1;
+        }
+        assert!(trailing == TRAILING);
+        layout
     }
-    parg[13] *= t;
-    let parg_vec = integer_matrix_vector(IAU2000_NAPL_T.iter(), IAU2000_NAPL_T.len(), 14, &parg)?;
-    let mut sparg = Vec::with_capacity(parg_vec.len());
-    let mut carpg = Vec::with_capacity(parg_vec.len());
-    for &a in parg_vec.iter() {
-        sparg.push(scalar_sin(a));
-        carpg.push(scalar_cos(a));
+
+    /// The angle of every row, one lane per epoch, in radians.
+    fn angles<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: [[f64; N]; EPOCHS],
+    ) -> [[f64; EPOCHS]; ROWS] {
+        let operands: [[f64; EPOCHS]; N] =
+            std::array::from_fn(|column| fundamental.map(|epoch| epoch[column]));
+        let mut angles = [[0.0; EPOCHS]; ROWS];
+        for (row, terms) in angles.iter_mut().zip(&self.leading) {
+            for &(multiplier, column) in terms {
+                let multiplier = f64::from(multiplier);
+                for (angle, argument) in row.iter_mut().zip(&operands[usize::from(column)]) {
+                    *angle += multiplier * argument;
+                }
+            }
+        }
+        for &(row, multiplier, column) in &self.trailing {
+            let multiplier = f64::from(multiplier);
+            let row = &mut angles[usize::from(row)];
+            for (angle, argument) in row.iter_mut().zip(&operands[usize::from(column)]) {
+                *angle += multiplier * argument;
+            }
+        }
+        angles
     }
-    dpsi += strided_col_dot(&IAU2000_NUT_LON, 0, &sparg)?
-        + strided_col_dot(&IAU2000_NUT_LON, 1, &carpg)?;
-    deps += strided_col_dot(&IAU2000_NUT_OBL, 0, &sparg)?
-        + strided_col_dot(&IAU2000_NUT_OBL, 1, &carpg)?;
-    Ok((dpsi, deps))
+}
+
+static LUNISOLAR_ANGLES: NutationArguments<
+    { IAU2000_NALS_T.len() },
+    { trailing_terms(&IAU2000_NALS_T) },
+> = NutationArguments::new(&IAU2000_NALS_T);
+static PLANETARY_ANGLES: NutationArguments<
+    { IAU2000_NAPL_T.len() },
+    { trailing_terms(&IAU2000_NAPL_T) },
+> = NutationArguments::new(&IAU2000_NAPL_T);
+
+/// The complete series at several epochs. Every epoch and every coefficient
+/// column keeps its own accumulator and row order; only independent sums overlap.
+fn iau2000a_epochs<const EPOCHS: usize>(
+    jd_tt: [f64; EPOCHS],
+) -> Result<[(f64, f64); EPOCHS], Error> {
+    let centuries = jd_tt.map(|jd| (jd - FRAME_EPOCH_J2000) / 36525.0);
+    let mut delaunay = [[0.0; 5]; EPOCHS];
+    let mut planetary = [[0.0; 14]; EPOCHS];
+    for ((&t, delaunay), planetary) in centuries.iter().zip(&mut delaunay).zip(&mut planetary) {
+        *delaunay = fundamental_arguments_radians(t)?;
+        // Planetary arguments: `t * rate + constant`, last row times `t`.
+        *planetary = ANOMALY_ROWS.map(|row| t * row[1] + row[0]);
+        planetary[13] *= t;
+        for value in delaunay.iter().chain(planetary.iter()) {
+            check_finite(*value)?;
+        }
+    }
+    let mut lunisolar_sums = [[0.0; 6]; EPOCHS];
+    for ((angles, lon), obl) in LUNISOLAR_ANGLES
+        .angles(delaunay)
+        .iter()
+        .zip(&IAU2000_LUNISOLAR_LON)
+        .zip(&IAU2000_LUNISOLAR_OBL)
+    {
+        for (sums, &angle) in lunisolar_sums.iter_mut().zip(angles) {
+            let (sine, cosine) = angle.sin_cos();
+            let terms = [
+                sine * lon[0],
+                sine * lon[1],
+                cosine * lon[2],
+                cosine * obl[0],
+                cosine * obl[1],
+                sine * obl[2],
+            ];
+            for (sum, term) in sums.iter_mut().zip(terms) {
+                *sum += term;
+            }
+        }
+    }
+    let mut planetary_sums = [[0.0; 4]; EPOCHS];
+    for ((angles, lon), obl) in PLANETARY_ANGLES
+        .angles(planetary)
+        .iter()
+        .zip(&IAU2000_NUT_LON)
+        .zip(&IAU2000_NUT_OBL)
+    {
+        for (sums, &angle) in planetary_sums.iter_mut().zip(angles) {
+            let (sine, cosine) = angle.sin_cos();
+            // Only an overflowed angle has no sine.
+            check_finite(sine)?;
+            let terms = [
+                sine * lon[0],
+                cosine * lon[1],
+                sine * obl[0],
+                cosine * obl[1],
+            ];
+            for (sum, term) in sums.iter_mut().zip(terms) {
+                *sum += term;
+            }
+        }
+    }
+    Ok(std::array::from_fn(|epoch| {
+        let (t, lunisolar, planetary) = (
+            centuries[epoch],
+            lunisolar_sums[epoch],
+            planetary_sums[epoch],
+        );
+        let mut dpsi = lunisolar[0] + lunisolar[1] * t + lunisolar[2];
+        let mut deps = lunisolar[3] + lunisolar[4] * t + lunisolar[5];
+        dpsi += planetary[0] + planetary[1];
+        deps += planetary[2] + planetary[3];
+        (dpsi, deps)
+    }))
+}
+
+/// Evaluate the series at neighbouring TT Julian days ahead of their own reads.
+///
+/// The angles only enter the table [`iau2000a_tenth_microarcsec`] already
+/// consults, under the same date words, so later reads return the bits they
+/// would have computed. If any date is nonfinite or retained nothing is
+/// evaluated here, and an error is left to the read that owns it.
+pub(crate) fn prepare_iau2000a<const EPOCHS: usize>(jd_tt: [f64; EPOCHS]) {
+    let missing =
+        |jd: &f64| jd.is_finite() && crate::pure_cache::reference_nutation(jd.to_bits()).is_none();
+    if jd_tt.iter().all(missing)
+        && let Ok(angles) = iau2000a_epochs(jd_tt)
+    {
+        for (jd, angles) in jd_tt.into_iter().zip(angles) {
+            crate::pure_cache::retain_reference_nutation(jd.to_bits(), angles);
+        }
+    }
 }
 
 /// IERS complementary equation-of-the-equinoxes terms in radians.
@@ -1073,6 +1237,88 @@ mod tests {
 #[cfg(test)]
 mod exact_nutation_cache_tests {
     use super::*;
+
+    /// The dense products with one pass per coefficient column.
+    fn dense_iau2000a(jd_tt: f64) -> Result<(f64, f64), Error> {
+        let t = (jd_tt - FRAME_EPOCH_J2000) / 36525.0;
+        let fund = fundamental_arguments_radians(t)?;
+        // Luni-solar argument matrix (678 effective rows).
+        let arg = integer_matrix_vector(IAU2000_NALS_T.iter(), IAU2000_NALS_T.len(), 5, &fund)?;
+        let mut sarg = Vec::with_capacity(arg.len());
+        let mut carg = Vec::with_capacity(arg.len());
+        for &a in arg.iter() {
+            sarg.push(scalar_sin(a));
+            carg.push(scalar_cos(a));
+        }
+        let mut dpsi = strided_col_dot(&IAU2000_LUNISOLAR_LON, 0, &sarg)?
+            + strided_col_dot(&IAU2000_LUNISOLAR_LON, 1, &sarg)? * t
+            + strided_col_dot(&IAU2000_LUNISOLAR_LON, 2, &carg)?;
+        let mut deps = strided_col_dot(&IAU2000_LUNISOLAR_OBL, 0, &carg)?
+            + strided_col_dot(&IAU2000_LUNISOLAR_OBL, 1, &carg)? * t
+            + strided_col_dot(&IAU2000_LUNISOLAR_OBL, 2, &sarg)?;
+        // Planetary arguments: `t * rate + constant`, last row times `t`.
+        let mut parg = [0.0; 14];
+        for (i, row) in ANOMALY_ROWS.iter().enumerate() {
+            parg[i] = t * row[1] + row[0];
+        }
+        parg[13] *= t;
+        let parg_vec =
+            integer_matrix_vector(IAU2000_NAPL_T.iter(), IAU2000_NAPL_T.len(), 14, &parg)?;
+        let mut sparg = Vec::with_capacity(parg_vec.len());
+        let mut carpg = Vec::with_capacity(parg_vec.len());
+        for &a in parg_vec.iter() {
+            sparg.push(scalar_sin(a));
+            carpg.push(scalar_cos(a));
+        }
+        dpsi += strided_col_dot(&IAU2000_NUT_LON, 0, &sparg)?
+            + strided_col_dot(&IAU2000_NUT_LON, 1, &carpg)?;
+        deps += strided_col_dot(&IAU2000_NUT_OBL, 0, &sparg)?
+            + strided_col_dot(&IAU2000_NUT_OBL, 1, &carpg)?;
+        Ok((dpsi, deps))
+    }
+
+    #[test]
+    fn sparse_series_keeps_every_word_of_the_dense_products() {
+        let bits = |angles: (f64, f64)| [angles.0.to_bits(), angles.1.to_bits()];
+        let mut dates = vec![
+            0.0,
+            -0.0,
+            FRAME_EPOCH_J2000,
+            FRAME_EPOCH_J2000.next_up(),
+            1e9,
+            -1e12,
+        ];
+        dates.extend((0..400).map(|step| -3_100_000.5 + 27_182.818_281 * f64::from(step)));
+        for window in dates.windows(3) {
+            let expected = window.iter().map(|&jd| bits(dense_iau2000a(jd).unwrap()));
+            let together = iau2000a_epochs([window[0], window[1], window[2]]).unwrap();
+            for ((&jd, expected), lane) in window.iter().zip(expected).zip(together) {
+                assert_eq!(bits(iau2000a_uncached(jd).unwrap()), expected, "{jd}");
+                assert_eq!(bits(lane), expected, "{jd}");
+            }
+        }
+        for jd in [f64::NAN, f64::INFINITY, 1e60, -1e90, 1e308, f64::MIN] {
+            assert_eq!(
+                format!("{:?}", iau2000a_uncached(jd).map(bits)),
+                format!("{:?}", dense_iau2000a(jd).map(bits)),
+                "{jd}"
+            );
+        }
+    }
+
+    #[test]
+    fn prepared_dates_are_the_dates_later_read() {
+        let dates = [2_461_234.375, 2_461_234.5, 2_461_234.625];
+        prepare_iau2000a(dates);
+        prepare_iau2000a([dates[0], f64::NAN]);
+        for jd in dates {
+            assert!(crate::pure_cache::reference_nutation(jd.to_bits()).is_some());
+            assert_eq!(
+                iau2000a_tenth_microarcsec(jd).unwrap(),
+                iau2000a_uncached(jd).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn cached_full_series_preserves_both_angle_words() {

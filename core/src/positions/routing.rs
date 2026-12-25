@@ -4357,8 +4357,14 @@ fn keplerian_fallback_with_samples(
     const DT_DAYS: f64 = 1.0 / 86400.0;
     let (lon, lat, dist) = sample(tt)?;
     let (dlon, dlat, ddist) = if flags & FLG_SPEED != 0 {
-        let prev = sample(tt - DT_DAYS)?;
-        let next = sample(tt + DT_DAYS)?;
+        // Both side samples read the two nutation series; one pass serves them.
+        let sides = [tt - DT_DAYS, tt + DT_DAYS];
+        crate::erfa::prepare_nutation(sides);
+        if flags & FLG_HELCTR == 0 {
+            reference_frames::prepare_iau2000a(sides);
+        }
+        let prev = sample(sides[0])?;
+        let next = sample(sides[1])?;
         let state = crate::hypothetical::keplerian_state_from_samples((lon, lat, dist), prev, next);
         (state.dlon, state.dlat, state.ddist)
     } else {
