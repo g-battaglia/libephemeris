@@ -35,7 +35,9 @@ fn raw(width: usize) -> TrackedVec<f64> {
 
 fn obtain(cache: &LebChunkCache, index: &FileIndex, body: i32, width: usize) -> CachedStorage {
     cache
-        .get_or_decode_storage(CacheKey::Body(body, 0), Some(index), || Ok(raw(width)))
+        .get_or_decode_storage(CacheKey::Body(body, 0), Some(index), || {
+            Ok(CachedStorage::dense(raw(width)))
+        })
         .unwrap()
 }
 
@@ -212,7 +214,7 @@ fn failed_decode_and_indexed_leases_never_enter_optional_compaction() {
         .get_or_decode_storage(CacheKey::Body(0, 0), Some(&index), || {
             let mut data = raw(3);
             data._allocation = Some(resources.working.reserve(bytes)?);
-            Ok(data)
+            Ok(CachedStorage::dense(data))
         })
         .unwrap();
     for body in 1..3 {
@@ -220,7 +222,7 @@ fn failed_decode_and_indexed_leases_never_enter_optional_compaction() {
             .get_or_decode_storage(CacheKey::Body(body, 0), Some(&index), || {
                 let mut data = raw(3);
                 data._allocation = Some(resources.working.reserve(bytes)?);
-                Ok(data)
+                Ok(CachedStorage::dense(data))
             })
             .unwrap();
     }

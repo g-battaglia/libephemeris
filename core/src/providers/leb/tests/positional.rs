@@ -98,26 +98,47 @@ fn short_auxiliary_images_keep_the_first_failing_offset() {
 }
 
 #[test]
-fn indexed_windows_charge_only_retained_words_to_the_live_budget() {
+fn indexed_storage_charges_only_retained_bytes_to_the_live_budget() {
     let words: Vec<_> = (0..30_000_u32)
         .map(|word| (f64::from(word) / 32.0).to_bits())
         .collect();
     let bytes = crate::leb::index::window_cache_tests::image(5000, 1, 3, &words);
     let reference = FileIndex::decode(&bytes).unwrap();
     let temporary = TemporaryImage::new(&bytes);
-    let image = temporary.open();
-
-    for jd in [0.25, 1364.25, 1365.25, 4999.25] {
-        let expected = reference.eval_leb2_body(&bytes, 0, jd).unwrap();
-        assert_eq!(bits(image.eval_leb2_body(0, jd).unwrap()), bits(expected));
+    let defaults = IndexedLimits::default();
+    for (limits, stats) in [
+        // Rows at the first use of a chunk, then its compact frame.
+        (defaults, (2, 2, 2)),
+        // A small cache, or a working budget that retained frames could
+        // exhaust for a later decode, keeps bounded row windows.
+        (
+            IndexedLimits {
+                cache_bytes: 256 * 1024,
+                ..defaults
+            },
+            (1, 3, 3),
+        ),
+        (
+            IndexedLimits {
+                working_bytes: 44 * 1024 * 1024,
+                ..defaults
+            },
+            (1, 3, 3),
+        ),
+    ] {
+        let image = LebFile::open_indexed(&temporary.0, limits).unwrap();
+        for jd in [0.25, 1364.25, 1365.25, 4999.25] {
+            let expected = reference.eval_leb2_body(&bytes, 0, jd).unwrap();
+            assert_eq!(bits(image.eval_leb2_body(0, jd).unwrap()), bits(expected));
+        }
+        let (_, retained, working) = image.indexed_resource_usage().unwrap();
+        assert_eq!(image.chunk_cache_stats().unwrap(), stats);
+        assert!((1..3 * 64 * 1024).contains(&retained));
+        assert_eq!(retained, working);
+        image.cool();
+        let (_, retained, working) = image.indexed_resource_usage().unwrap();
+        assert_eq!((retained, working), (0, 0));
     }
-    let (_, retained, working) = image.indexed_resource_usage().unwrap();
-    assert_eq!(image.chunk_cache_stats().unwrap(), (1, 3, 3));
-    assert!((1..3 * 64 * 1024).contains(&retained));
-    assert_eq!(retained, working);
-    image.cool();
-    let (_, retained, working) = image.indexed_resource_usage().unwrap();
-    assert_eq!((retained, working), (0, 0));
 }
 
 #[test]

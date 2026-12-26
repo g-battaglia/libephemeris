@@ -7,16 +7,16 @@
 
 use super::{
     BesselianCore, ECL_RMOON_AU, ECL_RSUN_AU, EclipseLimitEphemeris, EclipsePathEphemeris,
-    EclipsePathWidthEphemeris, EclipseSearchDirection, Error, PathWidthSample, Result,
+    EclipsePathWidthEphemeris, EclipseSearchDirection, Error, PathWidthSample, PlaceMemo, Result,
     SealedSolarGlobalServing, SealedSolarLocalServing, SolHowCircumstances, SolarDurationEphemeris,
     SolarGlobalEphemeris, SolarLocalEphemeris, SunMoonState, SunMoonXyz, WhereGeometry,
     altaz_of_topo_ecliptic_impl, besselian_contact_residuals, besselian_core_via,
     calculate_local_eclipse_phases_via, eclipse_central_line_via, eclipse_northern_limit_via,
     eclipse_path_width_via, eclipse_southern_limit_via, eclipse_where_core_via, gamma_from_vectors,
-    penumbra_limit_er, sol_eclipse_when_glob_via, sol_eclipse_where_parts, solar_contact_c1_via,
-    solar_contact_c2_via, solar_contact_c3_via, solar_contact_c4_via,
-    solar_eclipse_duration_min_via, solar_gamma_vectors_at_tt, umbra_limit_er,
-    vincenty_separation_deg,
+    penumbra_limit_er, sidereal_angle_cannot_fail, sol_eclipse_when_glob_via,
+    sol_eclipse_where_parts, solar_contact_c1_via, solar_contact_c2_via, solar_contact_c3_via,
+    solar_contact_c4_via, solar_eclipse_duration_min_via, solar_gamma_vectors_at_tt,
+    umbra_limit_er, vincenty_separation_deg,
 };
 
 impl<'a, P> SealedSolarGlobalServing<'a, P>
@@ -67,7 +67,30 @@ where
             calc_flags,
             offset_lo_deg,
             offset_hi_deg,
+            reads_only_maximum: false,
+            native_clock: false,
+            places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare that the caller reads only the maximum and the type of a search.
+    /// Contact slots can then be zero; the selected eclipse stays the same.
+    pub(crate) fn reading_only_maximum(mut self) -> Self {
+        self.reads_only_maximum = true;
+        self
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -119,13 +142,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -144,9 +164,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             let xyz = crate::positions::apply_output_flags(pos, FLG_XYZ);
             Ok((xyz[0], xyz[1], xyz[2]))
         };
@@ -196,6 +217,18 @@ where
         eclipse_where_core_via(moon_xyz, sun_xyz, gast_deg, ECL_RSUN_AU)
     }
 
+    /// Shadow geometry whose caller reads only the type bits and `dcore`.
+    /// Neither depends on the Earth's rotation, so the sidereal angle is not
+    /// acquired and the longitude is meaningless.
+    fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
+        if !self.requests_can_be_omitted() || !sidereal_angle_cannot_fail(jd_ut) {
+            return self.where_geometry_at_ut(jd_ut);
+        }
+        let jd_tt = self.jd_tt_for_ut(jd_ut)?;
+        let (sun_xyz, moon_xyz) = self.equatorial_xyz_at_tt(jd_tt, false)?;
+        eclipse_where_core_via(moon_xyz, sun_xyz, 0.0, ECL_RSUN_AU)
+    }
+
     /// Topocentric apparent ecliptic `(lon, lat, dist)` for one body at
     /// a UT epoch over an explicit site triple.
     fn topo_ecliptic_at_ut(
@@ -204,24 +237,14 @@ where
         jd_ut: f64,
         site: (f64, f64, f64),
     ) -> Result<(f64, f64, f64)> {
-        use crate::constants::{FLG_SPEED, FLG_TOPOCTR};
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
-        let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-        let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-            self.serving,
-            jd_tt,
-            jd_ut,
-            body_id,
-            self.calc_flags | FLG_TOPOCTR | FLG_SPEED,
-            site,
-            &c2t_at,
-            false,
-            crate::positions::SiteEllipsoid::Wgs84,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .topocentric(self.serving, (jd_tt, jd_ut), body_id, self.calc_flags, site)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok((pos[0], pos[1], pos[2]))
     }
 
@@ -232,9 +255,8 @@ where
     /// Vincenty separation of the sealed topocentric places — because
     /// the `azalt` triple and the saros words feed the other `attr`
     /// slots, never the magnitude.
-    fn where_magnitude_at_ut(&self, jd_ut: f64) -> Result<f64> {
+    fn where_magnitude_at_ut(&self, jd_ut: f64, geom: &WhereGeometry) -> Result<f64> {
         use crate::constants::{MOON, SUN};
-        let geom = self.where_geometry_at_ut(jd_ut)?;
         let site = (geom.lon_deg(), geom.lat_deg(), 0.0);
         let (sun_lon, sun_lat, sun_dist) = self.topo_ecliptic_at_ut(SUN, jd_ut, site)?;
         let (moon_lon, moon_lat, moon_dist) = self.topo_ecliptic_at_ut(MOON, jd_ut, site)?;
@@ -271,6 +293,19 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
+    }
+
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled
     /// from a kernel, so the sealed LEB branch takes
     /// [`crate::lunar::LunarCoverage::Unenforced`].
@@ -288,7 +323,10 @@ where
 
     /// Fundamental-plane shadow radii `(l1, l2)` in Earth radii
     fn shadow_limits_er(&self, jd_ut: f64) -> Result<(f64, f64)> {
-        let state = self.sun_moon_state(jd_ut)?;
+        let state = match self.sun_moon_positions(jd_ut) {
+            Some(state) => state,
+            None => self.sun_moon_state(jd_ut)?,
+        };
         Ok((
             penumbra_limit_er(state.sun_dist_au(), state.moon_dist_au())?,
             umbra_limit_er(state.sun_dist_au(), state.moon_dist_au())?,
@@ -299,26 +337,74 @@ where
     /// words behind [`super::classify_solar_eclipse`]).
     fn where_gate(&self, jd_ut: f64) -> Result<(i32, f64)> {
         let geom = self.where_geometry_at_ut(jd_ut)?;
-        let magnitude = self.where_magnitude_at_ut(jd_ut)?;
+        let magnitude = self.where_magnitude_at_ut(jd_ut, &geom)?;
         Ok((geom.retc(), magnitude))
+    }
+
+    fn where_gate_for(&self, jd_ut: f64, reads_magnitude: bool) -> Result<(i32, f64)> {
+        let topocentric_places_cannot_fail = || {
+            self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_tt)
+            })
+        };
+        if reads_magnitude
+            || !self.requests_can_be_omitted()
+            || !sidereal_angle_cannot_fail(jd_ut)
+            || !topocentric_places_cannot_fail()
+        {
+            return self.where_gate(jd_ut);
+        }
+        Ok((self.shadow_geometry_at_ut(jd_ut)?.retc(), 0.0))
     }
 
     /// `(pen, umb, cen)` contact residuals in km.
     fn contact_residuals_km(&self, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        let geom = self.where_geometry_at_ut(jd_ut)?;
-        let residuals = besselian_contact_residuals(geom.dcore())?;
+        let residuals = besselian_contact_residuals(self.shadow_geometry_at_ut(jd_ut)?.dcore())?;
         Ok((residuals.pen_km, residuals.umb_km, residuals.cen_km))
     }
 
     /// Besselian-x in Earth radii.
     fn besselian_x_er(&self, jd_ut: f64) -> Result<f64> {
-        Ok(self.besselian_core_at_ut(jd_ut)?.x())
+        if !self.requests_can_be_omitted() || !sidereal_angle_cannot_fail(jd_ut) {
+            return Ok(self.besselian_core_at_ut(jd_ut)?.x());
+        }
+        // Only the hour angle consumes the sidereal angle.
+        let jd_tt = self.jd_tt_for_ut(jd_ut)?;
+        let (sun_xyz, moon_xyz) = self.equatorial_xyz_at_tt(jd_tt, false)?;
+        Ok(besselian_core_via(sun_xyz, moon_xyz, 0.0)?.x())
     }
 
     /// Ground-point core-shadow width (`dcore[0]`) in km for the hybrid
     /// probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64> {
-        Ok(self.where_geometry_at_ut(jd_ut)?.dcore()[0])
+        Ok(self.shadow_geometry_at_ut(jd_ut)?.dcore()[0])
+    }
+
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        sidereal_angle_cannot_fail(jd_max_ut)
+            && self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
+    }
+
+    fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
+        self.reads_only_maximum
+            && self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 }
 

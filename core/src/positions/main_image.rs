@@ -112,6 +112,13 @@ pub(crate) fn loader_target(filename: &str) -> Result<(String, String)> {
     Ok((url, name))
 }
 
+fn warn_ignored_center_image(path: &std::path::Path, reason: impl std::fmt::Display) {
+    let (path, reason) = (path.to_path_buf(), reason.to_string());
+    crate::config::deferred_warnings::emit_or_defer(move || {
+        log::warn!("Ignoring planet-center image {}: {reason}", path.display());
+    });
+}
+
 /// Load an optional, digest-verified center-offset image for the resolved tier.
 /// Only existing local assets are considered; absent or rejected supplements
 /// leave the DE system barycenters available. Exact opened bytes are checked.
@@ -140,7 +147,7 @@ pub(super) fn attach_automatic_centers(context: &mut EphemerisContext) -> Result
         let key = match supplement.register_file(&path) {
             Ok(key) => key,
             Err(error) => {
-                log::warn!("Ignoring planet-center image {}: {error}", path.display());
+                warn_ignored_center_image(&path, error);
                 continue;
             }
         };
@@ -151,14 +158,11 @@ pub(super) fn attach_automatic_centers(context: &mut EphemerisContext) -> Result
                 .image_sha256(),
         );
         if digest != asset.sha256() {
-            log::warn!(
-                "Ignoring planet-center image {}: digest does not match {name}",
-                path.display()
-            );
+            warn_ignored_center_image(&path, format_args!("digest does not match {name}"));
             continue;
         }
         if let Err(error) = supplement.register_automatic_planet_centers(&key) {
-            log::warn!("Ignoring planet-center image {}: {error}", path.display());
+            warn_ignored_center_image(&path, error);
             continue;
         }
         context

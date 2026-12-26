@@ -90,7 +90,8 @@ impl Session {
                     geopos[0],
                     geopos[1],
                     geopos[2],
-                )?;
+                )?
+                .with_native_clock(stack.delta_cfg);
                 events::LunarLocalEphemeris::how_attr(&bound, jd_ut)
             });
         }

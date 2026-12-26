@@ -84,6 +84,11 @@ pub const DTY: f64 = 365.242198781;
 // ---------------------------------------------------------------------------
 
 /// Sine and cosine of an angle in radians using ordinary binary64 arithmetic.
+///
+/// Never inlined: Apple's paired function can differ from its separate sine and
+/// cosine in the last place, and the optimiser forms the pair only while both
+/// calls stay in one basic block. Here they do, whatever surrounds the caller.
+#[inline(never)]
 fn era_sincos(x: f64) -> (f64, f64) {
     x.sin_cos()
 }
@@ -360,7 +365,9 @@ fn mhb_moon_elongation(t: f64) -> f64 {
 const U2R: f64 = DAS2R / 1e7;
 
 /// Dot product of integer multipliers and fundamental arguments, using fused
-/// multiply-add to reduce intermediate rounding.
+/// multiply-add to reduce intermediate rounding. The dense reference chain of
+/// [`SeriesArguments`].
+#[cfg(test)]
 fn fused_arg_sum(mult: &[i8], fa: &[f64]) -> f64 {
     debug_assert_eq!(mult.len(), fa.len());
     let mut acc = (mult[0] as f64).mul_add(fa[0], mult[1] as f64 * fa[1]);
@@ -370,35 +377,236 @@ fn fused_arg_sum(mult: &[i8], fa: &[f64]) -> f64 {
     acc
 }
 
-/// Evaluate independent argument sums without changing any scalar FMA chain.
-///
-/// The native callers use two or four lanes and five or thirteen columns.
-/// Every multiplier, including zero, remains in its original per-row position;
-/// compiler scheduling is free to overlap the independent lanes.
-fn interleaved_fused_arg_sums<const N: usize, const LANES: usize>(
-    multipliers: [&[i8; N]; LANES],
-    fa: &[f64; N],
-) -> [f64; LANES] {
-    let mut sums: [f64; LANES] = std::array::from_fn(|lane| {
-        let mult = multipliers[lane];
-        (mult[0] as f64).mul_add(fa[0], mult[1] as f64 * fa[1])
-    });
-    for (k, &argument) in fa.iter().enumerate().skip(2) {
-        for (sum, mult) in sums.iter_mut().zip(multipliers.iter()) {
-            *sum = (mult[k] as f64).mul_add(argument, *sum);
-        }
-    }
-    sums
+/// Column of the padding operand, a negative zero.
+const PADDING_COLUMN: u8 = 15;
+
+/// One partial argument sum: the fused product of a multiplier and a column's
+/// argument with an earlier partial sum.
+#[derive(Clone, Copy)]
+struct ArgumentStep {
+    earlier: u16,
+    multiplier: i8,
+    column: u8,
 }
 
-/// Evaluate two independent argument sums with the shared scalar FMA kernel.
-fn paired_fused_arg_sum<const N: usize>(
-    first: &[i8; N],
-    second: &[i8; N],
-    fa: &[f64; N],
-) -> [f64; 2] {
-    interleaved_fused_arg_sums([first, second], fa)
+/// Adds nothing: `0 * -0 + sum` returns `sum`, a negative zero included.
+const NO_STEP: ArgumentStep = ArgumentStep {
+    earlier: 0,
+    multiplier: 0,
+    column: PADDING_COLUMN,
+};
+
+/// The nonzero multipliers of one series as a tree of shared partial sums.
+///
+/// On average fewer than four of up to thirteen multipliers per row are nonzero.
+/// Skipping a zero one is exact: `0 * argument + sum` returns `sum`, except for
+/// the sign of a zero sum. A zero argument has a cosine of one and a zero sine
+/// whose sign cannot change the accumulators, which start at positive zero.
+/// The remaining terms keep the chain of `fused_arg_sum`: column one is the
+/// rounded product, column zero is fused onto it, then columns two and above.
+/// Rows whose chains begin with the same terms read one common partial sum, the
+/// same operations on the same operands. This leaves about a third of them.
+struct SeriesArguments<const ROWS: usize, const SHARED: usize> {
+    /// Partial sums continued by some row; each refers only to earlier ones.
+    /// The first is the empty sum, negative zero, onto which a fused product
+    /// is the rounded product.
+    shared: [ArgumentStep; SHARED],
+    /// The last step of each row, in evaluation (descending row) order.
+    rows: [ArgumentStep; ROWS],
 }
+
+/// More partial sums than any series has.
+const STEP_CAPACITY: usize = 2048;
+
+/// The count of shared steps, these steps and the last step of every row.
+const fn argument_steps<const N: usize, const C: usize, const ROWS: usize>(
+    rows: &[([i8; N], [f64; C]); ROWS],
+) -> (usize, [ArgumentStep; STEP_CAPACITY], [ArgumentStep; ROWS]) {
+    assert!(N >= 2 && N <= PADDING_COLUMN as usize);
+    let mut steps = [NO_STEP; STEP_CAPACITY];
+    // Continuations of each step as linked lists; zero ends a list.
+    let mut first_continuation = [0_usize; STEP_CAPACITY];
+    let mut next_continuation = [0_usize; STEP_CAPACITY];
+    let mut last_steps = [0_usize; ROWS];
+    let (mut count, mut index) = (1, 0);
+    while index < ROWS {
+        let multipliers = &rows[ROWS - 1 - index].0;
+        let (mut current, mut position) = (0, 0);
+        while position < N {
+            // The chain starts from column one, then takes column zero.
+            let column = match position {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+            let multiplier = multipliers[column];
+            if multiplier != 0 {
+                let mut found = first_continuation[current];
+                while found != 0
+                    && (steps[found].multiplier != multiplier
+                        || steps[found].column as usize != column)
+                {
+                    found = next_continuation[found];
+                }
+                if found == 0 {
+                    found = count;
+                    steps[found] = ArgumentStep {
+                        earlier: current as u16,
+                        multiplier,
+                        column: column as u8,
+                    };
+                    next_continuation[found] = first_continuation[current];
+                    first_continuation[current] = found;
+                    count += 1;
+                }
+                current = found;
+            }
+            position += 1;
+        }
+        last_steps[index] = current;
+        index += 1;
+    }
+    // Number the continued steps breadth first: neighbours never wait for each
+    // other. The others are evaluated only where their row is read.
+    let mut shared = [NO_STEP; STEP_CAPACITY];
+    let mut number = [0_u16; STEP_CAPACITY];
+    let mut original = [0_usize; STEP_CAPACITY];
+    let (mut visited, mut placed) = (0, 1);
+    while visited < placed {
+        let mut continuation = first_continuation[original[visited]];
+        while continuation != 0 {
+            if first_continuation[continuation] != 0 {
+                shared[placed] = ArgumentStep {
+                    earlier: visited as u16,
+                    ..steps[continuation]
+                };
+                original[placed] = continuation;
+                number[continuation] = placed as u16;
+                placed += 1;
+            }
+            continuation = next_continuation[continuation];
+        }
+        visited += 1;
+    }
+    let mut row_steps = [NO_STEP; ROWS];
+    let mut index = 0;
+    while index < ROWS {
+        let last = last_steps[index];
+        row_steps[index] = if first_continuation[last] != 0 {
+            ArgumentStep {
+                earlier: number[last],
+                ..NO_STEP
+            }
+        } else {
+            ArgumentStep {
+                earlier: number[steps[last].earlier as usize],
+                ..steps[last]
+            }
+        };
+        index += 1;
+    }
+    (placed, shared, row_steps)
+}
+
+/// One row of operands per series column, then padding; one lane per epoch.
+type ArgumentOperands<const EPOCHS: usize> = [[f64; EPOCHS]; PADDING_COLUMN as usize + 1];
+
+impl ArgumentStep {
+    /// This partial sum. Each lane keeps the scalar chain of its own operands.
+    #[inline(always)]
+    fn sum<const EPOCHS: usize>(
+        self,
+        operands: &ArgumentOperands<EPOCHS>,
+        partial: &[[f64; EPOCHS]],
+    ) -> [f64; EPOCHS] {
+        let multiplier = f64::from(self.multiplier);
+        let arguments = &operands[usize::from(self.column & PADDING_COLUMN)];
+        let earlier = &partial[usize::from(self.earlier)];
+        std::array::from_fn(|epoch| multiplier.mul_add(arguments[epoch], earlier[epoch]))
+    }
+}
+
+impl<const ROWS: usize, const SHARED: usize> SeriesArguments<ROWS, SHARED> {
+    /// Transcribe the multipliers of a coefficient table at compile time.
+    const fn new<const N: usize, const C: usize>(rows: &[([i8; N], [f64; C]); ROWS]) -> Self {
+        let (count, all, rows) = argument_steps(rows);
+        assert!(count == SHARED);
+        let mut shared = [NO_STEP; SHARED];
+        let mut index = 0;
+        while index < SHARED {
+            shared[index] = all[index];
+            index += 1;
+        }
+        Self { shared, rows }
+    }
+
+    /// The operands and shared partial sums from which each row takes its sum.
+    #[inline(always)]
+    fn shared_sums<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> (ArgumentOperands<EPOCHS>, [[f64; EPOCHS]; SHARED]) {
+        let mut operands = [[-0.0; EPOCHS]; PADDING_COLUMN as usize + 1];
+        operands[..N].copy_from_slice(fundamental);
+        let mut partial = [[-0.0; EPOCHS]; SHARED];
+        for index in 1..SHARED {
+            partial[index] = self.shared[index].sum(&operands, &partial);
+        }
+        (operands, partial)
+    }
+
+    /// Every row's argument sum, in evaluation order and without reduction.
+    fn sums<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> [[f64; EPOCHS]; ROWS] {
+        let (operands, partial) = self.shared_sums(fundamental);
+        self.rows.map(|step| step.sum(&operands, &partial))
+    }
+
+    /// Argument sums reduced by [`nutation_argument_remainder`], in radians.
+    fn reduced<const N: usize, const EPOCHS: usize>(
+        &self,
+        fundamental: &[[f64; EPOCHS]; N],
+    ) -> [[f64; EPOCHS]; ROWS] {
+        let mut sums = self.sums(fundamental);
+        let all = sums.as_flattened_mut();
+        // Choosing the branch once for the whole series lets its loop vectorise.
+        if all.iter().all(|sum| sum.abs() < SMALL_QUOTIENT_LIMIT) {
+            for sum in all {
+                *sum = small_quotient_remainder(*sum);
+            }
+        } else {
+            for sum in all {
+                *sum = nutation_argument_remainder(*sum);
+            }
+        }
+        sums
+    }
+}
+
+/// One row of operands per series column, one lane per epoch.
+fn series_operands<const N: usize, const EPOCHS: usize>(
+    epochs: [[f64; N]; EPOCHS],
+) -> [[f64; EPOCHS]; N] {
+    std::array::from_fn(|column| std::array::from_fn(|epoch| epochs[epoch][column]))
+}
+
+static LUNISOLAR_ARGUMENTS: SeriesArguments<
+    { NUT_LS_ROWS.len() },
+    { argument_steps(&NUT_LS_ROWS).0 },
+> = SeriesArguments::new(&NUT_LS_ROWS);
+static PLANETARY_ARGUMENTS: SeriesArguments<
+    { NUT_PL_ROWS.len() },
+    { argument_steps(&NUT_PL_ROWS).0 },
+> = SeriesArguments::new(&NUT_PL_ROWS);
+static ABBREVIATED_ARGUMENTS: SeriesArguments<
+    { NUT00B_ROWS.len() },
+    { argument_steps(&NUT00B_ROWS).0 },
+> = SeriesArguments::new(&NUT00B_ROWS);
+
+/// Magnitudes below 2^52 turns have an exactly representable quotient.
+const SMALL_QUOTIENT_LIMIT: f64 = D2PI * (1_u64 << 52) as f64;
 
 /// Exact binary64 remainder by the stored `D2PI` word for small quotients.
 ///
@@ -406,25 +614,340 @@ fn paired_fused_arg_sum<const N: usize>(
 /// or one greater. FMA forms the exact residual: both operands are multiples of
 /// the divisor's ulp and a residual smaller than the divisor fits in binary64.
 /// A negative residual identifies the one-too-large quotient and is corrected
-/// by adding the divisor. The final sign preserves negative zero. Larger or
-/// non-finite arguments use the ordinary remainder operation.
+/// by adding the divisor. The final sign preserves negative zero.
 #[inline]
-fn nutation_argument_remainder(angle: f64) -> f64 {
+fn small_quotient_remainder(angle: f64) -> f64 {
     let magnitude = angle.abs();
-    if magnitude < D2PI {
-        angle
-    } else if magnitude < D2PI * (1_u64 << 52) as f64 {
-        let quotient = (magnitude / D2PI).trunc();
-        let residual = (-quotient).mul_add(D2PI, magnitude);
-        let residual = if residual < 0.0 {
-            residual + D2PI
-        } else {
-            residual
-        };
-        residual.copysign(angle)
+    let quotient = (magnitude / D2PI).trunc();
+    let residual = (-quotient).mul_add(D2PI, magnitude);
+    let correction = if residual < 0.0 { D2PI } else { 0.0 };
+    (residual + correction).copysign(angle)
+}
+
+/// [`small_quotient_remainder`] in its domain; larger or non-finite arguments
+/// use the ordinary remainder operation.
+fn nutation_argument_remainder(angle: f64) -> f64 {
+    if angle.abs() < SMALL_QUOTIENT_LIMIT {
+        small_quotient_remainder(angle)
     } else {
         angle % D2PI
     }
+}
+
+// ---------------------------------------------------------------------------
+// Enclosure of the nutation series
+// ---------------------------------------------------------------------------
+//
+// The serial series rounds every partial sum, so its last bits depend on all
+// 1365 terms and none may be skipped. Most are however so small that a cheaper
+// sine and cosine almost never change the final word. This proves when.
+//
+// Let S be the serial partial sum, x its next term and y the same term from a
+// vectorisable kernel, with |x - y| <= m. Rounding to nearest, `round`, never
+// decreases with its operand, and x is already a binary64 word, so
+//   round(y - m) <= x <= round(y + m).
+// If low <= S <= high before the term, then after it
+//   round(low + round(y - m)) <= round(S + x) <= round(high + round(y + m)):
+// the bounds follow every rounding of the serial sums, in the same order. They
+// start equal, and the scaling to radians, products by a positive constant and
+// one sum, keeps them. Large terms use the serial operations, with m = 0.
+// When both final words are equal the serial word, lying between them, is that
+// word. Otherwise nothing is decided and the serial series itself is evaluated.
+
+/// Largest |t| of the secular amplitudes covered by the term margins. The
+/// longest planetary ephemeris, DE441, ends within 153 centuries of J2000.
+const ENCLOSURE_CENTURIES: f64 = 160.0;
+/// Leading rows evaluated with the platform sine and cosine. They hold all but
+/// a few ten-thousandths of the luni-solar and half of the planetary amplitudes.
+const LARGE_LUNISOLAR_ROWS: usize = 112;
+/// [`LARGE_LUNISOLAR_ROWS`] of the planetary series.
+const LARGE_PLANETARY_ROWS: usize = 48;
+/// Bound of |x - y| relative to a term's amplitudes: sixteen units of 2^-53.
+///
+/// The kernel's sine and cosine differ from the exact ones at the serial
+/// argument by at most 5.3: 2.3 from up to four quarter turns of the stored
+/// `D2PI` word instead of the exact ones, 1 from rounding the reduction and 2
+/// from the polynomials. Rounding the products, sums and secular amplitude of
+/// both terms adds at most 6 without fused operations. The remaining 4 admit a
+/// platform sine or cosine wrong by four units in the last place.
+const TERM_MARGIN: f64 = 1.0 / (1_u64 << 49) as f64;
+
+/// Whether a fused multiply-add is one instruction of the compiled target.
+const HARDWARE_FMA: bool = cfg!(any(target_arch = "aarch64", target_feature = "fma"));
+
+/// `a * b + c`, fused only where that is a single instruction. For operations
+/// whose rounding is inside [`TERM_MARGIN`], never for defining arithmetic.
+#[inline(always)]
+fn bounded_mul_add(a: f64, b: f64, c: f64) -> f64 {
+    if HARDWARE_FMA {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
+}
+
+/// Sine and cosine of an unreduced series argument, within [`TERM_MARGIN`] of
+/// the platform functions at the argument's remainder by `D2PI`.
+///
+/// The argument is a small integer combination of angles below one turn, so its
+/// quarter-turn count stays far below 2^20 and both partial products are exact.
+/// Polynomials are the fdlibm kernels on a quarter turn around zero
+/// (Sun Microsystems, 1993). No branch or call prevents vectorisation.
+#[inline(always)]
+fn bounded_sincos(argument: f64) -> (f64, f64) {
+    /// Adding this leaves the nearest integer in the low bits of the word.
+    const INTEGER_SHIFT: f64 = 6755399441055744.0;
+    const QUARTER_TURN: f64 = D2PI / 4.0;
+    /// The first 33 bits of the stored quarter turn, and its other 20 bits.
+    const QUARTER_HIGH: f64 = f64::from_bits(QUARTER_TURN.to_bits() & !0xf_ffff);
+    const QUARTER_LOW: f64 = QUARTER_TURN - QUARTER_HIGH;
+
+    let shifted = argument * (1.0 / QUARTER_TURN) + INTEGER_SHIFT;
+    let quadrant = shifted.to_bits();
+    let quarters = shifted - INTEGER_SHIFT;
+    let r = if HARDWARE_FMA {
+        (-quarters).mul_add(QUARTER_TURN, argument)
+    } else {
+        (argument - quarters * QUARTER_HIGH) - quarters * QUARTER_LOW
+    };
+    let z = r * r;
+    let sine = [
+        2.75573137070700676789e-06,
+        -1.98412698298579493134e-04,
+        8.33333333332248946124e-03,
+        -1.66666666666666324348e-01,
+    ]
+    .into_iter()
+    .fold(
+        bounded_mul_add(z, 1.58969099521155010221e-10, -2.50507602534068634195e-08),
+        |sum, coefficient| bounded_mul_add(sum, z, coefficient),
+    );
+    let sine = bounded_mul_add(sine * z, r, r);
+    let cosine = [
+        -2.75573143513906633035e-07,
+        2.48015872894767294178e-05,
+        -1.38888888888741095749e-03,
+        4.16666666666666019037e-02,
+    ]
+    .into_iter()
+    .fold(
+        bounded_mul_add(z, -1.13596475577881948265e-11, 2.08757232129817482790e-09),
+        |sum, coefficient| bounded_mul_add(sum, z, coefficient),
+    );
+    let cosine = bounded_mul_add(bounded_mul_add(cosine, z, -0.5), z, 1.0);
+    // Odd quadrants exchange the functions; bits one of q and q + 1 negate them.
+    const SIGN: u64 = 1 << 63;
+    let exchange = (quadrant & 1).wrapping_neg();
+    let (sine, cosine) = (sine.to_bits(), cosine.to_bits());
+    let select = |even: u64, odd: u64| (even & !exchange) | (odd & exchange);
+    (
+        f64::from_bits(select(sine, cosine) ^ ((quadrant << 62) & SIGN)),
+        f64::from_bits(select(cosine, sine) ^ ((quadrant.wrapping_add(1) << 62) & SIGN)),
+    )
+}
+
+/// Rows whose sines and cosines are evaluated together.
+const ENCLOSURE_BLOCK_ROWS: usize = 32;
+
+/// [`bounded_sincos`] of one block of rows, vectorised across rows and epochs.
+#[inline(always)]
+fn bounded_sincos_block<const EPOCHS: usize>(
+    operands: &ArgumentOperands<EPOCHS>,
+    partial: &[[f64; EPOCHS]],
+    rows: &[ArgumentStep],
+    sines: &mut [[f64; EPOCHS]; ENCLOSURE_BLOCK_ROWS],
+    cosines: &mut [[f64; EPOCHS]; ENCLOSURE_BLOCK_ROWS],
+) {
+    for (argument, row) in sines.iter_mut().zip(rows) {
+        *argument = row.sum(operands, partial);
+    }
+    for (sine, cosine) in sines
+        .as_flattened_mut()
+        .iter_mut()
+        .zip(cosines.as_flattened_mut())
+    {
+        (*sine, *cosine) = bounded_sincos(*sine);
+    }
+}
+
+/// Longitude and obliquity margins of each term, in evaluation order. Their
+/// rounding to binary32 is far inside the unused part of [`TERM_MARGIN`].
+/// `amplitudes` give the sum of a row's absolute coefficients at the domain end.
+const fn lunisolar_margins() -> [[f32; 2]; NUT_LS_ROWS.len()] {
+    const ROWS: [([i8; 5], [f64; 6]); NUT_LS_ROWS.len()] = NUT_LS_ROWS;
+    let mut margins = [[0.0; 2]; NUT_LS_ROWS.len()];
+    let mut index = 0;
+    while index < margins.len() {
+        let c = &ROWS[ROWS.len() - 1 - index].1;
+        margins[index] = [
+            ((c[0].abs() + c[1].abs() * ENCLOSURE_CENTURIES + c[2].abs()) * TERM_MARGIN) as f32,
+            ((c[3].abs() + c[4].abs() * ENCLOSURE_CENTURIES + c[5].abs()) * TERM_MARGIN) as f32,
+        ];
+        index += 1;
+    }
+    margins
+}
+
+/// [`lunisolar_margins`] of the planetary rows, which have no secular part.
+const fn planetary_margins() -> [[f32; 2]; NUT_PL_ROWS.len()] {
+    const ROWS: [([i8; 13], [f64; 4]); NUT_PL_ROWS.len()] = NUT_PL_ROWS;
+    let mut margins = [[0.0; 2]; NUT_PL_ROWS.len()];
+    let mut index = 0;
+    while index < margins.len() {
+        let c = &ROWS[ROWS.len() - 1 - index].1;
+        margins[index] = [
+            ((c[0].abs() + c[1].abs()) * TERM_MARGIN) as f32,
+            ((c[2].abs() + c[3].abs()) * TERM_MARGIN) as f32,
+        ];
+        index += 1;
+    }
+    margins
+}
+
+/// Largest sum of absolute multipliers in a row.
+const fn largest_multiplier_sum<const N: usize, const C: usize>(
+    rows: &[([i8; N], [f64; C])],
+) -> u32 {
+    let (mut largest, mut row) = (0, 0);
+    while row < rows.len() {
+        let (mut sum, mut column) = (0, 0);
+        while column < N {
+            sum += rows[row].0[column].unsigned_abs() as u32;
+            column += 1;
+        }
+        if sum > largest {
+            largest = sum;
+        }
+        row += 1;
+    }
+    largest
+}
+// Fundamental arguments are below one turn, so no argument of the kernel comes
+// near the 2^20 quarter turns up to which its reduction has exact products.
+const _: () = assert!(largest_multiplier_sum(&NUT_LS_ROWS) < 1 << 10);
+const _: () = assert!(largest_multiplier_sum(&NUT_PL_ROWS) < 1 << 10);
+
+static LUNISOLAR_MARGINS: [[f32; 2]; NUT_LS_ROWS.len()] = lunisolar_margins();
+static PLANETARY_MARGINS: [[f32; 2]; NUT_PL_ROWS.len()] = planetary_margins();
+
+/// Lower and upper partial sums of one accumulator, one lane per epoch.
+#[derive(Clone, Copy)]
+struct Enclosure<const EPOCHS: usize> {
+    low: [f64; EPOCHS],
+    high: [f64; EPOCHS],
+}
+
+impl<const EPOCHS: usize> Enclosure<EPOCHS> {
+    const ZERO: Self = Self {
+        low: [0.0; EPOCHS],
+        high: [0.0; EPOCHS],
+    };
+
+    /// With a term known within `margin`; zero for the serial term itself.
+    #[inline(always)]
+    fn plus(self, term: [f64; EPOCHS], margin: f64) -> Self {
+        Self {
+            low: std::array::from_fn(|epoch| self.low[epoch] + (term[epoch] - margin)),
+            high: std::array::from_fn(|epoch| self.high[epoch] + (term[epoch] + margin)),
+        }
+    }
+}
+
+/// Longitude and obliquity enclosures of one serial sum of `rows`.
+///
+/// `term` combines one row's coefficients with its sine and cosine through the
+/// multiply-add it is given: the defining one for the leading `large_rows`.
+#[inline(always)]
+fn series_enclosures<
+    const N: usize,
+    const C: usize,
+    const ROWS: usize,
+    const SHARED: usize,
+    const EPOCHS: usize,
+>(
+    rows: &[([i8; N], [f64; C]); ROWS],
+    layout: &SeriesArguments<ROWS, SHARED>,
+    margins: &[[f32; 2]; ROWS],
+    large_rows: usize,
+    fundamental: [[f64; N]; EPOCHS],
+    term: impl Fn(fn(f64, f64, f64) -> f64, &[f64; C], usize, f64, f64) -> (f64, f64),
+) -> [Enclosure<EPOCHS>; 2] {
+    let (operands, partial) = layout.shared_sums(&series_operands(fundamental));
+    let (large, small) = rows.split_at(large_rows);
+    let (small_steps, large_steps) = layout.rows.split_at(small.len());
+    let [mut dp, mut de] = [Enclosure::<EPOCHS>::ZERO; 2];
+    let mut sines = [[0.0; EPOCHS]; ENCLOSURE_BLOCK_ROWS];
+    let mut cosines = [[0.0; EPOCHS]; ENCLOSURE_BLOCK_ROWS];
+    for ((rows, steps), margins) in small
+        .rchunks(ENCLOSURE_BLOCK_ROWS)
+        .zip(small_steps.chunks(ENCLOSURE_BLOCK_ROWS))
+        .zip(margins.chunks(ENCLOSURE_BLOCK_ROWS))
+    {
+        bounded_sincos_block(&operands, &partial, steps, &mut sines, &mut cosines);
+        for ((((_, coeff), margins), sine), cosine) in
+            rows.iter().rev().zip(margins).zip(&sines).zip(&cosines)
+        {
+            let terms: [(f64, f64); EPOCHS] = std::array::from_fn(|epoch| {
+                term(bounded_mul_add, coeff, epoch, sine[epoch], cosine[epoch])
+            });
+            dp = dp.plus(terms.map(|(longitude, _)| longitude), f64::from(margins[0]));
+            de = de.plus(terms.map(|(_, obliquity)| obliquity), f64::from(margins[1]));
+        }
+    }
+    for ((_, coeff), &step) in large.iter().rev().zip(large_steps) {
+        let arguments = step.sum(&operands, &partial);
+        let terms: [(f64, f64); EPOCHS] = std::array::from_fn(|epoch| {
+            let (sarg, carg) = era_sincos(nutation_argument_remainder(arguments[epoch]));
+            term(f64::mul_add, coeff, epoch, sarg, carg)
+        });
+        dp = dp.plus(terms.map(|(longitude, _)| longitude), 0.0);
+        de = de.plus(terms.map(|(_, obliquity)| obliquity), 0.0);
+    }
+    [dp, de]
+}
+
+/// The only word [`nut00a_serial`] can return at each epoch, if one.
+/// Every |t| is at most [`ENCLOSURE_CENTURIES`].
+#[inline(never)]
+fn nut00a_enclosures<const EPOCHS: usize>(
+    centuries: [f64; EPOCHS],
+) -> [Option<(f64, f64)>; EPOCHS] {
+    let [dp_ls, de_ls] = series_enclosures(
+        &NUT_LS_ROWS,
+        &LUNISOLAR_ARGUMENTS,
+        &LUNISOLAR_MARGINS,
+        LARGE_LUNISOLAR_ROWS,
+        centuries.map(lunisolar_arguments),
+        |mul_add, coeff, epoch, sarg, carg| {
+            let t = centuries[epoch];
+            (
+                mul_add(mul_add(coeff[1], t, coeff[0]), sarg, coeff[2] * carg),
+                mul_add(mul_add(coeff[4], t, coeff[3]), carg, coeff[5] * sarg),
+            )
+        },
+    );
+    let [dp_pl, de_pl] = series_enclosures(
+        &NUT_PL_ROWS,
+        &PLANETARY_ARGUMENTS,
+        &PLANETARY_MARGINS,
+        LARGE_PLANETARY_ROWS,
+        centuries.map(planetary_arguments),
+        |mul_add, coeff, _, sarg, carg| {
+            (
+                mul_add(coeff[0], sarg, coeff[1] * carg),
+                mul_add(coeff[2], sarg, coeff[3] * carg),
+            )
+        },
+    );
+    std::array::from_fn(|epoch| {
+        // The serial conversion to radians, monotone in both sums.
+        let total = |lunisolar: f64, planetary: f64| lunisolar * U2R + planetary * U2R;
+        let dp = total(dp_ls.low[epoch], dp_pl.low[epoch]);
+        let de = total(de_ls.low[epoch], de_pl.low[epoch]);
+        let decided = dp.to_bits() == total(dp_ls.high[epoch], dp_pl.high[epoch]).to_bits()
+            && de.to_bits() == total(de_ls.high[epoch], de_pl.high[epoch]).to_bits();
+        decided.then_some((dp, de))
+    })
 }
 
 /// Luni-solar nutation accumulation over one coefficient table.
@@ -434,86 +957,32 @@ fn nutation_argument_remainder(angle: f64) -> f64 {
 /// `de += (ce + cet*t)*cos + se*sin`. Shared by the full MHB 2000
 /// series (`NUT_LS_ROWS`) and the 77-term IAU 2000 B series
 /// (`NUT00B_ROWS`), which differ only in the table.
-fn lunisolar_sum(
-    rows: &[([i8; 5], [f64; 6])],
+fn lunisolar_sum<const ROWS: usize, const SHARED: usize>(
+    rows: &[([i8; 5], [f64; 6]); ROWS],
+    arguments: &SeriesArguments<ROWS, SHARED>,
     t: f64,
-    el: f64,
-    elp: f64,
-    f: f64,
-    d: f64,
-    om: f64,
+    fundamental: [f64; 5],
 ) -> (f64, f64) {
-    let fa = [el, elp, f, d, om];
-    let mut dp = 0.0;
-    let mut de = 0.0;
-    for group in rows.rchunks(4) {
-        // Only pure argument sums overlap. Trigonometry and accumulation keep
-        // descending row order; short tails evaluate only their actual rows.
-        let arguments = match group {
-            [a, b, c, d] => interleaved_fused_arg_sums([&d.0, &c.0, &b.0, &a.0], &fa),
-            [a, b, c] => {
-                let [latest, middle] = paired_fused_arg_sum(&c.0, &b.0, &fa);
-                [latest, middle, fused_arg_sum(&a.0, &fa), 0.0]
-            }
-            [a, b] => {
-                let [latest, earliest] = paired_fused_arg_sum(&b.0, &a.0, &fa);
-                [latest, earliest, 0.0, 0.0]
-            }
-            [a] => [fused_arg_sum(&a.0, &fa), 0.0, 0.0, 0.0],
-            _ => unreachable!("rchunks(4) yields one to four rows"),
-        };
-        for ((_, coeff), argument) in group.iter().rev().zip(arguments) {
-            let (sarg, carg) = era_sincos(nutation_argument_remainder(argument));
-            dp += coeff[1].mul_add(t, coeff[0]).mul_add(sarg, coeff[2] * carg);
-            de += coeff[4].mul_add(t, coeff[3]).mul_add(carg, coeff[5] * sarg);
-        }
+    let (mut dp, mut de) = (0.0, 0.0);
+    let arguments = arguments.reduced(&series_operands([fundamental]));
+    // Trigonometry and accumulation keep descending row order.
+    for ((_, coeff), [argument]) in rows.iter().rev().zip(arguments) {
+        let (sarg, carg) = era_sincos(argument);
+        dp += coeff[1].mul_add(t, coeff[0]).mul_add(sarg, coeff[2] * carg);
+        de += coeff[4].mul_add(t, coeff[3]).mul_add(carg, coeff[5] * sarg);
     }
     (dp, de)
 }
 
 /// Planetary MHB 2000 accumulation over `NUT_PL_ROWS` (no `t` terms).
-// Thirteen scalar arguments mirror the ERFA `xpl` struct field-for-field
-// (one per multiplier column); bundling them would obscure the mapping.
-#[allow(clippy::too_many_arguments)]
-fn planetary_sum(
-    al: f64,
-    af: f64,
-    ad: f64,
-    aom: f64,
-    alme: f64,
-    alve: f64,
-    alea: f64,
-    alma: f64,
-    alju: f64,
-    alsa: f64,
-    alur: f64,
-    alne: f64,
-    apa: f64,
-) -> (f64, f64) {
-    let fa = [
-        al, af, ad, aom, alme, alve, alea, alma, alju, alsa, alur, alne, apa,
-    ];
-    let mut dp = 0.0;
-    let mut de = 0.0;
-    for group in NUT_PL_ROWS.rchunks(4) {
-        let arguments = match group {
-            [a, b, c, d] => interleaved_fused_arg_sums([&d.0, &c.0, &b.0, &a.0], &fa),
-            [a, b, c] => {
-                let [latest, middle] = paired_fused_arg_sum(&c.0, &b.0, &fa);
-                [latest, middle, fused_arg_sum(&a.0, &fa), 0.0]
-            }
-            [a, b] => {
-                let [latest, earliest] = paired_fused_arg_sum(&b.0, &a.0, &fa);
-                [latest, earliest, 0.0, 0.0]
-            }
-            [a] => [fused_arg_sum(&a.0, &fa), 0.0, 0.0, 0.0],
-            _ => unreachable!("rchunks(4) yields one to four rows"),
-        };
-        for ((_, coeff), argument) in group.iter().rev().zip(arguments) {
-            let (sarg, carg) = era_sincos(nutation_argument_remainder(argument));
-            dp += coeff[0].mul_add(sarg, coeff[1] * carg);
-            de += coeff[2].mul_add(sarg, coeff[3] * carg);
-        }
+/// Operands follow the multiplier columns of the ERFA `xpl` structure.
+fn planetary_sum(fundamental: [f64; 13]) -> (f64, f64) {
+    let (mut dp, mut de) = (0.0, 0.0);
+    let arguments = PLANETARY_ARGUMENTS.reduced(&series_operands([fundamental]));
+    for ((_, coeff), [argument]) in NUT_PL_ROWS.iter().rev().zip(arguments) {
+        let (sarg, carg) = era_sincos(argument);
+        dp += coeff[0].mul_add(sarg, coeff[1] * carg);
+        de += coeff[2].mul_add(sarg, coeff[3] * carg);
     }
     (dp, de)
 }
@@ -562,13 +1031,64 @@ fn nut00a_cached_centuries(t: f64) -> (f64, f64) {
 /// `(dpsi, deps)` longitude/obliquity nutation tuple in radians, with the
 /// series and accuracy limitations documented on [`nut00a`].
 fn nut00a_centuries(t: f64) -> (f64, f64) {
+    let [angles] = nut00a_epochs([t]);
+    angles
+}
+
+/// [`nut00a_centuries`] at several epochs. Epochs whose enclosure leaves more
+/// than one possible word are evaluated by the serial series itself.
+fn nut00a_epochs<const EPOCHS: usize>(centuries: [f64; EPOCHS]) -> [(f64, f64); EPOCHS] {
+    if !centuries.iter().all(|t| t.abs() <= ENCLOSURE_CENTURIES) {
+        return centuries.map(nut00a_serial);
+    }
+    let enclosed = nut00a_enclosures(centuries);
+    std::array::from_fn(|epoch| enclosed[epoch].unwrap_or_else(|| nut00a_serial(centuries[epoch])))
+}
+
+/// The defining series: the platform sine and cosine of every term and all
+/// scalar operations in their original order. Rarely entered, so its tables of
+/// arguments stay out of the callers' stack frames.
+#[inline(never)]
+fn nut00a_serial(t: f64) -> (f64, f64) {
+    let (dp_ls, de_ls) = lunisolar_sum(
+        &NUT_LS_ROWS,
+        &LUNISOLAR_ARGUMENTS,
+        t,
+        lunisolar_arguments(t),
+    );
+    let (dp_pl, de_pl) = planetary_sum(planetary_arguments(t));
+    // Convert both accumulated nutation series to radians.
+    (dp_ls * U2R + dp_pl * U2R, de_ls * U2R + de_pl * U2R)
+}
+
+/// Evaluate IAU 2000A at neighbouring TT Julian days ahead of their own reads.
+///
+/// The angles only enter the table [`nut00a`] already consults, under the same
+/// century words, so later reads return the bits they would have computed. If
+/// any epoch is nonfinite or retained nothing is evaluated here.
+pub(crate) fn prepare_nutation<const EPOCHS: usize>(jd_tt: [f64; EPOCHS]) {
+    let centuries = jd_tt.map(|jd| (jd - DJ00) / DJC);
+    let missing =
+        |t: &f64| t.is_finite() && crate::pure_cache::erfa_nutation(t.to_bits()).is_none();
+    if centuries.iter().all(missing) {
+        for (t, angles) in centuries.into_iter().zip(nut00a_epochs(centuries)) {
+            crate::pure_cache::retain_erfa_nutation(t.to_bits(), angles);
+        }
+    }
+}
+
+/// Delaunay arguments of the luni-solar series, in radians.
+fn lunisolar_arguments(t: f64) -> [f64; 5] {
     let el = fa_poly_rad(t, FA_L03);
     let elp = mhb_sun_anomaly(t);
     let f = fa_poly_rad(t, FA_F03);
     let d = mhb_moon_elongation(t);
     let om = fa_poly_rad(t, FA_OM03);
-    let (dp_ls, de_ls) = lunisolar_sum(&NUT_LS_ROWS, t, el, elp, f, d, om);
+    [el, elp, f, d, om]
+}
 
+/// MHB 2000 lunar and planetary arguments in series column order, in radians.
+fn planetary_arguments(t: f64) -> [f64; 13] {
     let al = 8328.6914269554f64.mul_add(t, 2.35555598) % D2PI;
     let af = 8433.466158131f64.mul_add(t, 1.627905234) % D2PI;
     let ad = 7771.3771468121f64.mul_add(t, 5.198466741) % D2PI;
@@ -582,11 +1102,9 @@ fn nut00a_centuries(t: f64) -> (f64, f64) {
     let alsa = 21.3299104960f64.mul_add(t, 0.874016757) % D2PI;
     let alur = 7.4781598567f64.mul_add(t, 5.481293872) % D2PI;
     let alne = 3.8127774000f64.mul_add(t, 5.321159000) % D2PI;
-    let (dp_pl, de_pl) = planetary_sum(
+    [
         al, af, ad, aom, alme, alve, alea, alma, alju, alsa, alur, alne, apa,
-    );
-    // Convert both accumulated nutation series to radians.
-    (dp_ls * U2R + dp_pl * U2R, de_ls * U2R + de_pl * U2R)
+    ]
 }
 
 /// IAU 2000 B abbreviated nutation, radians (native ERFA `nut00b`).
@@ -612,7 +1130,7 @@ fn nut00b_centuries(t: f64) -> (f64, f64) {
     let f = 1739527262.8478f64.mul_add(t, 335779.526232) % TURN_ARCSEC * DAS2R;
     let d = 1602961601.2090f64.mul_add(t, 1072260.70369) % TURN_ARCSEC * DAS2R;
     let om = (-6962890.5431f64).mul_add(t, 450160.398036) % TURN_ARCSEC * DAS2R;
-    let (dp, de) = lunisolar_sum(&NUT00B_ROWS, t, el, elp, f, d, om);
+    let (dp, de) = lunisolar_sum(&NUT00B_ROWS, &ABBREVIATED_ARGUMENTS, t, [el, elp, f, d, om]);
     (dp * U2R - 0.135 * DMAS2R, de * U2R + 0.388 * DMAS2R)
 }
 
@@ -680,7 +1198,22 @@ pub(crate) fn source_nut06a_longitude_rate(jd_tt: f64) -> f64 {
     nut06a_rates_centuries((jd_tt - DJ00) / DJC).0
 }
 
+/// Reuse the rates only for the exact same finite TT-century word. Every body
+/// of a chart converts its speed at the same date; nonfinite operands follow
+/// the original arithmetic without retention.
 fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
+    if !t.is_finite() {
+        return nut06a_rates_uncached(t);
+    }
+    if let Some(rates) = crate::pure_cache::nutation_rates(t.to_bits()) {
+        return rates;
+    }
+    let rates = nut06a_rates_uncached(t);
+    crate::pure_cache::retain_nutation_rates(t.to_bits(), rates);
+    rates
+}
+
+fn nut06a_rates_uncached(t: f64) -> (f64, f64) {
     let polynomial_rate = |(_, c1, c2, c3, c4): (f64, f64, f64, f64, f64)| {
         (4.0 * c4)
             .mul_add(t, 3.0 * c3)
@@ -696,11 +1229,20 @@ fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
         fa_poly_rad(t, FA_OM03),
     ];
     let rates = [FA_L03, FA_LP03, FA_F03, FA_D03, FA_OM03].map(polynomial_rate);
+    // An overflowed rate meets a zero multiplier in some row of every column, so
+    // the complete series is undefined; the sparse sums would skip that product.
+    if rates.iter().any(|rate| !rate.is_finite()) {
+        return (f64::NAN, f64::NAN);
+    }
     let (mut value, mut rate) = (0.0, 0.0);
     let (mut longitude_value, mut longitude_rate) = (0.0, 0.0);
-    for (multipliers, coefficients) in NUT_LS_ROWS.iter().rev() {
-        let (sine, cosine) = era_sincos(fused_arg_sum(multipliers, &arguments) % D2PI);
-        let phase_rate = fused_arg_sum(multipliers, &rates);
+    for (((_, coefficients), [argument]), [phase_rate]) in NUT_LS_ROWS
+        .iter()
+        .rev()
+        .zip(LUNISOLAR_ARGUMENTS.reduced(&series_operands([arguments])))
+        .zip(LUNISOLAR_ARGUMENTS.sums(&series_operands([rates])))
+    {
+        let (sine, cosine) = era_sincos(argument);
         let amplitude = coefficients[4].mul_add(t, coefficients[3]);
         value += amplitude.mul_add(cosine, coefficients[5] * sine);
         rate +=
@@ -746,9 +1288,13 @@ fn nut06a_rates_centuries(t: f64) -> (f64, f64) {
     }
     planetary_arguments[12] = 0.00000538691f64.mul_add(t, 0.024381750) * t;
     planetary_rates[12] = 0.024381750 + 2.0 * 0.00000538691 * t;
-    for (multipliers, coefficients) in NUT_PL_ROWS.iter().rev() {
-        let (sine, cosine) = era_sincos(fused_arg_sum(multipliers, &planetary_arguments) % D2PI);
-        let phase_rate = fused_arg_sum(multipliers, &planetary_rates);
+    for (((_, coefficients), [argument]), [phase_rate]) in NUT_PL_ROWS
+        .iter()
+        .rev()
+        .zip(PLANETARY_ARGUMENTS.reduced(&series_operands([planetary_arguments])))
+        .zip(PLANETARY_ARGUMENTS.sums(&series_operands([planetary_rates])))
+    {
+        let (sine, cosine) = era_sincos(argument);
         value += coefficients[2].mul_add(sine, coefficients[3] * cosine);
         rate += (coefficients[2] * cosine - coefficients[3] * sine) * phase_rate;
         longitude_value += coefficients[0].mul_add(sine, coefficients[1] * cosine);
@@ -1377,8 +1923,29 @@ pub fn source_c2t06a_from_j2000_offsets(tt_offset: f64, ut_offset: f64) -> [[f64
     c2t06a_from_offsets(tt_offset, ut_offset, 0.0, 0.0)
 }
 
-/// Common IAU orientation model for finite scalar dates or retained offsets.
+/// Reuse the orientation only for identical TT/UT1 offset words and zero polar
+/// motion, the form of every observing site. All bodies of a topocentric chart
+/// and their rate samples ask for the same few clocks. Nonfinite operands and
+/// supplied polar motion follow the original arithmetic without retention.
 fn c2t06a_from_offsets(tt_offset: f64, ut_offset: f64, xp: f64, yp: f64) -> [[f64; 3]; 3] {
+    let reusable = tt_offset.is_finite()
+        && ut_offset.is_finite()
+        && xp.to_bits() == 0.0_f64.to_bits()
+        && yp.to_bits() == 0.0_f64.to_bits();
+    if !reusable {
+        return c2t06a_uncached(tt_offset, ut_offset, xp, yp);
+    }
+    let key = [tt_offset.to_bits(), ut_offset.to_bits()];
+    if let Some(rotation) = crate::pure_cache::terrestrial_rotation(key) {
+        return rotation;
+    }
+    let rotation = c2t06a_uncached(tt_offset, ut_offset, xp, yp);
+    crate::pure_cache::retain_terrestrial_rotation(key, rotation);
+    rotation
+}
+
+/// Common IAU orientation model for finite scalar dates or retained offsets.
+fn c2t06a_uncached(tt_offset: f64, ut_offset: f64, xp: f64, yp: f64) -> [[f64; 3]; 3] {
     let t = tt_offset / DJC;
     let (gamb, phib, psib, epsa) = pfw06_centuries(t);
     let (dpsi, deps) = source_nut06a_from_j2000_offset(tt_offset);
@@ -1953,6 +2520,36 @@ mod tests {
     }
 
     #[test]
+    fn retained_nutation_rates_keep_every_word() {
+        for t in [-30.0, -0.25, 0.0, 0.25, 0.25_f64.next_up()] {
+            let direct = nut06a_rates_uncached(t);
+            for _ in 0..2 {
+                let retained = nut06a_rates_centuries(t);
+                assert_eq!(retained.0.to_bits(), direct.0.to_bits());
+                assert_eq!(retained.1.to_bits(), direct.1.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn retained_rotation_keeps_every_word_and_polar_motion_stays_separate() {
+        let (tt, ut) = (8766.246_364_593_5, 8766.245_565_874);
+        let direct = c2t06a_uncached(tt, ut, 0.0, 0.0);
+        let bits = |matrix: [[f64; 3]; 3]| matrix.map(|row| row.map(f64::to_bits));
+        for _ in 0..2 {
+            assert_eq!(bits(c2t06a_from_offsets(tt, ut, 0.0, 0.0)), bits(direct));
+        }
+        // Another clock partner and a real pole must not read that entry.
+        assert_eq!(
+            bits(c2t06a_from_offsets(tt, ut.next_up(), 0.0, 0.0)),
+            bits(c2t06a_uncached(tt, ut.next_up(), 0.0, 0.0))
+        );
+        let pole = c2t06a_from_offsets(tt, ut, 1e-6, 2e-6);
+        assert_eq!(bits(pole), bits(c2t06a_uncached(tt, ut, 1e-6, 2e-6)));
+        assert_ne!(bits(pole), bits(direct));
+    }
+
+    #[test]
     fn c2t06a_two_part_date2_grid_is_finer() {
         // The offset representation has a finer grid: a 1 e-10-day
         // nudge after splitting resolves here but vanishes on scalar JD.
@@ -2340,15 +2937,29 @@ mod paired_argument_tests {
         }
     }
 
-    fn compare_table_arguments<const N: usize, const C: usize>(
-        rows: &[([i8; N], [f64; C])],
+    /// Nonfinite operands are excluded: a skipped zero multiplier no longer
+    /// turns them into NaN per row. The series tests cover their totals.
+    fn compare_table_arguments<
+        const N: usize,
+        const C: usize,
+        const ROWS: usize,
+        const SHARED: usize,
+    >(
+        rows: &[([i8; N], [f64; C]); ROWS],
+        arguments: &SeriesArguments<ROWS, SHARED>,
         fa: &[f64; N],
     ) {
-        for pair in rows.rchunks(2) {
-            if let [earlier, later] = pair {
-                let actual = paired_fused_arg_sum(&later.0, &earlier.0, fa);
-                assert_same(actual[0], fused_arg_sum(&later.0, fa));
-                assert_same(actual[1], fused_arg_sum(&earlier.0, fa));
+        for ((mult, _), [sum]) in rows
+            .iter()
+            .rev()
+            .zip(arguments.sums(&series_operands([*fa])))
+        {
+            let expected = fused_arg_sum(mult, fa);
+            // Only the sign of a zero sum can differ from the dense chain.
+            if expected == 0.0 {
+                assert_eq!(sum, 0.0);
+            } else {
+                assert_same(sum, expected);
             }
         }
     }
@@ -2377,80 +2988,184 @@ mod paired_argument_tests {
     }
 
     #[test]
-    fn paired_arguments_preserve_fused_cancellation_in_each_lane() {
+    fn sparse_arguments_preserve_fused_cancellation_in_each_row() {
         let e = f64::EPSILON;
-        for (first, second, fa) in [
-            (
-                [3, 1, 0, 0, 0],
-                [-3, -1, 0, 0, 0],
-                [1.0 + e, -(3.0 + 4.0 * e), 0.0, 0.0, 0.0],
-            ),
-            (
-                [0, 1, 3, 0, 0],
-                [0, -1, -3, 0, 0],
-                [0.0, -(3.0 + 4.0 * e), 1.0 + e, 0.0, 0.0],
-            ),
-        ] {
-            // The exact product is 3 + 3*e. Rounding it before the addition
-            // loses this residual; both the initial and later steps must fuse.
-            let actual = paired_fused_arg_sum(&first, &second, &fa);
-            assert_eq!(actual[0].to_bits(), (-e).to_bits());
-            assert_eq!(actual[1].to_bits(), e.to_bits());
-            assert_same(actual[0], fused_arg_sum(&first, &fa));
-            assert_same(actual[1], fused_arg_sum(&second, &fa));
+        // Exact products are 3 + 3*e: rounding them before the addition loses
+        // the residual, in the initial and later steps alike.
+        const ROWS: [([i8; 6], [f64; 1]); 4] = [
+            ([3, 1, 0, 0, 0, 0], [0.0]),
+            ([0, 1, 3, 0, 0, 0], [0.0]),
+            ([0, -1, 0, -3, 0, 0], [0.0]),
+            ([0, 1, 1, -1, 0, 3], [0.0]),
+        ];
+        static ARGUMENTS: SeriesArguments<4, { argument_steps(&ROWS).0 }> =
+            SeriesArguments::new(&ROWS);
+        let small = 1.0 + e;
+        let fa = [small, -(3.0 + 4.0 * e), small, small, 0.0, small];
+        let sums = ARGUMENTS.sums(&series_operands([fa]));
+        for ([sum], expected) in sums.into_iter().rev().zip([-e, -e, e, -e]) {
+            assert_eq!(sum.to_bits(), expected.to_bits());
         }
+        compare_table_arguments(&ROWS, &ARGUMENTS, &fa);
     }
 
     #[test]
-    fn paired_arguments_match_serial_tables_at_ieee_edges() {
-        fn check<const N: usize, const C: usize>(rows: &[([i8; N], [f64; C])]) {
+    fn sparse_arguments_match_dense_tables_at_finite_edges() {
+        fn check<const N: usize, const C: usize, const ROWS: usize, const SHARED: usize>(
+            rows: &[([i8; N], [f64; C]); ROWS],
+            arguments: &SeriesArguments<ROWS, SHARED>,
+        ) {
             for value in [
                 0.0,
                 -0.0,
                 f64::from_bits(1),
-                -f64::from_bits(1),
                 f64::MIN_POSITIVE,
-                -f64::MIN_POSITIVE,
                 0.125,
-                -2.5,
+                2.5,
                 1.0 + f64::EPSILON,
-                f64::MAX,
-                -f64::MAX,
+                1e300,
             ] {
-                compare_table_arguments(rows, &[value; N]);
+                compare_table_arguments(rows, arguments, &[value; N]);
+                compare_table_arguments(rows, arguments, &[-value; N]);
                 let alternating = std::array::from_fn(|k| if k % 2 == 0 { value } else { -value });
-                compare_table_arguments(rows, &alternating);
-            }
-            for value in [
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::from_bits(0xfff8_0000_0000_0123),
-            ] {
-                for column in 0..N {
-                    let mut fa = [0.25; N];
-                    fa[column] = value;
-                    compare_table_arguments(rows, &fa);
-                }
+                compare_table_arguments(rows, arguments, &alternating);
+                // Distinct operands detect swapped columns and rows.
+                let distinct = std::array::from_fn(|k| (k as f64 + 0.7).sqrt() * value);
+                compare_table_arguments(rows, arguments, &distinct);
             }
         }
-        check(&NUT_LS_ROWS);
-        check(&NUT_PL_ROWS);
-        check(&NUT00B_ROWS);
+        check(&NUT_LS_ROWS, &LUNISOLAR_ARGUMENTS);
+        check(&NUT_PL_ROWS, &PLANETARY_ARGUMENTS);
+        check(&NUT00B_ROWS, &ABBREVIATED_ARGUMENTS);
+    }
+
+    /// Deterministic irregular fractions of one.
+    fn fractions(mut seed: u64) -> impl FnMut() -> f64 {
+        move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        }
     }
 
     #[test]
-    fn paired_series_keep_serial_accumulation_and_odd_tails() {
-        fn compare(t: f64, ls: [f64; 5], pl: [f64; 13]) {
-            for rows in [&NUT_LS_ROWS[..], &NUT00B_ROWS[..]] {
-                let actual = lunisolar_sum(rows, t, ls[0], ls[1], ls[2], ls[3], ls[4]);
-                let expected = serial_lunisolar(rows, t, &ls);
-                assert_same(actual.0, expected.0);
-                assert_same(actual.1, expected.1);
+    fn bounded_functions_stay_well_inside_the_term_margin() {
+        let mut next = fractions(0x9E37_79B9_7F4A_7C15);
+        let mut widest = 0.0_f64;
+        let mut check = |argument: f64| {
+            let (sine, cosine) = bounded_sincos(argument);
+            let (sarg, carg) = era_sincos(nutation_argument_remainder(argument));
+            widest = widest.max((sine - sarg).abs()).max((cosine - carg).abs());
+        };
+        for _ in 0..400_000 {
+            check((next() - 0.5) * 1200.0);
+        }
+        // Both sides of every quadrant and turn boundary in the argument range.
+        for eighth in -1600..=1600 {
+            let boundary = f64::from(eighth) * D2PI / 8.0;
+            for argument in [boundary.next_down(), boundary, boundary.next_up()] {
+                check(argument);
             }
-            let actual = planetary_sum(
-                pl[0], pl[1], pl[2], pl[3], pl[4], pl[5], pl[6], pl[7], pl[8], pl[9], pl[10],
-                pl[11], pl[12],
+        }
+        // Platform error included; the margin also covers the term arithmetic.
+        assert!(widest <= 0.4 * TERM_MARGIN, "{widest:e}");
+    }
+
+    #[test]
+    fn enclosures_return_only_serial_words_and_rarely_abstain() {
+        let mut next = fractions(0xD1B5_4A32_D192_ED03);
+        for (scale, permitted) in [(1.0, 0.08), (8.0, 0.08), (ENCLOSURE_CENTURIES, 0.25)] {
+            let (mut epochs, mut undecided) = (0, 0);
+            for _ in 0..1000 {
+                let centuries: [f64; 4] = std::array::from_fn(|_| (2.0 * next() - 1.0) * scale);
+                let serial = centuries.map(nut00a_serial);
+                for (enclosed, serial) in nut00a_enclosures(centuries).into_iter().zip(serial) {
+                    epochs += 1;
+                    match enclosed {
+                        Some(angles) => {
+                            assert_eq!(angles.0.to_bits(), serial.0.to_bits());
+                            assert_eq!(angles.1.to_bits(), serial.1.to_bits());
+                        }
+                        None => undecided += 1,
+                    }
+                }
+            }
+            let share = f64::from(undecided) / f64::from(epochs);
+            println!("scale {scale}: {share}");
+            assert!(
+                share < permitted,
+                "{share} undecided within {scale} centuries"
             );
+        }
+    }
+
+    #[test]
+    fn enclosure_boundaries_and_nonfinite_epochs_keep_the_serial_series() {
+        for t in [
+            0.0,
+            -0.0,
+            ENCLOSURE_CENTURIES,
+            ENCLOSURE_CENTURIES.next_up(),
+            -ENCLOSURE_CENTURIES,
+            2000.0,
+            1e40,
+            f64::INFINITY,
+            f64::NAN,
+        ] {
+            let serial = nut00a_serial(t);
+            let actual = nut00a_centuries(t);
+            assert_same(actual.0, serial.0);
+            assert_same(actual.1, serial.1);
+        }
+    }
+
+    #[test]
+    fn neighbouring_epochs_keep_their_separate_words() {
+        for century in [-2000.0, -20.0, -0.3, 0.0, 0.2399, 7.5, 1e40, f64::NAN] {
+            let centuries = [-2.0, 2.0, -1.0, 1.0].map(|step| century + step / 8192.0 / DJC);
+            for (t, joint) in centuries.into_iter().zip(nut00a_epochs(centuries)) {
+                let single = nut00a_centuries(t);
+                assert_same(joint.0, single.0);
+                assert_same(joint.1, single.1);
+            }
+        }
+    }
+
+    #[test]
+    fn small_quotient_remainder_equals_the_ieee_remainder() {
+        for quotient in
+            (0..200_u64).chain([1 << 20, (1 << 45) + 1, (1 << 52) - 1, 1 << 52, 1 << 54])
+        {
+            let multiple = quotient as f64 * D2PI;
+            for magnitude in [
+                multiple.next_down().max(0.0),
+                multiple,
+                multiple.next_up(),
+                multiple + 1.0,
+            ] {
+                for angle in [magnitude, -magnitude] {
+                    assert_eq!(
+                        nutation_argument_remainder(angle).to_bits(),
+                        (angle % D2PI).to_bits()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_series_keep_serial_accumulation() {
+        fn compare(t: f64, ls: [f64; 5], pl: [f64; 13]) {
+            let expected = serial_lunisolar(&NUT_LS_ROWS, t, &ls);
+            let actual = lunisolar_sum(&NUT_LS_ROWS, &LUNISOLAR_ARGUMENTS, t, ls);
+            assert_same(actual.0, expected.0);
+            assert_same(actual.1, expected.1);
+            let expected = serial_lunisolar(&NUT00B_ROWS, t, &ls);
+            let actual = lunisolar_sum(&NUT00B_ROWS, &ABBREVIATED_ARGUMENTS, t, ls);
+            assert_same(actual.0, expected.0);
+            assert_same(actual.1, expected.1);
+            let actual = planetary_sum(pl);
             let expected = serial_planetary(&pl);
             assert_same(actual.0, expected.0);
             assert_same(actual.1, expected.1);
@@ -2503,83 +3218,6 @@ mod paired_argument_tests {
             f64::NAN,
         ] {
             compare(value, [value; 5], [value; 13]);
-        }
-        // Empty, one-row and odd prefixes check that no padding row contributes.
-        for length in [0, 1, 2, 3, 76, 77, 78, 677, 678] {
-            let rows = &NUT_LS_ROWS[..length];
-            let fa = [0.125, -0.5, 0.75, 1.25, -2.0];
-            let actual = lunisolar_sum(rows, 0.25, fa[0], fa[1], fa[2], fa[3], fa[4]);
-            let expected = serial_lunisolar(rows, 0.25, &fa);
-            assert_same(actual.0, expected.0);
-            assert_same(actual.1, expected.1);
-        }
-    }
-
-    #[test]
-    fn four_argument_chains_preserve_fused_lanes_and_row_tails() {
-        let e = f64::EPSILON;
-        for (mult, fa) in [
-            (
-                [
-                    [3, 1, 0, 0, 0],
-                    [-3, -1, 0, 0, 0],
-                    [6, 2, 0, 0, 0],
-                    [-6, -2, 0, 0, 0],
-                ],
-                [1.0 + e, -(3.0 + 4.0 * e), 0.0, 0.0, 0.0],
-            ),
-            (
-                [
-                    [0, 1, 3, 0, 0],
-                    [0, -1, -3, 0, 0],
-                    [0, 2, 6, 0, 0],
-                    [0, -2, -6, 0, 0],
-                ],
-                [0.0, -(3.0 + 4.0 * e), 1.0 + e, 0.0, 0.0],
-            ),
-        ] {
-            // Four distinct residuals detect lane swaps and an unfused product.
-            let actual = interleaved_fused_arg_sums([&mult[0], &mult[1], &mult[2], &mult[3]], &fa);
-            for (actual, expected) in actual.into_iter().zip([-e, e, -2.0 * e, 2.0 * e]) {
-                assert_eq!(actual.to_bits(), expected.to_bits());
-            }
-        }
-        fn compare_four<const N: usize, const C: usize>(rows: &[([i8; N], [f64; C])]) {
-            for value in [
-                0.0,
-                -0.0,
-                f64::from_bits(1),
-                f64::MIN_POSITIVE,
-                1.0 + f64::EPSILON,
-                f64::MAX,
-                f64::INFINITY,
-                f64::NAN,
-            ] {
-                let fa = std::array::from_fn(|k| if k % 2 == 0 { value } else { -value });
-                for group in rows.rchunks(4) {
-                    if let [a, b, c, d] = group {
-                        let mult = [&d.0, &c.0, &b.0, &a.0];
-                        let actual = interleaved_fused_arg_sums(mult, &fa);
-                        for (actual, mult) in actual.into_iter().zip(mult) {
-                            assert_same(actual, fused_arg_sum(mult, &fa));
-                        }
-                    }
-                }
-            }
-        }
-        compare_four(&NUT_LS_ROWS);
-        compare_four(&NUT_PL_ROWS);
-        compare_four(&NUT00B_ROWS);
-
-        // Exercise every tail after zero, one and two full groups. The frozen
-        // serial oracle ties each argument to its own coefficient row.
-        for length in 0..=11 {
-            let rows = &NUT_LS_ROWS[..length];
-            let fa = [0.125, -0.75, 1.25, -2.5, 4.0];
-            let actual = lunisolar_sum(rows, 0.25, fa[0], fa[1], fa[2], fa[3], fa[4]);
-            let expected = serial_lunisolar(rows, 0.25, &fa);
-            assert_same(actual.0, expected.0);
-            assert_same(actual.1, expected.1);
         }
     }
 }

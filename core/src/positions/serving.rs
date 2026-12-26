@@ -250,6 +250,16 @@ struct AngularModelSample {
     reads: [Option<CorrectionRead>; DEFLECTORS.len() * 2],
 }
 
+/// Where a rate sample stores its place, and how much of the place it needs.
+#[derive(Clone, Copy)]
+struct SampleCapture<'a> {
+    place: &'a std::cell::Cell<AngularModelSample>,
+    /// Only the correction and its read epochs are consumed: the sample's own
+    /// nutation, frame and output ray are not evaluated, and `output` stays
+    /// zero. See [`samples_stay_in_native_records`] for when this is allowed.
+    correction_only: bool,
+}
+
 /// One successful PPN lookup at its actual closest-approach or observing epoch.
 #[derive(Clone, Copy)]
 struct CorrectionRead {
@@ -306,6 +316,26 @@ impl AngularModelSample {
             }
         }
         support
+    }
+
+    /// [`Self::owns_correction_sample`] for a sample without resolved records.
+    ///
+    /// A native record interval is the maximal one owning its epoch, so an
+    /// epoch inside the central interval has exactly that interval. `None`
+    /// when a central interval is unknown and this proof does not apply.
+    fn owns_unresolved_sample(self, sample: Self) -> Option<bool> {
+        let mut owned = true;
+        for (central, sample) in self.reads.iter().zip(sample.reads) {
+            owned &= match (central, sample) {
+                (None, None) => true,
+                (Some(central), Some(sample)) => {
+                    let (start, end) = central.interval?;
+                    central.body == sample.body && start <= sample.epoch && sample.epoch <= end
+                }
+                _ => false,
+            };
+        }
+        Some(owned)
     }
 
     fn owns_correction_sample(self, sample: Self) -> bool {
@@ -396,13 +426,20 @@ fn central_angular_sample<P: StateProvider>(
 
 /// Record successful correction lookups without changing optional-missing policy.
 fn capture_correction_read<P: StateProvider>(
-    provider: &P,
+    serving: &SealedServing<'_, P>,
     body: i32,
     epoch: f64,
+    observation: f64,
     capture: Option<&std::cell::Cell<[Option<CorrectionRead>; DEFLECTORS.len() * 2]>>,
     scalar_capture: Option<&PpnScalarSamples>,
 ) -> Result<[f64; 3]> {
-    let state = provider.geometric_state(body, epoch)?;
+    // Closest approach depends on the target, so only the reception state is
+    // worth retaining for the other bodies of the same chart.
+    let state = if epoch.to_bits() == observation.to_bits() {
+        serving.support_state(body, epoch)?
+    } else {
+        serving.provider.geometric_state(body, epoch)?
+    };
     if let Some(capture) = capture {
         let mut reads = capture.get();
         let next = reads
@@ -453,6 +490,29 @@ fn cartesian_angular_velocity(
     )
 }
 
+/// Whether rate samples around `jd_tt` can only read native stored records.
+///
+/// Sample offsets stay inside the central nutation and body records, so with
+/// this coverage margin their nutation, frame and record metadata cannot fail
+/// and a caller may skip the ones whose values it does not read. Custom
+/// providers and feeds, and epochs beside a coverage end, never qualify.
+fn samples_stay_in_native_records<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+) -> Result<bool> {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    Ok(serving.reuse_immutable_central
+        && serving.stored_nutation_feed
+        && serving.provider.has_analytic_kinematics()
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && serving
+            .provider
+            .nutation_smooth_interval_tt(jd_tt)?
+            .is_some())
+}
+
 /// Differentiate the same owned local geometry in every serving branch.
 /// Angular rates use exact dyadic fourth-order samples. The established
 /// radial/Cartesian stencil remains independent of this angular improvement.
@@ -468,6 +528,8 @@ fn local_model_velocity<P: StateProvider>(
     topo_at: Option<&SiteStateAt<'_>>,
     angular_at: &dyn Fn(f64) -> Result<AngularModelSample>,
     geometric_support: (f64, f64),
+    uncorrected: bool,
+    lean_samples: bool,
 ) -> Result<(f64, f64, f64)> {
     let sample = |offset: f64| -> Result<[f64; 3]> {
         let epoch = jd_tt + offset;
@@ -476,9 +538,16 @@ fn local_model_velocity<P: StateProvider>(
             topo.sample = Some(at(epoch)?);
         }
         let earth_velocity = if center.do_aber {
-            serving.provider.geometric_state(EARTH, epoch)?.vel()
+            serving.support_state(EARTH, epoch)?.vel()
         } else {
             [0.0; 3]
+        };
+        let stencil_state = |id: i32, jd: f64| {
+            if jd.to_bits() == epoch.to_bits() {
+                serving.support_state(id, jd)
+            } else {
+                serving.provider.geometric_state(id, jd)
+            }
         };
         let vector = sample_apparent_vector(
             &local,
@@ -492,19 +561,11 @@ fn local_model_velocity<P: StateProvider>(
                         observer,
                         time,
                         light_time,
-                        |id, jd| {
-                            serving
-                                .provider
-                                .geometric_state(id, jd)
-                                .map(|state| Some(state.pos()))
-                        },
+                        |id, jd| stencil_state(id, jd).map(|state| Some(state.pos())),
                     )
                 } else {
                     apply_gravitational_deflection(g, observer, time, light_time, |id, jd| {
-                        serving
-                            .provider
-                            .geometric_state(id, jd)
-                            .map(|state| state.pos())
+                        stencil_state(id, jd).map(|state| state.pos())
                     })
                 }
             },
@@ -547,12 +608,32 @@ fn local_model_velocity<P: StateProvider>(
         return Ok((velocity[0], velocity[1], velocity[2]));
     }
     let central = angular_at(0.0)?;
+    let repeats_center = serving.reuse_immutable_central
+        && (topo_at.is_none() || lean_samples)
+        && !crate::trace::is_observed();
     let correction_support = central.correction_support(support);
     let correction_rate = super::derivative::cartesian_rates_on_owned_domain(
         &|offset| {
+            // Every place around an uncorrected ray retains this exact zero.
+            // The derivative still runs, so support errors and the sign of
+            // its zero (negative on a backward stencil) are unchanged.
+            if uncorrected {
+                return Ok(Some(central.correction));
+            }
+            // A one-sided stencil asks for the place already held above.
+            // Asking again would only repeat it, unless a caller's rotation
+            // or trace observer has to receive the request.
+            if offset == 0.0 && repeats_center {
+                return Ok(Some(central.correction));
+            }
             let sample = angular_at(offset)?;
-            Ok(central
-                .owns_correction_sample(sample)
+            let owned = if lean_samples {
+                central.owns_unresolved_sample(sample)
+            } else {
+                None
+            };
+            Ok(owned
+                .unwrap_or_else(|| central.owns_correction_sample(sample))
                 .then_some(sample.correction))
         },
         1.0 / 64.0,
@@ -1247,18 +1328,17 @@ mod physical_angular_model_tests {
                 }
             );
         }
-        // Non-geocentric centers retain the original route even when the
-        // immutable capability is present.
+        // Non-geocentric places have an identically zero correction. Only an
+        // immutable producer may skip the second read that samples it.
         for extra in [FLG_HELCTR, FLG_BARYCTR] {
-            model.central_reads.set(0);
-            serving_compute_tt(
-                &SealedServing::new_stored(&model, &nutation),
-                FRAME_J2000,
-                MERCURY,
-                flags | extra,
-            )
-            .unwrap();
-            assert_eq!(model.central_reads.get(), 2);
+            for (serving, reads) in [
+                (SealedServing::new(&model, &nutation), 2),
+                (SealedServing::new_stored(&model, &nutation), 1),
+            ] {
+                model.central_reads.set(0);
+                serving_compute_tt(&serving, FRAME_J2000, MERCURY, flags | extra).unwrap();
+                assert_eq!(model.central_reads.get(), reads);
+            }
         }
     }
 
@@ -1334,10 +1414,13 @@ mod physical_angular_model_tests {
         let mut model = CountedModel::new();
         model.reuse_states = true;
         let nutation = |_| Ok((0.0, 0.0));
-        for serving in [
-            SealedServing::new(&model, &nutation),
-            SealedServing::new_stored(&model, &nutation),
+        // A native target state may start its own light-time solution, after
+        // one private capability check. The rotation is still asked twice.
+        for (serving, proof_calls) in [
+            (SealedServing::new(&model, &nutation), 0),
+            (SealedServing::new_stored(&model, &nutation), 1),
         ] {
+            model.reset_queries();
             let central_calls = std::cell::Cell::new(0);
             let c2t = |tt: f64, _ut: f64| {
                 if tt.to_bits() == FRAME_J2000.to_bits() {
@@ -1361,7 +1444,7 @@ mod physical_angular_model_tests {
             );
             assert!(matches!(outcome, Err(Error::MathDomain { .. })));
             assert_eq!(central_calls.get(), 2);
-            assert_eq!(model.proof_calls.get(), 0);
+            assert_eq!(model.proof_calls.get(), proof_calls);
         }
     }
 
@@ -1594,7 +1677,7 @@ mod physical_angular_model_tests {
             MERCURY,
             flags,
             (0.0, 0.0, 0.0),
-            &c2t_at,
+            SiteRotation::supplied(&c2t_at),
             false,
             &ut1_at,
             (f64::NEG_INFINITY, f64::INFINITY),
@@ -2947,7 +3030,7 @@ impl<'a, P> SealedServing<'a, P> {
     /// Bind a producer-owned immutable reader and its actual stored nutation.
     /// Callers must own the reader snapshot for the complete borrowed serving;
     /// custom providers or replacement feeds use the public constructor instead.
-    pub(super) fn new_stored(
+    pub(crate) fn new_stored(
         provider: &'a P,
         nutation_at: &'a dyn Fn(f64) -> Result<(f64, f64)>,
     ) -> Self {
@@ -2960,6 +3043,18 @@ impl<'a, P> SealedServing<'a, P> {
             rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
         }
+    }
+
+    /// Whether an equal request returns equal words with nothing else to
+    /// observe, so a search may keep a place instead of computing it again.
+    /// An open trace session observes too: it records the source of each body.
+    pub(crate) fn repeated_requests_are_identical(&self) -> bool {
+        self.reuse_immutable_central && !crate::trace::is_observed() && !crate::trace::is_active()
+    }
+
+    /// Whether nutation is available at one TT epoch.
+    pub(crate) fn serves_nutation_at(&self, jd_tt: f64) -> bool {
+        (self.nutation_at)(jd_tt).is_ok()
     }
 
     /// Lend a producer token only at the native immutable Owned Session entry.
@@ -2977,6 +3072,11 @@ impl<'a, P> SealedServing<'a, P> {
             rate_policy: self.rate_policy,
             owned_apparent_id: token,
         }
+    }
+
+    /// The token lent by [`Self::with_owned_apparent_token`], if any.
+    pub(crate) fn immutable_producer(&self) -> Option<std::num::NonZeroU64> {
+        self.owned_apparent_id
     }
 
     /// Serving geometric-state provider (shared borrow; the
@@ -3003,6 +3103,42 @@ impl<'a, P> SealedServing<'a, P> {
 }
 
 impl<P: StateProvider> SealedServing<'_, P> {
+    /// Observation-epoch state of the Earth or a deflector, shared by targets.
+    ///
+    /// Every body of a chart reads these four at identical TT words. Reuse
+    /// needs the token of an immutable native Session; other servings, other
+    /// bodies and every failure go through the provider unchanged.
+    fn support_state(&self, body: i32, jd_tt: f64) -> Result<GeometricState> {
+        let key = self
+            .owned_apparent_id
+            .filter(|_| matches!(body, SUN | EARTH | JUPITER | SATURN))
+            .map(|producer| [producer.get(), u64::from(body as u32), jd_tt.to_bits()]);
+        if let Some(words) = key.and_then(crate::pure_cache::support_state) {
+            return GeometricState::from_cache_words(body, jd_tt, words);
+        }
+        let state = self.provider.geometric_state(body, jd_tt)?;
+        if let Some(key) = key {
+            crate::pure_cache::retain_support_state(key, state.to_cache_words());
+        }
+        Ok(state)
+    }
+
+    /// Earth acceleration at the observation epoch, shared like
+    /// [`Self::support_state`]. A provider without one is asked every time.
+    fn earth_acceleration(&self, jd_tt: f64) -> Result<Option<[f64; 3]>> {
+        let key = self
+            .owned_apparent_id
+            .map(|producer| [producer.get(), jd_tt.to_bits()]);
+        if let Some(acceleration) = key.and_then(crate::pure_cache::earth_acceleration) {
+            return Ok(Some(acceleration));
+        }
+        let acceleration = self.provider.geometric_acceleration_tt(EARTH, jd_tt)?;
+        if let (Some(key), Some(acceleration)) = (key, acceleration) {
+            crate::pure_cache::retain_earth_acceleration(key, acceleration);
+        }
+        Ok(acceleration)
+    }
+
     /// Physical vector geometry at an original observation TT, in ecliptic
     /// degrees and AU with degree/day and AU/day rates. The observing center
     /// is evaluated before the target, while scalar stored-position entries
@@ -3050,7 +3186,7 @@ impl<P: StateProvider> SealedServing<'_, P> {
             body_id,
             calc_flags,
             geopos,
-            c2t_at,
+            SiteRotation::supplied(c2t_at),
             false,
             true,
             SiteEllipsoid::Iers2010,
@@ -3265,6 +3401,33 @@ pub(super) fn serving_position_core<P: StateProvider>(
     )
 }
 
+/// Whether every place near `jd_tt` has an identically zero correction.
+///
+/// The flags disable deflection and aberration at any light time, so sampling
+/// neighbouring places can only repeat that zero, or fail. The coverage margin
+/// and the owned nutation record rule the failure out for native images;
+/// other providers, and epochs beside a coverage end, keep the sampled route.
+fn has_no_apparent_correction<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    calc_flags: i32,
+) -> Result<bool> {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    // Each sample records its source, which a trace observer can refuse.
+    Ok(serving.reuse_immutable_central
+        && !crate::trace::is_observed()
+        && serving.provider.has_analytic_kinematics()
+        && !wants_aberration(calc_flags)
+        && calc_flags & (FLG_NOGDEFL | FLG_HELCTR | FLG_BARYCTR | FLG_TRUEPOS) != 0
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && serving
+            .provider
+            .nutation_smooth_interval_tt(jd_tt)?
+            .is_some())
+}
+
 /// Shared numerical reduction after choosing the scalar or vector central
 /// acquisition order. Changing the order does not change support selection,
 /// target retardation, frame arithmetic or velocity formulas.
@@ -3282,8 +3445,14 @@ fn serving_position_core_ordered<P: StateProvider>(
     )
 }
 
-/// Original physical-query words. EQUATORIAL selects only the output frame
-/// in this geocentric stored core; no other flag, epoch part or layout is erased.
+/// Flags read only by the frame projection that follows the physical state.
+///
+/// Light time, deflection, aberration and their motion are complete before
+/// `frame_transform` and `projected_apparent_rates` consume any of these.
+const OUTPUT_FRAME_FLAGS: i32 = FLG_EQUATORIAL | FLG_SIDEREAL | FLG_J2000 | FLG_NONUT | FLG_ICRS;
+
+/// Original physical-query words. Only [`OUTPUT_FRAME_FLAGS`] are erased in
+/// this geocentric stored core; no other flag, epoch part or layout is.
 fn owned_apparent_query(
     producer: std::num::NonZeroU64,
     tt: f64,
@@ -3301,7 +3470,7 @@ fn owned_apparent_query(
         hi,
         lo,
         body as u32 as u64,
-        (flags & !FLG_EQUATORIAL) as u32 as u64,
+        (flags & !OUTPUT_FRAME_FLAGS) as u32 as u64,
         u64::from(order == CentralStateOrder::ObserverFirst),
         u64::from(xyz),
     ]
@@ -3447,14 +3616,14 @@ fn serving_position_core_recorded<P: StateProvider>(
     };
     // Scalar positions consume the target first. A physical vector place
     // instead holds the observing center before it acquires the target.
-    let target = serving.provider.geometric_state(body_id, jd_tt)?;
+    let target = serving.support_state(body_id, jd_tt)?;
     // Read only support bodies consumed by the selected center. An unused
     // observer cannot introduce an unrelated coverage failure.
     let (sun_pos, sun_vel) = match center {
         ObservationCenter::Heliocentric => {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(SUN, jd_tt)?,
+                None => serving.support_state(SUN, jd_tt)?,
             };
             (state.pos(), state.vel())
         }
@@ -3464,7 +3633,7 @@ fn serving_position_core_recorded<P: StateProvider>(
         ObservationCenter::Geocentric => {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(EARTH, jd_tt)?,
+                None => serving.support_state(EARTH, jd_tt)?,
             };
             (state.pos(), state.vel())
         }
@@ -3505,15 +3674,11 @@ fn serving_position_core_recorded<P: StateProvider>(
             site_offset: [0.0; 3],
         },
         wants_light_time(calc_flags),
-        (serving.reuse_immutable_central
-            && calc_flags & FLG_TOPOCTR == 0
-            && matches!(center, ObservationCenter::Geocentric))
-        .then_some(target),
+        (serving.reuse_immutable_central && calc_flags & FLG_TOPOCTR == 0).then_some(target),
     )?;
     let reuse_central = serving.reuse_immutable_central
         && calc_flags & FLG_SPEED != 0
-        && calc_flags & FLG_TOPOCTR == 0
-        && matches!(center, ObservationCenter::Geocentric);
+        && calc_flags & FLG_TOPOCTR == 0;
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
     // Capture only producer-owned scalar samples. Lend them only after the
     // existing complete analytic source/acceleration branch has been selected.
@@ -3529,9 +3694,10 @@ fn serving_position_core_recorded<P: StateProvider>(
         calc_flags,
         |id, jd| {
             capture_correction_read(
-                serving.provider,
+                serving,
                 id,
                 jd,
+                jd_tt,
                 (capture.is_some() || reuse_central).then_some(&correction_reads),
                 ppn_scalar_samples.as_ref(),
             )
@@ -3572,7 +3738,7 @@ fn serving_position_core_recorded<P: StateProvider>(
             && serving.rate_policy != RatePolicy::Sampled
             && serving.provider.has_analytic_kinematics()
         {
-            serving.provider.geometric_acceleration_tt(EARTH, jd_tt)?
+            serving.earth_acceleration(jd_tt)?
         } else {
             None
         };
@@ -3586,7 +3752,15 @@ fn serving_position_core_recorded<P: StateProvider>(
             stencil: &stencil_center,
         };
         let motion = if let Some(acceleration) = acceleration {
-            let source = super::state_reads::ProviderReads::new(serving.provider);
+            let observation = match obs_split {
+                Some((hi, lo)) => TwoPartEpoch { hi, lo },
+                None => TwoPartEpoch::split(jd_tt)?,
+            };
+            let source = super::state_reads::ProviderReads::sharing_observation(
+                serving.provider,
+                serving.owned_apparent_id,
+                observation,
+            );
             Some(rates::analytic_apparent_motion(
                 &source,
                 &rate_observation,
@@ -3655,6 +3829,32 @@ fn serving_position_core_recorded<P: StateProvider>(
     Ok(out)
 }
 
+/// Celestial-to-terrestrial orientation of a site by TT and UT1.
+#[derive(Clone, Copy)]
+pub(super) struct SiteRotation<'a> {
+    at: &'a dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    /// An equal request has an equal outcome and nothing else to observe.
+    repeats_exactly: bool,
+}
+
+impl<'a> SiteRotation<'a> {
+    /// A rotation from the caller, which can refuse or observe any request.
+    pub(super) fn supplied(at: &'a dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>) -> Self {
+        Self {
+            at,
+            repeats_exactly: false,
+        }
+    }
+
+    /// The IAU 2006/2000A rotation without polar motion.
+    pub(super) fn native() -> Self {
+        Self {
+            at: &|jd_tt, jd_ut1| crate::erfa::c2t06a(jd_tt, jd_ut1, 0.0, 0.0),
+            repeats_exactly: true,
+        }
+    }
+}
+
 /// Compute a stored apparent place for a geodetic observer.
 ///
 /// `jd_tt` and `jd_ut1` are paired Julian Days. `geopos` contains east longitude,
@@ -3688,7 +3888,7 @@ pub fn serving_compute_tt_topocentric<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
@@ -3701,6 +3901,113 @@ pub fn serving_compute_tt_topocentric<P: StateProvider>(
             serving_vector_state_fallback(serving, jd_tt, body_id, calc_flags, Some(geopos), false)
         }
         outcome => outcome,
+    }
+}
+
+/// Whether `body_id`, the Earth and every served deflector are covered for
+/// `margin_days` on both sides of `jd_tt`. Unknown coverage is never enough.
+fn apparent_place_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    margin_days: f64,
+) -> bool {
+    let well_covered = |body: i32| {
+        serving
+            .provider
+            .body_coverage(body)
+            .is_some_and(|(start, end)| jd_tt - margin_days >= start && jd_tt + margin_days <= end)
+    };
+    well_covered(EARTH)
+        && well_covered(body_id)
+        && [SUN, JUPITER, SATURN]
+            .into_iter()
+            .all(|deflector| !serving.provider.has_body(deflector) || well_covered(deflector))
+}
+
+/// Whether every eclipse contact around a maximum at `jd_max_tt` is served.
+///
+/// Contacts lie within hours of the maximum. When this holds, solving them
+/// cannot meet a coverage end, so a caller that reads only the maximum gets
+/// the same outcome without them. Beside an end, solving them can end the
+/// search instead, and they must not be skipped.
+pub(crate) fn eclipse_contacts_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_max_tt: f64,
+) -> bool {
+    contacts_well_covered(serving, jd_max_tt, SUN)
+}
+
+/// [`eclipse_contacts_well_covered`] for the Moon and one occulted `body_id`.
+pub(crate) fn contacts_well_covered<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_max_tt: f64,
+    body_id: i32,
+) -> bool {
+    // Wider than the contact windows plus the light time and rate samples.
+    const CONTACT_MARGIN_DAYS: f64 = 2.0;
+    [body_id, MOON]
+        .into_iter()
+        .all(|body| apparent_place_well_covered(serving, jd_max_tt, body, CONTACT_MARGIN_DAYS))
+        && [-CONTACT_MARGIN_DAYS, CONTACT_MARGIN_DAYS]
+            .into_iter()
+            .all(|offset| (serving.nutation_at)(jd_max_tt + offset).is_ok())
+}
+
+/// Whether one stored polynomial of each body serves the geocentric Moon and
+/// `body_id` within `half_width_days` of a TT epoch, light time included.
+///
+/// A provider without stored bounds answers no: it declares nothing.
+pub(crate) fn has_no_joint_near<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    body_id: i32,
+    jd_tt: f64,
+    half_width_days: f64,
+) -> bool {
+    // Longer than the light time of the Moon, and of any other served body.
+    const LUNAR_LIGHT_TIME_DAYS: f64 = 1e-4;
+    const LIGHT_TIME_DAYS: f64 = 0.5;
+    [
+        (EARTH, LUNAR_LIGHT_TIME_DAYS),
+        (MOON, LUNAR_LIGHT_TIME_DAYS),
+        (body_id, LIGHT_TIME_DAYS),
+    ]
+    .into_iter()
+    .all(|(body, light_time)| {
+        matches!(
+            serving.provider.smooth_interval_tt(body, jd_tt),
+            Ok(Some((start, end)))
+                if jd_tt - half_width_days - light_time >= start && jd_tt + half_width_days <= end
+        )
+    })
+}
+
+/// Flags for a topocentric place whose caller reads only its position.
+///
+/// The position is complete before any rate is differentiated, so `FLG_SPEED`
+/// is dropped. Rate sampling can still change the outcome beside a coverage
+/// end: a sample outside the image moves the whole request, position included,
+/// to the vector fallback. There, and wherever coverage is unknown, the
+/// complete `FLG_SPEED` request is kept so served words stay the same.
+/// A nutation feed supplied by the caller can refuse any sample, so it keeps
+/// the complete request as well.
+pub(crate) fn position_only_flags<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    jd_tt: f64,
+    body_id: i32,
+    calc_flags: i32,
+) -> i32 {
+    // Wider than every rate sample plus the light time of any served body.
+    const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    if serving.repeated_requests_are_identical()
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && [-COVERAGE_MARGIN_DAYS, COVERAGE_MARGIN_DAYS]
+            .into_iter()
+            .all(|offset| serving.serves_nutation_at(jd_tt + offset))
+    {
+        calc_flags & !FLG_SPEED
+    } else {
+        calc_flags | FLG_SPEED
     }
 }
 
@@ -3731,7 +4038,7 @@ pub fn serving_compute_xyz_tt_topocentric<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         true,
         earth_term,
         site_ellipsoid,
@@ -3772,7 +4079,7 @@ pub fn serving_compute_tt_topocentric_split<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
@@ -3816,13 +4123,57 @@ pub fn serving_compute_tt_topocentric_direct<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
         obs_split,
         None,
     )
+}
+
+/// Stored scalar place for the native site rotation on the WGS84 ellipsoid.
+///
+/// Equal to [`serving_compute_tt_topocentric`], or with `want_xyz` to
+/// [`serving_compute_xyz_tt_topocentric`], without the surface-Earth term.
+/// The rotation is known to repeat exactly, so a rate sample may reuse the
+/// central place.
+pub(crate) fn serving_compute_native_topocentric<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    (jd_tt, jd_ut1): (f64, f64),
+    body_id: i32,
+    calc_flags: i32,
+    geopos: (f64, f64, f64),
+    want_xyz: bool,
+) -> Result<(PositionResult, i32)> {
+    match serving_topocentric_core(
+        serving,
+        jd_tt,
+        jd_ut1,
+        body_id,
+        calc_flags,
+        geopos,
+        SiteRotation::native(),
+        want_xyz,
+        false,
+        SiteEllipsoid::Wgs84,
+        None,
+        None,
+    ) {
+        Err(Error::LebOutOfRange { .. })
+            if vector_fallback_central_covered(serving.provider, body_id, jd_tt) =>
+        {
+            serving_vector_state_fallback(
+                serving,
+                jd_tt,
+                body_id,
+                calc_flags,
+                Some(geopos),
+                want_xyz,
+            )
+        }
+        outcome => outcome,
+    }
 }
 
 /// Stored topocentric place with the caller's actual TT-to-UT1 model.
@@ -3837,7 +4188,7 @@ pub(super) fn serving_compute_topocentric_with_clock<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     ut1_at: &dyn Fn(f64) -> Result<f64>,
     clock_support: (f64, f64),
@@ -3849,7 +4200,7 @@ pub(super) fn serving_compute_topocentric_with_clock<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         false,
         SiteEllipsoid::Wgs84,
@@ -3887,7 +4238,7 @@ fn serving_topocentric_core<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
@@ -3901,7 +4252,7 @@ fn serving_topocentric_core<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         earth_term,
         site_ellipsoid,
@@ -3922,7 +4273,7 @@ fn serving_topocentric_core_ordered<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
@@ -3937,7 +4288,7 @@ fn serving_topocentric_core_ordered<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         earth_term,
         site_ellipsoid,
@@ -3957,15 +4308,16 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
     obs_split: Option<(f64, f64)>,
     order: CentralStateOrder,
     ut1_at: Option<SiteClock<'_>>,
-    capture: Option<&std::cell::Cell<AngularModelSample>>,
+    capture: Option<SampleCapture<'_>>,
 ) -> Result<(PositionResult, i32)> {
+    let c2t_at = rotation.at;
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
@@ -3981,7 +4333,14 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                     CentralStateOrder::ObserverFirst => obs_split,
                 };
                 return serving_position_core_recorded(
-                    serving, jd_tt, body_id, calc_flags, want_xyz, split, order, capture,
+                    serving,
+                    jd_tt,
+                    body_id,
+                    calc_flags,
+                    want_xyz,
+                    split,
+                    order,
+                    capture.map(|capture| capture.place),
                 );
             }
             TopoPlan::Topocentric {
@@ -4007,13 +4366,13 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     let c2t = c2t_at(jd_tt, jd_ut1)?;
     let central = topocentric_offset(lon_deg, lat_deg, height_m, c2t, site_ellipsoid)?;
     let (topo_pos, topo_vel) = central.pair();
-    let target = serving.provider.geometric_state(body_id, jd_tt)?;
+    let target = serving.support_state(body_id, jd_tt)?;
     // Only a geocentric topocentric center consumes the site offset.
     let (obs_pos, obs_vel, earth_vel, compose_center, compose_topo) =
         if (calc_flags & FLG_HELCTR) != 0 {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(SUN, jd_tt)?,
+                None => serving.support_state(SUN, jd_tt)?,
             };
             (
                 state.pos(),
@@ -4033,7 +4392,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         } else {
             let state = match held_observer {
                 Some(state) => state,
-                None => serving.provider.geometric_state(EARTH, jd_tt)?,
+                None => serving.support_state(EARTH, jd_tt)?,
             };
             let (ep, ev) = (state.pos(), state.vel());
             let obs = [
@@ -4060,14 +4419,14 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         ObservationCenter::Heliocentric => (obs_pos, obs_vel),
         ObservationCenter::Barycentric => ([0.0; 3], [0.0; 3]),
         _ => {
-            let sun = serving.provider.geometric_state(SUN, jd_tt)?;
+            let sun = serving.support_state(SUN, jd_tt)?;
             (sun.pos(), sun.vel())
         }
     };
     let (earth_pos, earth_vel_state) = match compose_center {
         ObservationCenter::Barycentric | ObservationCenter::Heliocentric => ([0.0; 3], [0.0; 3]),
         _ => {
-            let earth = serving.provider.geometric_state(EARTH, jd_tt)?;
+            let earth = serving.support_state(EARTH, jd_tt)?;
             (earth.pos(), earth.vel())
         }
     };
@@ -4093,7 +4452,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         );
         op
     });
-    let lt = provider_light_time(
+    let lt = provider_light_time_with_initial(
         serving.provider,
         body_id,
         jd_tt,
@@ -4107,8 +4466,11 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 .unwrap_or([0.0; 3]),
         },
         wants_light_time(calc_flags),
+        serving.reuse_immutable_central.then_some(target),
     )?;
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
+    let reuse_central =
+        serving.reuse_immutable_central && rotation.repeats_exactly && calc_flags & FLG_SPEED != 0;
     let corrected = apply_deflection_and_aberration(
         lt.geo_pos(),
         rel.aberration_vel(),
@@ -4119,10 +4481,11 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         calc_flags,
         |id, jd| {
             capture_correction_read(
-                serving.provider,
+                serving,
                 id,
                 jd,
-                capture.map(|_| &correction_reads),
+                jd_tt,
+                (capture.is_some() || reuse_central).then_some(&correction_reads),
                 None,
             )
         },
@@ -4137,11 +4500,22 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     // `earth_vel` drives aberration: the observer velocity on the
     // topocentric branch (diurnal aberration), zeros elsewhere.
     debug_assert_eq!(rel.aberration_vel(), earth_vel);
+    if let Some(capture) = capture.filter(|capture| capture.correction_only) {
+        // The record interval of each read is resolved only when it is needed.
+        capture.place.set(AngularModelSample {
+            output: [0.0; 3],
+            apparent: corrected.pos(),
+            correction: corrected.correction_increment(),
+            reads: correction_reads.get(),
+        });
+        super::routing::record_stored_trace_source(body_id)?;
+        return Ok(([0.0; 6], calc_flags));
+    }
     let (dpsi, deps) = (serving.nutation_at)(jd_tt)?;
     let frames = frame_matrices_for_date(jd_tt, dpsi, deps)?;
     let shaped = frame_transform(corrected.pos(), jd_tt, calc_flags, want_xyz, frames)?;
     if let Some(capture) = capture {
-        capture.set(AngularModelSample {
+        capture.place.set(AngularModelSample {
             output: shaped,
             apparent: corrected.pos(),
             correction: corrected.correction_increment(),
@@ -4180,6 +4554,19 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             do_aber,
             Some(StencilTopo::new(topo_pos, topo_vel, None)?),
         )?;
+        // Only a native central place of this exact query replaces the
+        // sampler's own evaluation at the zero offset.
+        let central_place = reuse_central.then(|| CentralAngularPlace {
+            query: CentralAngularQuery::new(jd_tt, obs_split, body_id, calc_flags, order),
+            apparent: corrected.pos(),
+            correction: corrected.correction_increment(),
+            frames: &frames,
+            reads: correction_reads.get(),
+        });
+        // Cartesian rates differentiate the complete output ray instead.
+        let lean_samples = !want_xyz
+            && rotation.repeats_exactly
+            && samples_stay_in_native_records(serving, jd_tt, body_id)?;
         let angular_at = |offset: f64| {
             let epoch = jd_tt + offset;
             let sample_ut1 = match (offset == 0.0, ut1_at) {
@@ -4191,7 +4578,13 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 let whole = epoch.floor();
                 (whole, epoch - whole)
             });
-            let capture = std::cell::Cell::new(AngularModelSample::default());
+            if let (true, Some(central)) = (offset == 0.0, &central_place) {
+                let query = CentralAngularQuery::new(epoch, split, body_id, calc_flags, order);
+                if let Some(sample) = central_angular_sample(serving, central, query)? {
+                    return Ok(sample);
+                }
+            }
+            let place = std::cell::Cell::new(AngularModelSample::default());
             serving_topocentric_core_recorded(
                 serving,
                 epoch,
@@ -4199,16 +4592,19 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 body_id,
                 calc_flags & !(FLG_SPEED | FLG_SPEED3),
                 geopos,
-                c2t_at,
+                rotation,
                 true,
                 earth_term,
                 site_ellipsoid,
                 split,
                 order,
                 ut1_at,
-                Some(&capture),
+                Some(SampleCapture {
+                    place: &place,
+                    correction_only: lean_samples && offset != 0.0,
+                }),
             )
-            .map(|_| capture.get())
+            .map(|_| place.get())
         };
         let mut support = angular_geometry_support(
             serving.provider,
@@ -4276,6 +4672,8 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             Some(&topo_at),
             &angular_at,
             support,
+            false,
+            lean_samples,
         )?
     } else {
         (0.0, 0.0, 0.0)
@@ -4711,7 +5109,7 @@ mod owned_apparent_operand_tests {
     use super::*;
 
     #[test]
-    fn physical_query_erases_only_equatorial_and_preserves_split_and_sidereal() {
+    fn physical_query_erases_only_output_frames_and_preserves_split() {
         let producer = std::num::NonZeroU64::new(9).unwrap();
         let query = |tt, parts, flags, order, xyz| {
             owned_apparent_query(producer, tt, parts, MARS, flags, order, xyz)
@@ -4723,26 +5121,25 @@ mod owned_apparent_operand_tests {
             CentralStateOrder::TargetFirst,
             false,
         );
-        assert_eq!(
-            base,
-            query(
-                2451545.0,
-                None,
-                FLG_SPEED | FLG_EQUATORIAL,
-                CentralStateOrder::TargetFirst,
-                false
-            )
-        );
-        assert_ne!(
-            base,
-            query(
-                2451545.0,
-                None,
-                FLG_SPEED | FLG_SIDEREAL,
-                CentralStateOrder::TargetFirst,
-                false
-            )
-        );
+        for frame in [
+            FLG_EQUATORIAL,
+            FLG_SIDEREAL,
+            FLG_NONUT,
+            FLG_J2000,
+            FLG_ICRS,
+            FLG_SIDEREAL | FLG_NONUT | FLG_EQUATORIAL,
+        ] {
+            assert_eq!(
+                base,
+                query(
+                    2451545.0,
+                    None,
+                    FLG_SPEED | frame,
+                    CentralStateOrder::TargetFirst,
+                    false
+                )
+            );
+        }
         assert_ne!(
             base,
             query(
@@ -4791,8 +5188,6 @@ mod owned_apparent_operand_tests {
             )
         );
         for flag in [
-            FLG_NONUT,
-            FLG_J2000,
             FLG_TRUEPOS,
             FLG_NOGDEFL,
             FLG_NOABERR,

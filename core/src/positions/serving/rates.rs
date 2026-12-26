@@ -8,7 +8,8 @@ use super::{
     AngularModelSample, CentralAngularPlace, CentralAngularQuery, CentralStateOrder,
     LightTimeSolution, OwnedApparentMotion, PpnScalarSamples, SealedServing, StateProvider,
     StencilCenter, TwoPartEpoch, angular_geometry_support, central_angular_sample,
-    compensated_dot3, local_model_velocity, serving_position_core_recorded, shift_state_word_parts,
+    has_no_apparent_correction, local_model_velocity, serving_position_core_recorded,
+    shift_state_word_parts,
 };
 use crate::constants::{FLG_SPEED, FLG_SPEED3};
 use crate::errors::Result;
@@ -31,8 +32,9 @@ pub(super) struct RateObservation<'a> {
 /// Differentiate the solved propagation and enabled apparent corrections.
 ///
 /// Acceleration has already passed the caller's lazy analytic-kinematics gate.
-/// Retain relative-velocity lookup before Word reads, including its errors,
-/// and use the original emission Jacobian without another propagation solve.
+/// The expanded Word states below carry the relative motion, so no separately
+/// rounded relative velocity is read. The original emission Jacobian is used
+/// without another propagation solve.
 pub(super) fn analytic_apparent_motion<S: ApparentRateReads + ?Sized>(
     source: &S,
     rate_observation: &RateObservation<'_>,
@@ -51,30 +53,11 @@ pub(super) fn analytic_apparent_motion<S: ApparentRateReads + ?Sized>(
     // Keep the small emission Jacobian separate from unity. Rounding
     // `1 - delay_rate` first loses barycentric velocity bits before
     // the observer subtraction, especially for close relative rays.
-    let mut analytic_center = *stencil_center;
-    let target_velocity = lt.retarded_state().1;
     let observation = match obs_split {
         Some((hi, lo)) => TwoPartEpoch { hi, lo },
         None => TwoPartEpoch::split(jd_tt)?,
     };
     let emission = observation.add_offset(-lt.light_time_days())?;
-    let paired = match observer_body {
-        Some(observer) => {
-            source.eval_relative_velocity_two_part(body_id, emission, observer, observation)?
-        }
-        None => None,
-    };
-    analytic_center.geo_vel = std::array::from_fn(|i| match paired {
-        Some(relative) => (-lt.light_time_rate()).mul_add(target_velocity[i], relative[i]),
-        None => compensated_dot3(
-            [1.0, -1.0, -lt.light_time_rate()],
-            [
-                target_velocity[i],
-                stencil_center.observer_vel[i],
-                target_velocity[i],
-            ],
-        ),
-    });
     let expand = |pair: [f64; 2]| Word {
         hi: pair[0],
         lo: pair[1],
@@ -105,7 +88,7 @@ pub(super) fn analytic_apparent_motion<S: ApparentRateReads + ?Sized>(
     };
     apparent_motion(
         source,
-        &analytic_center,
+        stencil_center,
         jd_tt,
         lt.light_time_days(),
         lt.light_time_rate(),
@@ -182,6 +165,8 @@ pub(super) fn sampled_apparent_rates<P: StateProvider>(
         None,
         &angular_at,
         support,
+        has_no_apparent_correction(serving, jd_tt, body_id, calc_flags)?,
+        false,
     )
 }
 

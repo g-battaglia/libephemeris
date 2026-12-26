@@ -1882,6 +1882,30 @@ impl Session {
         })
     }
 
+    /// Find only the maximum and type of a global solar eclipse from UT1.
+    ///
+    /// Arguments, selection, words and errors are those of [`Self::sol_eclipse_when_glob`],
+    /// whose contact times are not calculated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native input, configuration, data-coverage or calculation
+    /// failure of that search.
+    pub fn sol_eclipse_maximum_when_glob(
+        &self,
+        jd: f64,
+        flags: i32,
+        eclipse_type: i32,
+        backwards: bool,
+    ) -> Result<EclipseMaximum, Error> {
+        let (status, time) = native(
+            "sol_eclipse_when_glob",
+            self.engine
+                .sol_eclipse_maximum_when_glob(jd, flags, eclipse_type, backwards),
+        )?;
+        Ok(EclipseMaximum { status, time })
+    }
+
     /// Find a global lunar eclipse from UT1.
     ///
     /// # Arguments
@@ -1918,6 +1942,30 @@ impl Session {
             times,
             diagnostic: None,
         })
+    }
+
+    /// Find only the maximum and type of a global lunar eclipse from UT1.
+    ///
+    /// Arguments, selection, words and errors are those of [`Self::lun_eclipse_when`],
+    /// whose contact times are not calculated.
+    ///
+    /// # Errors
+    ///
+    /// Returns the native input, configuration, data-coverage or calculation
+    /// failure of that search.
+    pub fn lun_eclipse_maximum_when(
+        &self,
+        jd: f64,
+        flags: i32,
+        eclipse_type: i32,
+        backwards: bool,
+    ) -> Result<EclipseMaximum, Error> {
+        let (status, time) = native(
+            "lun_eclipse_when",
+            self.engine
+                .lun_eclipse_maximum_when(jd, flags, eclipse_type, backwards),
+        )?;
+        Ok(EclipseMaximum { status, time })
     }
 
     /// Calculate solar-eclipse geography and circumstances at UT1.

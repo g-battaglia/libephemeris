@@ -7,7 +7,7 @@
 //! geographic arguments belong to the current query.
 use super::*;
 use crate::houses::{
-    HousesJdProviders, HousesSiderealProviders, fold_hsys_case, houses_ex_buffer_via,
+    CuspRequest, HousesJdProviders, HousesSiderealProviders, fold_hsys_case, houses_ex_buffer_via,
     sidereal_selection_for_context,
 };
 use crate::sidereal::SealedAyanamshaServing;
@@ -510,6 +510,8 @@ impl Session {
     /// Used by houses and caller geometry; does not evaluate an unbound body.
     pub fn frame_at(&self, jd_ut: f64) -> Result<(f64, f64), Error> {
         let dt = self.sidereal_delta(jd_ut)?;
+        // A second read on purpose: observed rows acquired on demand can serve
+        // it after the first one failed.
         let jd_tt = jd_ut + self.deltat(jd_ut)?;
         let (dpsi, deps) = crate::erfa::nut06a(jd_tt)?;
         house_armc_obliquity_deg(jd_ut, &dt, dpsi.to_degrees(), deps.to_degrees())
@@ -757,9 +759,16 @@ impl Session {
         }
         // The existing stencil wraps degrees, not radians. Shape only the
         // central positions after differentiation; rates retain degrees/day.
-        let sample = |jd| self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, hsys);
+        let sample = |jd, request| {
+            self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, hsys, request)
+        };
         let (mut cusps, mut angles, cusp_speeds, angle_speeds) =
-            crate::houses::houses_ex2_buffer_via(&sample, jd_ut, fold_hsys_case(char::from(hsys)))?;
+            crate::houses::houses_ex2_buffer_via(
+                &sample,
+                || self.prepare_house_rates(jd_ut),
+                jd_ut,
+                fold_hsys_case(char::from(hsys)),
+            )?;
         if flags & FLG_RADIANS != 0 {
             cusps
                 .iter_mut()
@@ -790,9 +799,15 @@ impl Session {
         lat: f64,
         lon: f64,
     ) -> Result<GauquelinSectors, Error> {
-        let sample = |jd| self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, b'G');
-        let (mut sectors, mut angles, speeds, angle_speeds) =
-            crate::houses::houses_ex2_buffer_via(&sample, jd_ut, 'G')?;
+        let sample = |jd, request| {
+            self.house_sample_buffer(jd, flags & !FLG_RADIANS, lat, lon, b'G', request)
+        };
+        let (mut sectors, mut angles, speeds, angle_speeds) = crate::houses::houses_ex2_buffer_via(
+            &sample,
+            || self.prepare_house_rates(jd_ut),
+            jd_ut,
+            'G',
+        )?;
         if flags & FLG_RADIANS != 0 {
             sectors
                 .iter_mut()
@@ -815,6 +830,30 @@ impl Session {
         })
     }
 
+    /// Evaluate the nutation of the four neighbouring rate samples together.
+    /// This is only an optimisation of [`Self::frame_at`]: a clock error leaves
+    /// its report to the sample which consumes that epoch.
+    fn prepare_house_rates(&self, jd_ut: f64) {
+        use crate::houses::{EX2_DT_DAYS, EX2_DT_HALF_DAYS};
+        // Observed rows may be acquired on demand: keep their original reads.
+        if self.ctx.effective_iers_delta_t() {
+            return;
+        }
+        let mut epochs_tt = [
+            jd_ut - EX2_DT_DAYS,
+            jd_ut + EX2_DT_DAYS,
+            jd_ut - EX2_DT_HALF_DAYS,
+            jd_ut + EX2_DT_HALF_DAYS,
+        ];
+        for epoch in &mut epochs_tt {
+            match self.deltat(*epoch) {
+                Ok(delta) => *epoch += delta,
+                Err(_) => return,
+            }
+        }
+        crate::erfa::prepare_nutation(epochs_tt);
+    }
+
     /// Twelve-cusp projection with layout validation, never unchecked indexing.
     fn house_sample(
         &self,
@@ -830,7 +869,8 @@ impl Session {
                 flags,
             });
         }
-        let (cusps, angles) = self.house_sample_buffer(jd, flags, lat, lon, hsys)?;
+        let (cusps, angles) =
+            self.house_sample_buffer(jd, flags, lat, lon, hsys, CuspRequest::All)?;
         Ok((twelve(cusps)?, angles))
     }
 
@@ -845,6 +885,7 @@ impl Session {
         lat: f64,
         lon: f64,
         hsys: u8,
+        request: CuspRequest,
     ) -> Result<(crate::houses::CuspBuffer, [f64; 8]), Error> {
         if !hsys.is_ascii_alphabetic() {
             return Err(Error::UnsupportedFlagCombination {
@@ -865,6 +906,7 @@ impl Session {
                         selection,
                         jd_providers,
                         sid_providers,
+                        request,
                     )
                 },
             );
@@ -916,6 +958,7 @@ impl Session {
             selection,
             &jd_providers,
             &sid_providers,
+            request,
         )
     }
 }

@@ -84,7 +84,8 @@ impl Session {
                     &dt,
                     flags,
                     body,
-                )?;
+                )?
+                .with_native_clock(stack.delta_cfg);
                 event::lun_occult_when_glob_sealed(&bound, jd, mask, backward, one_try)
             });
         }

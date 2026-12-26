@@ -14,6 +14,7 @@ use crate::native_heliacal::{self, HeliacalAcquisition};
 use crate::positions::heliacal_star::CatalogHeliacalStar;
 use crate::positions::vislim::{NativeVisibilityObserver, apparent_separation};
 use crate::vislim::VisibilityPlace;
+use std::cell::RefCell;
 
 /// Native search input: the body identity has already been selected, while
 /// the public visibility-window key remains owned for its separate lookup.
@@ -36,9 +37,90 @@ struct StoredSearch<'a> {
     flags: i32,
     catalog: Option<CatalogHeliacalStar>,
     model: Box<dyn HeliacalOpticalModel>,
+    /// UT days between two instants at which every kind of read succeeded.
+    served: Option<[f64; 2]>,
+    /// Latest places by body and UT bits.
+    places: RefCell<Recent<(i32, u64), [f64; 6], 4>>,
+    /// Latest photometry of the searched body by UT bits.
+    photometry: RefCell<Recent<u64, [f64; 20], 1>>,
+}
+
+/// The last few results of a repeated calculation; the oldest is replaced.
+struct Recent<K, V, const N: usize> {
+    entries: [Option<(K, V)>; N],
+    next: usize,
+}
+
+impl<K: PartialEq + Copy, V: Copy, const N: usize> Recent<K, V, N> {
+    fn new() -> Self {
+        Self {
+            entries: [None; N],
+            next: 0,
+        }
+    }
+
+    fn get(&self, key: K) -> Option<V> {
+        let mut entries = self.entries.iter().flatten();
+        entries
+            .find(|(known, _)| *known == key)
+            .map(|(_, value)| *value)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        self.entries[self.next] = Some((key, value));
+        self.next = (self.next + 1) % N;
+    }
+}
+
+/// Visibility margin while the Sun is up or the object is below the horizon.
+const NOT_VISIBLE_MARGIN: f64 = -99.0;
+
+/// Error allowed for [`approximate_sun_altitude`], ten times its real one.
+const SUN_ALTITUDE_ERROR_DEG: f64 = 0.25;
+
+/// Solar altitude without refraction from the mean orbit, in degrees.
+///
+/// It only shows which samples lie clearly outside a tested interval; no result
+/// contains the value itself. `None` outside the years 1858 to 2132.
+fn approximate_sun_altitude(ut: f64, site: [f64; 3]) -> Option<f64> {
+    if !(2_400_000.0..2_500_000.0).contains(&ut)
+        || !site[0].is_finite()
+        || !(-90.0..=90.0).contains(&site[1])
+    {
+        return None;
+    }
+    let days = ut - 2_451_545.0;
+    let anomaly = (357.528 + 0.985_600_3 * days).to_radians();
+    let center = 1.915 * anomaly.sin() + 0.02 * (2.0 * anomaly).sin();
+    let longitude = (280.46 + 0.985_647_4 * days + center).to_radians();
+    let obliquity = (23.4393 - 3.563e-7 * days).to_radians();
+    let ascension = (obliquity.cos() * longitude.sin()).atan2(longitude.cos());
+    let declination = (obliquity.sin() * longitude.sin()).asin();
+    let sidereal = 280.460_618_37 + 360.985_647_366_29 * days + site[0];
+    let hour_angle = sidereal.rem_euclid(360.0).to_radians() - ascension;
+    let latitude = site[1].to_radians();
+    let sine =
+        latitude.sin() * declination.sin() + latitude.cos() * declination.cos() * hour_angle.cos();
+    Some(sine.clamp(-1.0, 1.0).asin().to_degrees())
 }
 
 impl Session {
+    /// [`approximate_sun_altitude`] where the configured clock agrees with it.
+    ///
+    /// The estimate places the Sun at the UT epoch, so it holds only while
+    /// Delta T moves the Sun by much less than the allowed error. A clock
+    /// that acquires its rows on demand keeps every original read.
+    fn estimated_sun_altitude(&self, ut: f64, site: [f64; 3]) -> Option<f64> {
+        const LARGEST_DELTA_T_DAYS: f64 = 0.02;
+        let clock = self
+            .ctx
+            .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
+        let agrees = clock.repeats_exactly()
+            && crate::time::deltat_with_config(ut, &clock)
+                .is_ok_and(|delta| delta.abs() < LARGEST_DELTA_T_DAYS);
+        agrees.then(|| approximate_sun_altitude(ut, site)).flatten()
+    }
+
     /// Whether explicit/automatic configuration currently owns stored images.
     fn heliacal_uses_stored(&self) -> bool {
         self.ctx.mode() == ProviderMode::SealedLeb
@@ -346,7 +428,7 @@ impl Session {
         if flags & crate::constants::HELFLAG_NO_DETAILS != 0 {
             return Ok([hit, 0.0, 0.0]);
         }
-        native_heliacal::visibility_window(hit, |t| {
+        let margin = |t: f64| -> Result<f64, Error> {
             let (status, words) = if is_star {
                 // Detail visibility is the full public scalar catalog path,
                 // distinct from the direct Star used by the event detector.
@@ -363,10 +445,27 @@ impl Session {
                 )?
             };
             Ok(if status < 0.0 || words[3] >= 0.0 {
-                -99.0
+                NOT_VISIBLE_MARGIN
             } else {
                 words[0] - words[7]
             })
+        };
+        // The Sun is up in a good part of the window, where every margin is the
+        // same. Real reads at both ends show that those samples are served.
+        let half_window = native_heliacal::WINDOW_HALF_DAYS;
+        let daylight_known = flags & crate::constants::HELFLAG_VISLIM_DARK == 0
+            && margin(hit - half_window).is_ok()
+            && margin(hit + half_window).is_ok();
+        native_heliacal::visibility_window(hit, |t| {
+            if daylight_known
+                && (t - hit).abs() < half_window
+                && self
+                    .estimated_sun_altitude(t, site)
+                    .is_some_and(|altitude| altitude > SUN_ALTITUDE_ERROR_DEG)
+            {
+                return Ok(NOT_VISIBLE_MARGIN);
+            }
+            margin(t)
         })
     }
 
@@ -825,21 +924,55 @@ impl<'a> StoredSearch<'a> {
             flags,
             catalog: catalog(body)?,
             model: optical_model(jd, site, atmo, optics)?,
+            served: None,
+            places: RefCell::new(Recent::new()),
+            photometry: RefCell::new(Recent::new()),
         })
     }
-    /// One scalar reader place then the public horizon, without a Main lookup.
-    fn place(&self, jd: f64, body: i32) -> Result<VisibilityPlace, Error> {
+    /// One scalar reader place, kept while the same instant is examined.
+    fn position(&self, jd: f64, body: i32) -> Result<[f64; 6], Error> {
+        let key = (body, jd.to_bits());
+        if let Some(position) = self.places.borrow().get(key) {
+            return Ok(position);
+        }
         let position = self.session.heliacal_stored_place(jd, self.site, body, 0)?;
+        self.places.borrow_mut().insert(key, position);
+        Ok(position)
+    }
+    /// Public photometry of the searched body, kept in the same way.
+    fn photometry(&self, jd: f64) -> Result<[f64; 20], Error> {
+        if let Some(words) = self.photometry.borrow().get(jd.to_bits()) {
+            return Ok(words);
+        }
+        let flags = heliacal::heliacal_eph_flags(self.flags);
+        let words = self.session.heliacal_public_pheno(jd, self.body, flags)?;
+        self.photometry.borrow_mut().insert(jd.to_bits(), words);
+        Ok(words)
+    }
+    /// The scalar place then the public horizon, without a Main lookup.
+    fn place(&self, jd: f64, body: i32) -> Result<VisibilityPlace, Error> {
+        let position = self.position(jd, body)?;
         self.session
             .heliacal_stored_horizontal(jd, self.site, self.atmo, position)
     }
     /// Same epoch and optical curve as the coarse twilight samples.
     fn twilight_margin(&mut self, jd: f64, morning: bool) -> Result<Option<f64>, Error> {
+        // Between served instants, no test can pass once the Sun is outside.
+        let served = self.is_served(jd);
+        if served && self.sun_is_outside_twilight(jd, morning) {
+            return Ok(None);
+        }
         let sun = self.place(jd, SUN)?;
+        if served && !sun_in_twilight(&sun, morning) {
+            return Ok(None);
+        }
         let body = self.place(jd, self.body)?;
         let Some(elongation) = twilight_elongation(&sun, &body, morning) else {
             return Ok(None);
         };
+        if served && elongation < heliacal::MIN_ELONGATION_DEG {
+            return Ok(None);
+        }
         let magnitude = self.magnitude(jd)?;
         self.model.update_season(jd)?;
         self.model.visibility_margin([
@@ -858,11 +991,7 @@ impl<'a> StoredSearch<'a> {
         if let Some(star) = self.catalog {
             return Ok(star.magnitude());
         }
-        match self.session.heliacal_public_pheno(
-            jd,
-            self.body,
-            heliacal::heliacal_eph_flags(self.flags),
-        ) {
+        match self.photometry(jd) {
             Ok(words) => Ok(words[4]),
             Err(error) if primitive(&error) => Ok(0.0),
             Err(error) => Err(error),
@@ -870,16 +999,82 @@ impl<'a> StoredSearch<'a> {
     }
     /// The apparition-side check samples Sun then object independently.
     fn side(&self, jd: f64, morning: bool) -> Result<bool, Error> {
-        let sun = self.session.heliacal_stored_place(jd, self.site, SUN, 0)?;
-        let body = self
-            .session
-            .heliacal_stored_place(jd, self.site, self.body, 0)?;
-        let difference = (body[0] - sun[0] + 180.0).rem_euclid(360.0) - 180.0;
+        let difference = self.solar_difference(jd)?;
         Ok(if morning {
             difference < 0.0
         } else {
             difference > 0.0
         })
+    }
+    /// Longitude of the object minus that of the Sun in [-180, 180) degrees.
+    fn solar_difference(&self, jd: f64) -> Result<f64, Error> {
+        let sun = self.position(jd, SUN)?;
+        let body = self.position(jd, self.body)?;
+        Ok((body[0] - sun[0] + 180.0).rem_euclid(360.0) - 180.0)
+    }
+    /// Solar elongation from the photometry, or from the separation of the places.
+    fn elongation_at(&self, jd: f64) -> Result<f64, Error> {
+        if self.catalog.is_none() {
+            match self.photometry(jd) {
+                Ok(words) => return Ok(words[2]),
+                Err(error) if primitive(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let sun = self.position(jd, SUN)?;
+        let body = self.position(jd, self.body)?;
+        crate::events::vincenty_separation_deg(sun[0], sun[1], body[0], body[1])
+    }
+    /// Whether `jd` lies between two instants known to be served.
+    fn is_served(&self, jd: f64) -> bool {
+        self.served
+            .is_some_and(|[first, last]| (first..=last).contains(&jd))
+    }
+    /// Whether the Sun is clearly outside the altitudes of the twilight samples.
+    fn sun_is_outside_twilight(&self, jd: f64, morning: bool) -> bool {
+        self.session
+            .estimated_sun_altitude(jd, self.site)
+            .is_some_and(|altitude| {
+                altitude < -18.0 - SUN_ALTITUDE_ERROR_DEG
+                    || altitude > twilight_upper_limit(morning) + SUN_ALTITUDE_ERROR_DEG
+            })
+    }
+    /// The hour chosen from the 25 real altitudes, when approximate altitudes
+    /// leave no doubt; -1 when certainly no hour qualifies.
+    fn certain_twilight_hour(&self, day: f64, morning: bool) -> Option<f64> {
+        let mut altitudes = [0.0; 25];
+        for (hour, altitude) in altitudes.iter_mut().enumerate() {
+            let jd = day + hour as f64 / 24.0;
+            *altitude = self
+                .session
+                .estimated_sun_altitude(jd, self.site)
+                .filter(|_| self.is_served(jd))?;
+        }
+        let (mut best, mut best_score) = (-1.0, f64::NEG_INFINITY);
+        let mut rival = f64::NEG_INFINITY;
+        for hour in 0..24 {
+            let altitude = altitudes[hour];
+            let rise = altitudes[hour + 1] - altitude;
+            // Signed distances inside each of the three conditions.
+            let inside = (altitude + 22.0)
+                .min(2.0 - altitude)
+                .min(0.5 * if morning { rise } else { -rise });
+            if inside < -SUN_ALTITUDE_ERROR_DEG {
+                continue;
+            }
+            let score = -(altitude + 8.0).abs();
+            if inside > SUN_ALTITUDE_ERROR_DEG && score > best_score {
+                rival = rival.max(best_score);
+                (best, best_score) = (hour as f64, score);
+            } else {
+                rival = rival.max(score);
+            }
+        }
+        if rival == f64::NEG_INFINITY || best_score - rival > 2.0 * SUN_ALTITUDE_ERROR_DEG {
+            Some(best)
+        } else {
+            None
+        }
     }
 }
 
@@ -888,9 +1083,20 @@ impl HeliacalAcquisition for StoredSearch<'_> {
         let mut results = Vec::with_capacity(days.len());
         for &original in days {
             let day = (original + 0.5).floor() - 0.5;
+            if self.is_served(day - 1.0) && self.is_served(day + 2.0) {
+                // A visible sample must also lie on the right side of the Sun.
+                let difference = self.solar_difference(day + 0.5)?;
+                if stays_on_wrong_side(self.body, difference, morning) {
+                    results.push((false, 0.0));
+                    continue;
+                }
+            }
+            let certain_hour = self.certain_twilight_hour(day, morning);
             let mut hourly = [0.0; 25];
-            for (hour, value) in hourly.iter_mut().enumerate() {
-                *value = self.place(day + hour as f64 / 24.0, SUN)?.altitude_deg;
+            if certain_hour.is_none() {
+                for (hour, value) in hourly.iter_mut().enumerate() {
+                    *value = self.place(day + hour as f64 / 24.0, SUN)?.altitude_deg;
+                }
             }
             let (mut center, mut score) = (-1.0, -999.0);
             for hour in 0..24 {
@@ -910,6 +1116,7 @@ impl HeliacalAcquisition for StoredSearch<'_> {
                     }
                 }
             }
+            center = certain_hour.unwrap_or(center);
             let mut result = (false, 0.0);
             let mut strongest = None;
             if center >= 0.0 {
@@ -944,23 +1151,48 @@ impl HeliacalAcquisition for StoredSearch<'_> {
         }
         Ok(results)
     }
-    fn elongation(&mut self, jd: f64) -> Result<f64, Error> {
-        if self.catalog.is_none() {
-            match self.session.heliacal_public_pheno(
-                jd,
-                self.body,
-                heliacal::heliacal_eph_flags(self.flags),
-            ) {
-                Ok(words) => return Ok(words[2]),
-                Err(error) if primitive(&error) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let sun = self.session.heliacal_stored_place(jd, self.site, SUN, 0)?;
-        let body = self
+    /// Read everything a sample may need before the first and after the last day.
+    ///
+    /// A stored body is served over one interval, so reads between two served
+    /// instants cannot fail and finite geometry gives a finite margin.
+    fn serves_whole_batch(&mut self, days: &[f64], morning: bool) -> Result<bool, Error> {
+        let first = days.iter().copied().fold(f64::INFINITY, f64::min) - 3.0;
+        let last = days.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 4.0;
+        if self
             .session
-            .heliacal_stored_place(jd, self.site, self.body, 0)?;
-        crate::events::vincenty_separation_deg(sun[0], sun[1], body[0], body[1])
+            .estimated_sun_altitude(first, self.site)
+            .is_none()
+            || self
+                .session
+                .estimated_sun_altitude(last, self.site)
+                .is_none()
+        {
+            self.served = None;
+            return Ok(false);
+        }
+        if self.is_served(first) && self.is_served(last) {
+            return Ok(true);
+        }
+        let served = |jd| -> Result<bool, Error> {
+            let sun = self.place(jd, SUN)?;
+            let body = self.place(jd, self.body)?;
+            self.side(jd, morning)?;
+            let elongation = self.elongation_at(jd)?;
+            let magnitude = self.magnitude(jd)?;
+            let approximate = self.session.estimated_sun_altitude(jd, self.site);
+            Ok(approximate.is_some_and(|altitude| {
+                (altitude - sun.altitude_deg).abs() < 0.5 * SUN_ALTITUDE_ERROR_DEG
+            }) && [body.altitude_deg, elongation, magnitude]
+                .iter()
+                .all(|value| value.is_finite()))
+        };
+        // The complete batch reports the failure of its own first bad sample.
+        let certain = matches!((served(first), served(last)), (Ok(true), Ok(true)));
+        self.served = certain.then_some([first, last]);
+        Ok(certain)
+    }
+    fn elongation(&mut self, jd: f64) -> Result<f64, Error> {
+        self.elongation_at(jd)
     }
     fn visible(&mut self, jd: f64) -> Result<bool, Error> {
         let sun = self.place(jd, SUN)?;
@@ -980,10 +1212,8 @@ impl HeliacalAcquisition for StoredSearch<'_> {
             geo_moon[1],
         )?;
         let phase = (1.0 - angle.to_radians().cos()) / 2.0;
-        let moon_ecl = self.session.heliacal_stored_place(jd, self.site, MOON, 0)?;
-        let body_ecl = self
-            .session
-            .heliacal_stored_place(jd, self.site, self.body, 0)?;
+        let moon_ecl = self.position(jd, MOON)?;
+        let body_ecl = self.position(jd, self.body)?;
         let separation = crate::events::vincenty_separation_deg(
             moon_ecl[0],
             moon_ecl[1],
@@ -1093,14 +1323,34 @@ impl<'a> NativeSearch<'a> {
     }
 }
 
+/// Whether a body stays all day on the side of the Sun where it cannot be seen.
+///
+/// `difference` is its longitude minus the solar one at the middle of the day.
+/// Samples lie within 16 hours of it. The Moon gains less than 10 degrees on the
+/// Sun in that time and parallax moves it by one more; other bodies stay below 2.
+fn stays_on_wrong_side(body: i32, difference: f64, morning: bool) -> bool {
+    let margin = if body == MOON { 12.0 } else { 5.0 };
+    let wrong_side = if morning { difference } else { -difference };
+    (margin..180.0 - margin).contains(&wrong_side)
+}
+
+/// Highest Sun of a twilight sample, in degrees.
+fn twilight_upper_limit(morning: bool) -> f64 {
+    if morning { -5.0 } else { -2.0 }
+}
+
+/// Whether the Sun is inside the altitudes of the twilight samples.
+fn sun_in_twilight(sun: &VisibilityPlace, morning: bool) -> bool {
+    -18.0 < sun.altitude_deg && sun.altitude_deg < twilight_upper_limit(morning)
+}
+
 /// Topocentric elongation inside the retained twilight search domain.
 fn twilight_elongation(
     sun: &VisibilityPlace,
     body: &VisibilityPlace,
     morning: bool,
 ) -> Option<f64> {
-    let upper = if morning { -5.0 } else { -2.0 };
-    if !(-18.0 < sun.altitude_deg && sun.altitude_deg < upper && body.altitude_deg > 0.5) {
+    if !(sun_in_twilight(sun, morning) && body.altitude_deg > 0.5) {
         return None;
     }
     let sa = sun.altitude_deg.to_radians();
@@ -1617,6 +1867,26 @@ fn pheno_window(
 mod tests {
     use super::*;
 
+    #[test]
+    fn moon_near_full_is_not_assigned_to_one_side() {
+        // Seven degrees before opposition at noon, the Moon can cross it by dawn.
+        assert!(!stays_on_wrong_side(MOON, 173.0, true));
+        assert!(!stays_on_wrong_side(MOON, -173.0, false));
+        assert!(stays_on_wrong_side(MOON, 90.0, true));
+        assert!(!stays_on_wrong_side(MOON, 90.0, false));
+        assert!(stays_on_wrong_side(crate::constants::VENUS, 30.0, true));
+    }
+    #[test]
+    fn approximate_sun_is_close_and_limited_to_its_era() {
+        // Right ascension 281.288, declination -23.034 and GMST 280.461 degrees.
+        let noon = approximate_sun_altitude(2_451_545.0, [0.0; 3]).unwrap();
+        assert!((noon - 66.95).abs() < 0.02, "{noon}");
+        let midnight = approximate_sun_altitude(2_451_545.5, [0.0; 3]).unwrap();
+        assert!((midnight + 66.95).abs() < 0.2, "{midnight}");
+        assert!(approximate_sun_altitude(2_300_000.0, [0.0; 3]).is_none());
+        assert!(approximate_sun_altitude(2_451_545.0, [0.0, 91.0, 0.0]).is_none());
+        assert!(approximate_sun_altitude(f64::NAN, [0.0; 3]).is_none());
+    }
     #[test]
     fn stored_visibility_window_keeps_the_callers_default_observer() {
         let runtime = crate::config::Runtime::from_context(

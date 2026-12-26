@@ -30,6 +30,38 @@ impl Session {
         self.sol_eclipse_when_glob_direction_inner(jd_ut, flags, mask, direction, None)
     }
 
+    /// Maximum (UT1 JD) and type bits of the eclipse that
+    /// [`Self::sol_eclipse_when_glob`] finds, with the same words and errors.
+    /// The contacts it would discard are solved only where that search needs
+    /// them to decide its outcome, beside an end of the served coverage.
+    pub fn sol_eclipse_maximum_when_glob(
+        &self,
+        jd_ut: f64,
+        flags: i32,
+        mask: i32,
+        backwards: bool,
+    ) -> Result<(i32, f64), Error> {
+        if self.ctx.mode() == ProviderMode::NativeJpl {
+            return self
+                .sol_eclipse_when_glob(jd_ut, flags, mask, backwards)
+                .map(|(kind, times)| (kind, times[0]));
+        }
+        let direction = if backwards {
+            EclipseSearchDirection::Backward
+        } else {
+            EclipseSearchDirection::Forward
+        };
+        let flags = solar::strip_one_try_bit(flags);
+        self.with_serving_stack(|stack| {
+            let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
+            let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?
+                .with_native_clock(stack.delta_cfg)
+                .reading_only_maximum();
+            solar::sol_eclipse_when_glob_sealed(&bound, jd_ut, mask, direction)
+                .map(|(kind, times)| (kind, times[0]))
+        })
+    }
+
     /// Configuration-only native main resolver. It is invoked at the first
     /// actual position/vector acquisition, without injecting time or position
     /// words. A supplied registry has priority and stays retained until return.
@@ -76,7 +108,8 @@ impl Session {
         if self.ctx.mode() != ProviderMode::NativeJpl {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
-                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?;
+                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?
+                    .with_native_clock(stack.delta_cfg);
                 solar::sol_eclipse_when_glob_sealed(&bound, jd_ut, mask, direction)
             });
         }

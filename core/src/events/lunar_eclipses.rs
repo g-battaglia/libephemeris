@@ -265,41 +265,14 @@ pub fn find_next_syzygy(
     jd_start: f64,
     target_elongation_deg: f64,
 ) -> Result<f64> {
-    if !jd_start.is_finite() || !target_elongation_deg.is_finite() {
-        return Err(Error::NonFiniteArgument {
-            value: if jd_start.is_finite() {
-                target_elongation_deg
-            } else {
-                jd_start
-            },
-        });
-    }
-    let first = state(jd_start)?;
-    let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
-    let dt = if elongation > 0.0 {
-        (360.0 - elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
-    } else {
-        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
-    };
-    let mut guess = jd_start + dt;
-    for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
-        let at = state(guess)?;
-        let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
-        if diff.abs() < SYZYGY_CONVERGENCE_DEG {
-            return Ok(guess);
-        }
-        let mut rel_speed = at.moon_speed_deg_day - at.sun_speed_deg_day;
-        if rel_speed.abs() < SYZYGY_SPEED_FLOOR_DEG_DAY {
-            rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
-        }
-        guess -= diff / rel_speed;
-    }
-    Ok(guess)
+    find_next_syzygy_by_need(state, &mut |_| None, jd_start, target_elongation_deg)
 }
 
-/// Previous syzygy before `jd_start`.
-pub fn find_previous_syzygy(
+/// [`find_next_syzygy`] with a second reading, `positions`, that omits the
+/// rates and serves the epochs whose rates no step consumes.
+pub(super) fn find_next_syzygy_by_need(
     state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    positions: &mut impl FnMut(f64) -> Option<SunMoonState>,
     jd_start: f64,
     target_elongation_deg: f64,
 ) -> Result<f64> {
@@ -312,15 +285,28 @@ pub fn find_previous_syzygy(
             },
         });
     }
-    let first = state(jd_start)?;
+    let first = match positions(jd_start) {
+        Some(first) => first,
+        None => state(jd_start)?,
+    };
     let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
     let dt = if elongation > 0.0 {
-        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+        (360.0 - elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
     } else {
-        -(360.0 + elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
     };
     let mut guess = jd_start + dt;
+    let mut converges_next = false;
     for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
+        // The converged epoch ends the search before its rates are read.
+        if converges_next
+            && positions(guess).is_some_and(|at| {
+                fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg).abs()
+                    < SYZYGY_CONVERGENCE_DEG
+            })
+        {
+            return Ok(guess);
+        }
         let at = state(guess)?;
         let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
         if diff.abs() < SYZYGY_CONVERGENCE_DEG {
@@ -331,6 +317,70 @@ pub fn find_previous_syzygy(
             rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
         }
         guess -= diff / rel_speed;
+        converges_next = diff.abs() < SYZYGY_LAST_STEP_DEG;
+    }
+    Ok(guess)
+}
+
+/// Previous syzygy before `jd_start`.
+pub fn find_previous_syzygy(
+    state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    jd_start: f64,
+    target_elongation_deg: f64,
+) -> Result<f64> {
+    find_previous_syzygy_by_need(state, &mut |_| None, jd_start, target_elongation_deg)
+}
+
+/// [`find_previous_syzygy`] with a second reading, `positions`, that omits the
+/// rates and serves the epochs whose rates no step consumes.
+pub(super) fn find_previous_syzygy_by_need(
+    state: &mut impl FnMut(f64) -> Result<SunMoonState>,
+    positions: &mut impl FnMut(f64) -> Option<SunMoonState>,
+    jd_start: f64,
+    target_elongation_deg: f64,
+) -> Result<f64> {
+    if !jd_start.is_finite() || !target_elongation_deg.is_finite() {
+        return Err(Error::NonFiniteArgument {
+            value: if jd_start.is_finite() {
+                target_elongation_deg
+            } else {
+                jd_start
+            },
+        });
+    }
+    let first = match positions(jd_start) {
+        Some(first) => first,
+        None => state(jd_start)?,
+    };
+    let elongation = fold_180_deg(first.moon_lon_deg - first.sun_lon_deg - target_elongation_deg);
+    let dt = if elongation > 0.0 {
+        -elongation / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+    } else {
+        -(360.0 + elongation) / SYZYGY_MEAN_RELATIVE_SPEED_DEG_DAY
+    };
+    let mut guess = jd_start + dt;
+    let mut converges_next = false;
+    for _ in 0..SYZYGY_REFINEMENT_ITERATIONS {
+        // The converged epoch ends the search before its rates are read.
+        if converges_next
+            && positions(guess).is_some_and(|at| {
+                fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg).abs()
+                    < SYZYGY_CONVERGENCE_DEG
+            })
+        {
+            return Ok(guess);
+        }
+        let at = state(guess)?;
+        let diff = fold_180_deg(at.moon_lon_deg - at.sun_lon_deg - target_elongation_deg);
+        if diff.abs() < SYZYGY_CONVERGENCE_DEG {
+            return Ok(guess);
+        }
+        let mut rel_speed = at.moon_speed_deg_day - at.sun_speed_deg_day;
+        if rel_speed.abs() < SYZYGY_SPEED_FLOOR_DEG_DAY {
+            rel_speed = SYZYGY_FALLBACK_SPEED_DEG_DAY;
+        }
+        guess -= diff / rel_speed;
+        converges_next = diff.abs() < SYZYGY_LAST_STEP_DEG;
     }
     Ok(guess)
 }
@@ -544,6 +594,21 @@ pub fn lun_eclipse_phase_times_via(
     retc: i32,
     shadow_at: &mut impl FnMut(f64) -> Result<(i32, LunarShadowDcore)>,
 ) -> Result<[f64; 10]> {
+    lunar_phase_times(jd_max, retc, shadow_at, None)
+}
+
+/// [`lun_eclipse_phase_times_via`], evaluating only the bisection midpoints
+/// next to each contact when the ephemeris declares its residuals smooth.
+pub(super) fn lunar_phase_times(
+    jd_max: f64,
+    retc: i32,
+    shadow_at: &mut impl FnMut(f64) -> Result<(i32, LunarShadowDcore)>,
+    has_no_joint_near: Option<&dyn Fn(f64) -> bool>,
+) -> Result<[f64; 10]> {
+    let smooth = has_no_joint_near.map(|has_no_joint_near| SmoothResidual {
+        floor: SMOOTH_CONTACT_FLOOR_KM / ECL_AU_KM,
+        has_no_joint_near,
+    });
     if !jd_max.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_max });
     }
@@ -567,18 +632,18 @@ pub fn lun_eclipse_phase_times_via(
     let win = LUNAR_CONTACT_SEARCH_RANGE_DAYS;
     {
         let mut f_pen = immersion!(0);
-        tret[6] = bisect_sign_change(&mut f_pen, jd_max - win, jd_max)?;
-        tret[7] = bisect_sign_change(&mut f_pen, jd_max, jd_max + win)?;
+        tret[6] = bisect_sign_change_near_root(&mut f_pen, jd_max - win, jd_max, smooth)?;
+        tret[7] = bisect_sign_change_near_root(&mut f_pen, jd_max, jd_max + win, smooth)?;
     }
     if retc & (ECL_PARTIAL | ECL_TOTAL) != 0 {
         let mut f_par = immersion!(1);
-        tret[2] = bisect_sign_change(&mut f_par, jd_max - win, jd_max)?;
-        tret[3] = bisect_sign_change(&mut f_par, jd_max, jd_max + win)?;
+        tret[2] = bisect_sign_change_near_root(&mut f_par, jd_max - win, jd_max, smooth)?;
+        tret[3] = bisect_sign_change_near_root(&mut f_par, jd_max, jd_max + win, smooth)?;
     }
     if retc & ECL_TOTAL != 0 {
         let mut f_tot = immersion!(2);
-        tret[4] = bisect_sign_change(&mut f_tot, jd_max - win, jd_max)?;
-        tret[5] = bisect_sign_change(&mut f_tot, jd_max, jd_max + win)?;
+        tret[4] = bisect_sign_change_near_root(&mut f_tot, jd_max - win, jd_max, smooth)?;
+        tret[5] = bisect_sign_change_near_root(&mut f_tot, jd_max, jd_max + win, smooth)?;
     }
     Ok(tret)
 }
@@ -729,11 +794,23 @@ pub fn lun_eclipse_when_via(
     }
     let mask = normalize_lunar_filter_mask(mask)?;
 
-    if !backwards {
+    let previous_is_early = || {
+        eph.sun_moon_positions(jd_start).is_some_and(|now| {
+            super::previous_syzygy_is_early(&now, 180.0, super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS)
+        })
+    };
+    if !backwards && !previous_is_early() {
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_full_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
-                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && (!eph.omits_unread_requests()
+                        || super::maximum_can_follow_start(
+                            jd_prev,
+                            super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                            jd_start,
+                        ))
+                {
                     match check_full_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -761,10 +838,11 @@ pub fn lun_eclipse_when_via(
     for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
         let jd_full_moon = {
             let mut state = |jd: f64| eph.sun_moon_state(jd);
+            let mut positions = |jd: f64| eph.sun_moon_positions(jd);
             let found = if backwards {
-                find_previous_full_moon(&mut state, jd)
+                find_previous_syzygy_by_need(&mut state, &mut positions, jd, 180.0)
             } else {
-                find_next_full_moon(&mut state, jd)
+                find_next_syzygy_by_need(&mut state, &mut positions, jd, 180.0)
             };
             match found {
                 Ok(jd_full_moon) => jd_full_moon,
@@ -1346,7 +1424,30 @@ where
             serving,
             deltat_at,
             calc_flags,
+            reads_only_maximum: false,
+            native_clock: false,
+            places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare that the caller reads only the maximum and the type of a search.
+    /// Contact slots can then be zero; the selected eclipse stays the same.
+    pub(crate) fn reading_only_maximum(mut self) -> Self {
+        self.reads_only_maximum = true;
+        self
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -1398,13 +1499,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1423,9 +1521,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_xyz_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric_xyz(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             Ok((pos[0], pos[1], pos[2]))
         };
         Ok((vector(MOON)?, vector(SUN)?))
@@ -1477,6 +1576,19 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
+    }
+
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled
     /// from a kernel, so the sealed LEB branch takes
     /// [`crate::lunar::LunarCoverage::Unenforced`].
@@ -1501,6 +1613,32 @@ where
             how.retc(),
             LunarShadowDcore::from_lun_how_dcore(how.dcore())?,
         ))
+    }
+
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
+    }
+
+    fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
+        self.reads_only_maximum
+            && self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 }
 
@@ -1788,7 +1926,22 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
+            native_clock: false,
+            places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -1846,13 +1999,10 @@ where
         if !jd_tt.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_tt });
         }
-        let (pos, _) = crate::positions::serving_compute_tt(
-            self.serving,
-            jd_tt,
-            body_id,
-            self.calc_flags | FLG_SPEED,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .geocentric(self.serving, jd_tt, body_id, self.calc_flags | FLG_SPEED)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok(pos)
     }
 
@@ -1867,9 +2017,10 @@ where
         }
         let shape = self.calc_flags | FLG_EQUATORIAL;
         let vector = |body_id: i32| -> Result<(f64, f64, f64)> {
-            let (pos, _) =
-                crate::positions::serving_compute_xyz_tt(self.serving, jd_tt, body_id, shape)
-                    .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+            let (pos, _) = self
+                .places
+                .geocentric_xyz(self.serving, jd_tt, body_id, shape)
+                .map_err(|e| self.escalate(jd_tt, body_id, e))?;
             Ok((pos[0], pos[1], pos[2]))
         };
         Ok((vector(MOON)?, vector(SUN)?))
@@ -1878,25 +2029,15 @@ where
     /// Topocentric apparent ecliptic `(lon, lat, dist)` for one body at
     /// a UT epoch over the bound observer triple.
     fn topo_ecliptic_at_ut(&self, body_id: i32, jd_ut: f64) -> Result<(f64, f64, f64)> {
-        use crate::constants::{FLG_SPEED, FLG_TOPOCTR};
         if !jd_ut.is_finite() {
             return Err(Error::NonFiniteArgument { value: jd_ut });
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let site = (self.lon_deg_east, self.lat_deg, self.alt_m);
-        let c2t_at = |tt: f64, ut1: f64| crate::erfa::c2t06a(tt, ut1, 0.0, 0.0);
-        let (pos, _) = crate::positions::serving_compute_tt_topocentric(
-            self.serving,
-            jd_tt,
-            jd_ut,
-            body_id,
-            self.calc_flags | FLG_TOPOCTR | FLG_SPEED,
-            site,
-            &c2t_at,
-            false,
-            crate::positions::SiteEllipsoid::Wgs84,
-        )
-        .map_err(|e| self.escalate(jd_tt, body_id, e))?;
+        let (pos, _) = self
+            .places
+            .topocentric(self.serving, (jd_tt, jd_ut), body_id, self.calc_flags, site)
+            .map_err(|e| self.escalate(jd_tt, body_id, e))?;
         Ok((pos[0], pos[1], pos[2]))
     }
 
@@ -1968,6 +2109,37 @@ where
         SunMoonState::try_new(
             sun[0], sun[1], sun[2], sun[3], moon[0], moon[1], moon[2], moon[3],
         )
+    }
+
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
+    fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
+        let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
+        self.places
+            .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
+    }
+
+    fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
+        self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
+            crate::positions::has_no_joint_near(
+                self.serving,
+                crate::constants::SUN,
+                jd_tt,
+                half_width_days,
+            )
+        })
+    }
+
+    fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
+        self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 
     /// Analytic LUN-01 mean lunar-node longitude: the analytic model is not sampled

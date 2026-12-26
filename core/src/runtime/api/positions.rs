@@ -1914,44 +1914,17 @@ fn provider_state_with_clock(
             height_m,
         } => {
             let ut = site_clock(tt)?;
-            let rotation = |t, u| crate::erfa::c2t06a(t, u, 0.0, 0.0);
-            if xyz {
-                positions::serving_compute_xyz_tt_topocentric(
-                    stack.serving,
-                    tt,
-                    ut,
-                    body,
-                    flags,
-                    (lon_deg, lat_deg, height_m),
-                    &rotation,
-                    // Scalar `fast_calc` behavior: no surface-observer
-                    // Earth-mass term (the phenomena vector branch opts
-                    // in separately at its own call site).
-                    false,
-                    // Scalar `fast_calc` site model: WGS84 (the vector
-                    // backend's IERS2010 `Topos` model stays on the
-                    // phenomena vector arm).
-                    positions::SiteEllipsoid::Wgs84,
-                )
-            } else {
-                positions::serving_compute_tt_topocentric(
-                    stack.serving,
-                    tt,
-                    ut,
-                    body,
-                    flags,
-                    (lon_deg, lat_deg, height_m),
-                    &rotation,
-                    // Scalar `fast_calc` behavior: no surface-observer
-                    // Earth-mass term (the phenomena vector branch opts
-                    // in separately at its own call site).
-                    false,
-                    // Scalar `fast_calc` site model: WGS84 (the vector
-                    // backend's IERS2010 `Topos` model stays on the
-                    // phenomena vector arm).
-                    positions::SiteEllipsoid::Wgs84,
-                )
-            }
+            // Scalar `fast_calc` behavior: WGS84 site without the
+            // surface-observer Earth-mass term. The phenomena vector branch
+            // selects its own model at its call site.
+            positions::serving_compute_native_topocentric(
+                stack.serving,
+                (tt, ut),
+                body,
+                flags,
+                (lon_deg, lat_deg, height_m),
+                xyz,
+            )
         }
     }
 }
@@ -2130,6 +2103,7 @@ fn model_entry_with_models_and_anchors_prepared(
         positions::context_serving::model_position_with_owned_support(
             models,
             stack.serving.provider(),
+            stack.serving.immutable_producer(),
             request_ut1,
             global_tt,
             id,

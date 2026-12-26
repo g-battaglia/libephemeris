@@ -716,6 +716,27 @@ pub struct LunHowCircumstances {
 // Global eclipse searches and contact mapping
 use crate::constants::{ECL_ALLTYPES_LUNAR, ECL_ANNULAR_TOTAL, ECL_ONE_TRY};
 
+/// Elongation error, degrees, whose Newton step lands within
+/// [`SYZYGY_CONVERGENCE_DEG`]: the relative speed changes by less than
+/// 0.5 degrees/day in a day, so the next error is below 5e-6 degrees.
+const SYZYGY_LAST_STEP_DEG: f64 = 0.05;
+
+/// Whether the syzygy before `now` ended too long ago for its eclipse maximum
+/// to follow `now`, as [`maximum_can_follow_start`] would find after solving it.
+/// The Moon never gains 15 degrees on the Sun in one day.
+fn previous_syzygy_is_early(
+    now: &SunMoonState,
+    target_elongation_deg: f64,
+    search_range_days: f64,
+) -> bool {
+    const FASTEST_ELONGATION_DEG_DAY: f64 = 15.0;
+    const SLACK_DAYS: f64 = 0.01;
+    let elongation =
+        solar_eclipses::fold_180_deg(now.moon_lon_deg - now.sun_lon_deg - target_elongation_deg);
+    // At or before the syzygy, the previous one is a whole lunation away.
+    elongation <= 0.0 || elongation > FASTEST_ELONGATION_DEG_DAY * (search_range_days + SLACK_DAYS)
+}
+
 /// Finite safety backstop for the global eclipse lunation walks, years
 /// The walks stop earlier at
 /// the active ephemeris boundary; this only bounds a never-matching
@@ -780,6 +801,31 @@ pub const SOLAR_MAXIMUM_TOLERANCE_DAYS: f64 = 1e-8;
 pub const GOLDEN_MIN_TOLERANCE_DAYS: f64 = 1e-7;
 /// Lunar selenocentric-depth search half-window, days.
 pub const LUNAR_MAXIMUM_SEARCH_RANGE_DAYS: f64 = 0.3;
+/// Whether an eclipse refined around `jd_syzygy` could still start after the
+/// epoch margin that follows `jd_start`.
+///
+/// The golden section never leaves `jd_syzygy ± search_range_days`, so when
+/// that whole bracket ends before the margin the caller would solve a complete
+/// eclipse only to reject its epoch. The slack absorbs endpoint rounding and
+/// errs toward solving.
+pub(crate) fn maximum_can_follow_start(
+    jd_syzygy: f64,
+    search_range_days: f64,
+    jd_start: f64,
+) -> bool {
+    const ROUNDING_SLACK_DAYS: f64 = 1.0e-6;
+    jd_syzygy + search_range_days + ROUNDING_SLACK_DAYS > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS
+}
+
+/// Mirror of [`maximum_can_follow_start`] for a search running backwards.
+pub(crate) fn maximum_can_precede_start(
+    jd_syzygy: f64,
+    search_range_days: f64,
+    jd_start: f64,
+) -> bool {
+    maximum_can_follow_start(-jd_syzygy, search_range_days, -jd_start)
+}
+
 /// Lunar phase-contact search half-window, days.
 pub const LUNAR_CONTACT_SEARCH_RANGE_DAYS: f64 = 4.0 / 24.0;
 /// Besselian contact bracket-expansion cap, days.
@@ -892,6 +938,17 @@ pub struct SolarContactResiduals {
     pub cen_km: f64,
 }
 
+/// Half-width, days, that a contact root keeps free of polynomial joints. A
+/// joint farther away is negligible against the residual there.
+const CONTACT_JOINT_WIDTH_DAYS: f64 = 1e-3;
+/// Smallest trusted size of a smooth contact residual, km. Moon and Sun words
+/// round far below it; an ordinary contact passes it within a millisecond.
+const SMOOTH_CONTACT_FLOOR_KM: f64 = 1e-4;
+/// The same size for Besselian x, Earth radii.
+const SMOOTH_NOON_FLOOR_ER: f64 = 2e-8;
+/// The same size for the right-ascension gap from the Moon, degrees.
+const SMOOTH_RA_GAP_FLOOR_DEG: f64 = 2e-8;
+
 /// Call-local memo for the `(pen, umb, cen)` residual triple. Keyed by `f64` bits; slot selects the
 /// component. A non-boundary provider failure degrades to `None` (the
 /// contact-solve sentinel path); a coverage miss propagates.
@@ -938,7 +995,22 @@ pub trait SolarGlobalEphemeris {
     /// Default serving consumes its existing full state. Native public search
     /// overrides this with the one Moon call carrying caller flags plus SPEED.
     fn candidate_moon_longitude_deg(&self, jd_ut: f64) -> Result<f64> {
-        self.sun_moon_state(jd_ut).map(|state| state.moon_lon_deg())
+        if let Some(positions) = self.sun_moon_positions(jd_ut) {
+            return Ok(positions.moon_lon_deg);
+        }
+        Ok(self.sun_moon_state(jd_ut)?.moon_lon_deg)
+    }
+    /// [`Self::sun_moon_state`] with zero rates, for a caller that reads only
+    /// positions. `None` means that the complete state must be asked: always
+    /// for a replaceable provider, and wherever a rate sample could fail.
+    fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
+        None
+    }
+    /// Whether a search may omit an acquisition whose value cannot matter.
+    /// Only a native source answers yes: any other one can refuse a request
+    /// or observe it, and receives every original call.
+    fn omits_unread_requests(&self) -> bool {
+        false
     }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
@@ -951,6 +1023,13 @@ pub trait SolarGlobalEphemeris {
     /// Where-core retc plus where-magnitude at `jd_ut` (the
     /// graze-boundary gate words).
     fn where_gate(&self, jd_ut: f64) -> Result<(i32, f64)>;
+    /// The pair of [`Self::where_gate`], where the magnitude is read only when
+    /// `reads_magnitude` is true. A provider that can prove the magnitude would
+    /// succeed may leave it zero otherwise; the default always acquires both.
+    fn where_gate_for(&self, jd_ut: f64, reads_magnitude: bool) -> Result<(i32, f64)> {
+        let _ = reads_magnitude;
+        self.where_gate(jd_ut)
+    }
     /// Where-core classification bits, without consuming a local magnitude.
     /// Existing sealed providers retain their pair callback by default.
     fn where_retflag(&self, jd_ut: f64) -> Result<i32> {
@@ -969,6 +1048,30 @@ pub trait SolarGlobalEphemeris {
     /// Ground-point core-shadow width (`dcore[0]`) at `jd_ut`, km, for
     /// the hybrid probe.
     fn ground_core_width_km(&self, jd_ut: f64) -> Result<f64>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
+    /// Whether the search may return the maximum and type without contacts.
+    /// True only when the caller never reads them and solving them could not
+    /// change the outcome. Contact slots are then zero.
+    fn contacts_can_be_skipped(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+}
+
+/// Phase slots of a search whose caller reads only the maximum.
+fn maximum_only_phases(jd_max_ut: f64) -> [f64; 10] {
+    let mut times = [0.0; 10];
+    times[0] = jd_max_ut;
+    times
 }
 
 /// Lunar-eclipse classification at maximum: Earth-shadow cone sizes at the
@@ -1024,7 +1127,22 @@ pub trait LunarGlobalEphemeris {
     /// public scalar acquisition override this channel; the default preserves
     /// the shared apparent state of existing checked providers.
     fn candidate_moon_longitude_deg(&self, jd_ut: f64) -> Result<f64> {
+        if let Some(positions) = self.sun_moon_positions(jd_ut) {
+            return Ok(positions.moon_lon_deg);
+        }
         Ok(self.sun_moon_state(jd_ut)?.moon_lon_deg)
+    }
+    /// [`Self::sun_moon_state`] with zero rates, for a caller that reads only
+    /// positions. `None` means that the complete state must be asked: always
+    /// for a replaceable provider, and wherever a rate sample could fail.
+    fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
+        None
+    }
+    /// Whether a search may omit an acquisition whose value cannot matter.
+    /// Only a native source answers yes: any other one can refuse a request
+    /// or observe it, and receives every original call.
+    fn omits_unread_requests(&self) -> bool {
+        false
     }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
@@ -1034,6 +1152,23 @@ pub trait LunarGlobalEphemeris {
     fn geocentric_xyz_au(&self, jd_ut: f64) -> Result<MoonSunXyzAu>;
     /// Canonical shadow classification plus shadow words.
     fn lun_shadow(&self, jd_ut: f64) -> Result<(i32, LunarShadowDcore)>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
+    /// Whether the search may return the maximum and type without contacts.
+    /// True only when the caller never reads them and solving them could not
+    /// change the outcome. Contact slots are then zero.
+    fn contacts_can_be_skipped(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
 }
 
 // Local eclipse search/visibility and maxima.
@@ -1127,6 +1262,13 @@ pub trait SolarLocalEphemeris {
     /// A coverage miss is reported as an ephemeris-boundary error so
     /// the walk converts it to exhaustion.
     fn next_global_forward(&self, jd: f64) -> Result<(i32, [f64; 10])>;
+    /// Whether the eclipse with this global maximum certainly shows nothing at
+    /// the site, so that solving its local circumstances would only advance
+    /// the walk. An ephemeris that cannot tell cheaply, or whose calls are
+    /// observable, answers no.
+    fn is_certainly_unseen(&self, _jd_max_global: f64) -> bool {
+        false
+    }
     /// Topocentric Sun-Moon center separation, degrees.
     fn separation_deg(&self, jd: f64) -> Result<f64>;
     /// Apparent radii plus center separation `(rsun, rmoon, sep)`,
@@ -1239,10 +1381,33 @@ pub trait OccultGlobalEphemeris {
     /// Geocentric separation minus the sum of the apparent radii
     /// degrees.
     fn sep_minus_radii_deg(&self, jd_ut: f64) -> Result<f64>;
+    /// Radii that [`Self::sep_minus_radii_deg`] subtracts, degrees. `None`
+    /// makes the search for the maximum evaluate every comparison.
+    fn radii_sum_deg(&self, _jd_ut: f64) -> Option<f64> {
+        None
+    }
     /// Shadow-axis ground geometry at `jd_ut`.
     fn where_core(&self, jd_ut: f64) -> Result<WhereGeometry>;
+    /// Type bits and shadow words of [`Self::where_core`], for a caller that
+    /// does not read the ground point. A provider may then skip whatever only
+    /// places the shadow axis on the rotating Earth.
+    fn shadow_core(&self, jd_ut: f64) -> Result<(i32, [f64; 10])> {
+        self.where_core(jd_ut)
+            .map(|geometry| (geometry.retc(), geometry.dcore()))
+    }
     /// Wrapped body-minus-Moon right-ascension gap, degrees.
     fn ra_gap_deg(&self, jd_ut: f64) -> Result<f64>;
+    /// Whether every residual within a day of a maximum is deterministic,
+    /// unobserved and served, so a contact search may infer signs away from
+    /// its root. Only an immutable, well-covered serving can say so.
+    fn contact_residuals_are_smooth(&self, _jd_max_ut: f64) -> bool {
+        false
+    }
+    /// Whether one stored polynomial serves every place read within
+    /// `half_width_days` of an instant.
+    fn has_no_joint_near(&self, _jd_ut: f64, _half_width_days: f64) -> bool {
+        false
+    }
 }
 
 /// Ephemeris acquisition for the local occultation search. All methods take `&self`
@@ -1307,6 +1472,9 @@ where
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     body: OccultBodyLeg,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    places: PlaceMemo,
 }
 
 // Public `azalt` / `azalt_rev` horizon entries
@@ -1344,6 +1512,7 @@ where
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    places: PlaceMemo,
 }
 
 // Planetary-occultation global/local searches and contact mapping.
@@ -1983,6 +2152,10 @@ pub struct SealedSolarGlobalServing<'a, P> {
     calc_flags: i32,
     offset_lo_deg: f64,
     offset_hi_deg: f64,
+    reads_only_maximum: bool,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    places: PlaceMemo,
 }
 
 // Global lunar-eclipse serving over owned Sun/Moon/Earth data.
@@ -2004,6 +2177,10 @@ pub struct SealedLunarGlobalServing<'a, P> {
     serving: &'a crate::positions::SealedServing<'a, P>,
     deltat_at: &'a dyn Fn(f64) -> Result<f64>,
     calc_flags: i32,
+    reads_only_maximum: bool,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    places: PlaceMemo,
 }
 
 // Sealed local-solar-eclipse walk serving
@@ -2029,6 +2206,11 @@ pub struct SealedSolarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    /// Set while the local search reads only the maximum of a global candidate.
+    reads_only_maximum: std::cell::Cell<bool>,
+    places: PlaceMemo,
 }
 
 // Sealed local-lunar-eclipse walk serving
@@ -2054,15 +2236,24 @@ pub struct SealedLunarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    places: PlaceMemo,
 }
 
 // Private implementation boundaries; public logical paths remain unchanged.
+mod place_memo;
+use place_memo::PlaceMemo;
 mod search;
+mod smooth_minimum;
+use smooth_minimum::golden_section_min_near;
+mod smooth_root;
 pub use search::bisection;
 pub use search::brent;
 pub use search::check_bracket;
 pub use search::newton;
 pub use search::scan_first_bracket;
+use smooth_root::{SmoothResidual, SmoothRoot};
 mod crossings;
 pub use crossings::adaptive_max_iterations;
 pub use crossings::backward_start_exclusion_days;
@@ -2182,6 +2373,7 @@ pub use geometry::interpolate_besselian_elements;
 pub use geometry::planet_angular_separation_deg;
 pub use geometry::safe_acos;
 pub use geometry::safe_sqrt;
+use geometry::sidereal_angle_cannot_fail;
 pub use geometry::sol_eclipse_obscuration_at_loc_sealed;
 pub use geometry::sol_eclipse_obscuration_at_loc_via;
 pub(crate) use geometry::solar_gamma_reader_vectors_at_tt;
@@ -2194,6 +2386,7 @@ pub(crate) use solar_path::{
     SolarPathWidthSource, solar_limit_source_via, solar_path_width_source_via,
 };
 mod solar_local_search;
+use lunar_eclipses::{find_next_syzygy_by_need, find_previous_syzygy_by_need};
 use solar_eclipses::altaz_of_topo_ecliptic_impl;
 pub use solar_eclipses::bisect_sign_change;
 #[cfg(test)]
@@ -2302,11 +2495,11 @@ pub use solar_eclipses::solar_contact_c3_via;
 pub use solar_eclipses::solar_contact_c4_via;
 pub use solar_eclipses::solar_eclipse_duration_min_via;
 pub use solar_eclipses::solcross_ut_serving;
-use solar_eclipses::solve_contact_opt;
 pub use solar_eclipses::strip_one_try_bit;
 pub use solar_eclipses::umbra_limit_er;
 pub use solar_eclipses::validate_contact_time;
 pub use solar_eclipses::wrap_ra_gap_deg;
+use solar_eclipses::{bisect_sign_change_near_root, solve_contact_opt};
 pub(crate) use solar_eclipses::{eclipse_where_core_lazy, sol_how_core_lazy};
 pub use solar_local_search::sol_eclipse_when_loc_source_via;
 mod lunar_eclipses;

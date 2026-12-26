@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- Remove work that was computed and then discarded or repeated in positions,
+  houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
+  speeds, errors and warnings keep the same bits.
+- Retain decoded LEB2 chunks of the bundled image and of indexed files in a
+  compact lossless form. The bundled image keeps at most 512 KiB, and
+  `leb_limits.cache_bytes` now defaults to 3 MiB instead of 8 MiB; an explicit
+  value is still honored. A chunk is retained from its second use.
+- Apply those shortcuts only when every service they skip is native and cannot
+  refuse a request. A custom calculator, clock, observer, `fallible` trace sink
+  or a session with a single-use Delta T keeps its complete call sequence.
+- Add `LebFile::frames_fit_limits()`, which reports whether an indexed file can
+  serve all of its frames within its limits.
+
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 
 - Add the optional DE441-H1 harmonic model and enable it in the Python wheel.

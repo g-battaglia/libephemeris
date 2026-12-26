@@ -94,7 +94,8 @@ impl Session {
                     &dt,
                     flags,
                     body,
-                )?;
+                )?
+                .with_native_clock(stack.delta_cfg);
                 bound.lun_occult_where_at_ut(stack.nutation_at, jd)
             })?
         } else {

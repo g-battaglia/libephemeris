@@ -37,12 +37,28 @@ impl Default for IndexedLimits {
     fn default() -> Self {
         Self {
             metadata_bytes: 8 * 1024 * 1024,
-            cache_bytes: 8 * 1024 * 1024,
+            cache_bytes: index::INDEXED_FRAME_CACHE_BYTES,
             working_bytes: 64 * 1024 * 1024,
             compressed_bytes: 4 * 1024 * 1024,
             frame_bytes: 8 * 1024 * 1024,
             window_log_max: 23,
         }
+    }
+}
+
+impl IndexedLimits {
+    /// Whether a full retained cache leaves room for the largest decode
+    /// reservation these limits admit (see `LebSource::reserve_decode`).
+    pub(super) fn fits_retained_and_decoding(&self) -> bool {
+        let largest_decode = self
+            .frame_bytes
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(self.compressed_bytes))
+            .and_then(|bytes| bytes.checked_add(1usize.checked_shl(self.window_log_max)?))
+            .and_then(|bytes| bytes.checked_add(1));
+        largest_decode
+            .and_then(|bytes| bytes.checked_add(self.cache_bytes))
+            .is_some_and(|bytes| bytes <= self.working_bytes)
     }
 }
 
@@ -338,6 +354,22 @@ impl<'a> LebSource<'a> {
             let _ = file.delta_t_header.set(header.clone());
         }
         Ok(header)
+    }
+
+    /// Whether the limits admit one decoded frame and its compressed range.
+    pub(super) fn admits_frame(self, frame: u64, compressed: u64) -> bool {
+        let Self::Positional(file) = self else {
+            return true;
+        };
+        let limits = &file.limits;
+        let decoding = frame
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(compressed))
+            .and_then(|bytes| bytes.checked_add(1u64 << limits.window_log_max))
+            .and_then(|bytes| bytes.checked_add(1));
+        frame <= limits.frame_bytes as u64
+            && compressed <= limits.compressed_bytes as u64
+            && decoding.is_some_and(|bytes| bytes <= limits.working_bytes as u64)
     }
 
     pub(super) fn check_frame(self, bytes: u64) -> Result<()> {

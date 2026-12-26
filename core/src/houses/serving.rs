@@ -394,8 +394,17 @@ pub fn houses_jd_via(
     iflag: i32,
     providers: &HousesJdProviders<'_>,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
-    houses_jd_with_epoch_policy(tjdut, lat_deg, lon_deg, hsys, iflag, providers, true)
-        .map(|(cusps, angles)| (cusps.into_vec(), angles))
+    houses_jd_with_epoch_policy(
+        tjdut,
+        lat_deg,
+        lon_deg,
+        hsys,
+        iflag,
+        providers,
+        true,
+        CuspRequest::All,
+    )
+    .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
 
 /// Consume the real model frame after coordinate admission. The frame owner
@@ -409,8 +418,17 @@ pub(crate) fn houses_jd_via_model_clock(
     iflag: i32,
     providers: &HousesJdProviders<'_>,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
-    houses_jd_with_epoch_policy(tjdut, lat_deg, lon_deg, hsys, iflag, providers, false)
-        .map(|(cusps, angles)| (cusps.into_vec(), angles))
+    houses_jd_with_epoch_policy(
+        tjdut,
+        lat_deg,
+        lon_deg,
+        hsys,
+        iflag,
+        providers,
+        false,
+        CuspRequest::All,
+    )
+    .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
 
 /// Shared geometry after the selected epoch/clock admission policy.
@@ -422,6 +440,7 @@ fn houses_jd_with_epoch_policy(
     iflag: i32,
     providers: &HousesJdProviders<'_>,
     reject_nonfinite_epoch: bool,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     use crate::constants::{FLG_JPLEPH, FLG_SWIEPH};
     validate_houses_coordinates(lat_deg, lon_deg)?;
@@ -441,7 +460,7 @@ fn houses_jd_with_epoch_policy(
     } else {
         0.0
     };
-    houses_armc_buffer(armc_deg, lat_deg, eps_true_deg, code, sun_dec_deg)
+    houses_armc_buffer(armc_deg, lat_deg, eps_true_deg, code, sun_dec_deg, request)
 }
 
 /// Passive x-axis rotation matching the release `_rx`/`_rot_x`
@@ -510,6 +529,7 @@ pub(super) fn fixed_epoch_houses(
     base_mode: i32,
     jd: &HousesJdProviders<'_>,
     sidereal: &HousesSiderealCallbacks<'_>,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     use crate::positions::{mat3_mul, mat3_vec3, vondrak_pn_matrix, vondrak_precession_matrix};
     use crate::sidereal::{fixed_epoch_lon_offset_deg, fixed_epoch_t0_jd};
@@ -560,7 +580,8 @@ pub(super) fn fixed_epoch_houses(
     } else {
         0.0
     };
-    let (eng_cusps, eng_ascmc) = houses_armc_buffer(armc_p, lat_deg, eps_p, engine_hsys, ascmc9)?;
+    let (eng_cusps, eng_ascmc) =
+        houses_armc_buffer(armc_p, lat_deg, eps_p, engine_hsys, ascmc9, request)?;
     let cusps = if code == 'N' {
         (0..N_CUSPS).map(|i| i as f64 * 30.0).collect()
     } else {
@@ -628,6 +649,7 @@ pub(super) fn sidbit_houses(
     sid_bits: i32,
     jd: &HousesJdProviders<'_>,
     sidereal: &HousesSiderealCallbacks<'_>,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     use crate::constants::{SIDBIT_ECL_T0, SIDBIT_SSY_PLANE};
     use crate::positions::{mat3_mul, mat3_vec3, vondrak_pn_matrix, vondrak_precession_matrix};
@@ -685,7 +707,8 @@ pub(super) fn sidbit_houses(
     } else {
         0.0
     };
-    let (eng_cusps, eng_ascmc) = houses_armc_buffer(armc_p, lat_deg, eps_p, engine_hsys, ascmc9)?;
+    let (eng_cusps, eng_ascmc) =
+        houses_armc_buffer(armc_p, lat_deg, eps_p, engine_hsys, ascmc9, request)?;
     let off = lon_node - zero_point;
     let cusps = if code == 'N' {
         (0..N_CUSPS).map(|i| i as f64 * 30.0).collect()
@@ -743,7 +766,15 @@ pub fn houses_ex_via(
     sidereal: &HousesSiderealProviders<'_>,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
     houses_ex_buffer_via(
-        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, sidereal,
+        tjdut,
+        lat_deg,
+        lon_deg,
+        hsys,
+        flags,
+        selection,
+        jd,
+        sidereal,
+        CuspRequest::All,
     )
     .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
@@ -759,6 +790,7 @@ pub(crate) fn houses_ex_buffer_via(
     selection: crate::sidereal::SiderealSelection,
     jd: &HousesJdProviders<'_>,
     sidereal: &HousesSiderealProviders<'_>,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     let user_t0_tt_at = || Ok(sidereal.user_t0_tt);
     let valens_epoch_tt_at = || Ok(sidereal.valens_epoch_tt);
@@ -770,7 +802,7 @@ pub(crate) fn houses_ex_buffer_via(
         valens_epoch_tt_at: &valens_epoch_tt_at,
     };
     houses_ex_buffer_via_callbacks(
-        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, &callbacks,
+        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, &callbacks, request,
     )
 }
 
@@ -795,7 +827,16 @@ pub fn houses_ex_via_callbacks(
     sidereal: &HousesSiderealCallbacks<'_>,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
     houses_ex_with_epoch_policy(
-        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, sidereal, true,
+        tjdut,
+        lat_deg,
+        lon_deg,
+        hsys,
+        flags,
+        selection,
+        jd,
+        sidereal,
+        true,
+        CuspRequest::All,
     )
     .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
@@ -815,7 +856,16 @@ pub(crate) fn houses_ex_via_callbacks_model_clock(
     sidereal: &HousesSiderealCallbacks<'_>,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
     houses_ex_with_epoch_policy(
-        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, sidereal, false,
+        tjdut,
+        lat_deg,
+        lon_deg,
+        hsys,
+        flags,
+        selection,
+        jd,
+        sidereal,
+        false,
+        CuspRequest::All,
     )
     .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
@@ -832,23 +882,32 @@ pub(crate) fn houses_ex_buffer_via_callbacks(
     selection: crate::sidereal::SiderealSelection,
     jd: &HousesJdProviders<'_>,
     sidereal: &HousesSiderealCallbacks<'_>,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     houses_ex_with_epoch_policy(
-        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, sidereal, true,
+        tjdut, lat_deg, lon_deg, hsys, flags, selection, jd, sidereal, true, request,
     )
 }
 
 /// The existing five-sample speed stencil, with identical evaluation and
 /// arithmetic order and fixed cusp storage instead of intermediate Vecs.
+/// `sample` receives what the stencil reads: the half-step pair feeds angles only.
 pub(crate) fn houses_ex2_buffer_via<F>(
     sample: &F,
+    before_neighbours: impl FnOnce(),
     tjdut: f64,
     folded_hsys: char,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC], CuspBuffer, [f64; N_ASCMC])>
 where
-    F: Fn(f64) -> Result<(CuspBuffer, [f64; N_ASCMC])>,
+    F: Fn(f64, CuspRequest) -> Result<(CuspBuffer, [f64; N_ASCMC])>,
 {
-    super::specialized_systems::houses_ex2_storage(sample, tjdut, folded_hsys)
+    super::specialized_systems::houses_ex2_storage(
+        &|epoch| sample(epoch, CuspRequest::All),
+        &|epoch| sample(epoch, CuspRequest::AnglesOnly),
+        before_neighbours,
+        tjdut,
+        folded_hsys,
+    )
 }
 
 /// Shared projection orchestration with only tropical epoch admission selected.
@@ -863,6 +922,7 @@ fn houses_ex_with_epoch_policy(
     jd: &HousesJdProviders<'_>,
     sidereal: &HousesSiderealCallbacks<'_>,
     reject_nonfinite_epoch: bool,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     use crate::constants::{
         FLG_NOABERR, FLG_NOGDEFL, FLG_SIDEREAL, FLG_TRUEPOS, SIDBIT_ECL_T0, SIDBIT_SSY_PLANE,
@@ -879,6 +939,15 @@ fn houses_ex_with_epoch_policy(
         } else {
             hsys
         };
+    let on_projection_plane = (sid_bits & (SIDBIT_ECL_T0 | SIDBIT_SSY_PLANE)) != 0
+        && !SIDBIT_PROJECTION_SUPPRESS_MODES.contains(&base_mode);
+    // These two frames rebuild the ring and read only the tropical angles.
+    let tropical_request =
+        if (flags & FLG_SIDEREAL) != 0 && (is_fixed_epoch_mode(base_mode) || on_projection_plane) {
+            CuspRequest::AnglesOnly
+        } else {
+            request
+        };
     let (trop_cusps, trop_ascmc) = houses_jd_with_epoch_policy(
         tjdut,
         lat_deg,
@@ -887,6 +956,7 @@ fn houses_ex_with_epoch_policy(
         flags,
         jd,
         reject_nonfinite_epoch,
+        tropical_request,
     )?;
     if (flags & FLG_SIDEREAL) == 0 {
         return Ok(shape_houses_ex(trop_cusps, trop_ascmc, flags));
@@ -901,12 +971,11 @@ fn houses_ex_with_epoch_policy(
             base_mode,
             jd,
             sidereal,
+            request,
         )?;
         return Ok(shape_houses_ex(cusps, ascmc, flags));
     }
-    if (sid_bits & (SIDBIT_ECL_T0 | SIDBIT_SSY_PLANE)) != 0
-        && !SIDBIT_PROJECTION_SUPPRESS_MODES.contains(&base_mode)
-    {
+    if on_projection_plane {
         let (cusps, ascmc) = sidbit_houses(
             tjdut,
             lat_deg,
@@ -917,6 +986,7 @@ fn houses_ex_with_epoch_policy(
             sid_bits,
             jd,
             sidereal,
+            request,
         )?;
         return Ok(shape_houses_ex(cusps, ascmc, flags));
     }

@@ -1276,7 +1276,7 @@ pub fn rise_set_ut_serving<P: StateProvider>(
     // altitude engine), so only this rise/set path branches on it.
     let hindu = rsmi_eff & crate::constants::BIT_GEOCTR_NO_ECL_LAT != 0;
     let serving = transit.serving();
-    let calc_flags = transit.calc_flags() | FLG_TOPOCTR | FLG_SPEED;
+    let calc_flags = transit.calc_flags() | FLG_TOPOCTR;
     // Geocentric acquisition spelling under the Hindu bit: no topocentric site, no observer
     // scope — the horizon rotation still uses the observer's location.
     let geo_flags = transit.calc_flags() | FLG_SPEED;
@@ -1296,7 +1296,7 @@ pub fn rise_set_ut_serving<P: StateProvider>(
                 jd_tt,
                 jd_ut,
                 body_id,
-                calc_flags,
+                crate::positions::position_only_flags(serving, jd_tt, body_id, calc_flags),
                 site,
                 &c2t_at,
                 false,

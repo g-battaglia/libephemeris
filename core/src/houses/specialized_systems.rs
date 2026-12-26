@@ -1398,7 +1398,7 @@ pub fn houses_armc(
     hsys: char,
     ascmc9_deg: f64,
 ) -> Result<(Vec<f64>, [f64; N_ASCMC])> {
-    houses_armc_buffer(armc, lat_deg, eps_deg, hsys, ascmc9_deg)
+    houses_armc_buffer(armc, lat_deg, eps_deg, hsys, ascmc9_deg, CuspRequest::All)
         .map(|(cusps, angles)| (cusps.into_vec(), angles))
 }
 
@@ -1409,10 +1409,44 @@ pub(crate) fn houses_armc_buffer(
     eps_deg: f64,
     hsys: char,
     ascmc9_deg: f64,
+    request: CuspRequest,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     validate_houses_armc_latitude(lat_deg)?;
     let armc_deg = armc.rem_euclid(360.0);
+    if request == CuspRequest::AnglesOnly && angles_are_independent_of_cusps(fold_hsys_case(hsys)) {
+        return houses_armc_angles(armc_deg, lat_deg, eps_deg, hsys)
+            .map(|(angles, _)| (CuspBuffer::from([]), angles.map(degnorm_deg)));
+    }
     houses_armc_geometry(armc_deg, lat_deg, eps_deg, hsys, ascmc9_deg)
+}
+
+/// Whether neither the angles nor a refusal of a folded system need its cusps.
+/// Sunshine takes its Midheaven from the cusps and APC realigns it with them;
+/// Krusinski and Makransky's Sunshine can refuse while constructing cusps.
+fn angles_are_independent_of_cusps(code: char) -> bool {
+    !matches!(code, 'I' | 'i' | 'Y' | 'U')
+}
+
+/// Auxiliary angles before normalization and the active ARMC, after the
+/// polar-circle refusal.
+fn houses_armc_angles(
+    armc_deg: f64,
+    lat_deg: f64,
+    eps_deg: f64,
+    hsys: char,
+) -> Result<([f64; N_ASCMC], f64)> {
+    let code = fold_hsys_case(hsys);
+    if polar_raise_applies(code) && is_polar_circle(lat_deg, eps_deg) {
+        return Err(Error::PolarCircle {
+            latitude: lat_deg,
+            threshold: polar_latitude_threshold_deg(eps_deg),
+            obliquity: eps_deg,
+            house_system: code,
+        });
+    }
+    let armc_active = resolve_armc_active(armc_deg, eps_deg, lat_deg, code);
+    let angles = compute_ascmc(armc_deg, armc_active, lat_deg, eps_deg, code);
+    Ok((angles, armc_active))
 }
 
 /// Calculate cusps and eight auxiliary angles from an already normalized
@@ -1475,19 +1509,10 @@ fn houses_armc_uncached(
     ascmc9_deg: f64,
 ) -> Result<(CuspBuffer, [f64; N_ASCMC])> {
     let code = fold_hsys_case(hsys);
-    let armc_active = resolve_armc_active(armc_deg, eps_deg, lat_deg, code);
-    let mut ascmc = compute_ascmc(armc_deg, armc_active, lat_deg, eps_deg, code);
+    let (mut ascmc, armc_active) = houses_armc_angles(armc_deg, lat_deg, eps_deg, hsys)?;
     let asc = ascmc[ASCMC_ASC];
     let mc = ascmc[ASCMC_MC];
     let calc_lat = calc_lat_for_entry(armc_active, armc_deg, lat_deg);
-    if polar_raise_applies(code) && is_polar_circle(lat_deg, eps_deg) {
-        return Err(Error::PolarCircle {
-            latitude: lat_deg,
-            threshold: polar_latitude_threshold_deg(eps_deg),
-            obliquity: eps_deg,
-            house_system: code,
-        });
-    }
     // Full dispatch in the release `houses_armc` branch order,
     // including the Placidus default for truly unknown selectors.
     let cusps12: Option<[f64; N_CUSPS]> = match code {
@@ -1756,25 +1781,31 @@ pub fn houses_ex2_via<F>(sample: &F, tjdut: f64, folded_hsys: char) -> Result<Ho
 where
     F: Fn(f64) -> Result<(Vec<f64>, [f64; N_ASCMC])>,
 {
-    houses_ex2_storage(sample, tjdut, folded_hsys)
+    houses_ex2_storage(sample, sample, || (), tjdut, folded_hsys)
 }
 
 /// Storage changes only ownership. Public Vec callbacks retain their arbitrary
 /// lengths, including the original zip truncation, sample order and errors.
-pub(super) fn houses_ex2_storage<F, C>(
+/// `angle_sample` serves the fine pair, whose cusps are not read;
+/// `before_neighbours` runs once the central sample has succeeded.
+pub(super) fn houses_ex2_storage<F, G, C>(
     sample: &F,
+    angle_sample: &G,
+    before_neighbours: impl FnOnce(),
     tjdut: f64,
     folded_hsys: char,
 ) -> Result<(C, [f64; N_ASCMC], C, [f64; N_ASCMC])>
 where
     F: Fn(f64) -> Result<(C, [f64; N_ASCMC])>,
+    G: Fn(f64) -> Result<(C, [f64; N_ASCMC])>,
     C: AsRef<[f64]> + FromIterator<f64>,
 {
     let (cusps, ascmc) = sample(tjdut)?;
+    before_neighbours();
     let (cusps_minus, ascmc_minus) = sample(tjdut - EX2_DT_DAYS)?;
     let (cusps_plus, ascmc_plus) = sample(tjdut + EX2_DT_DAYS)?;
-    let (_, ascmc_hminus) = sample(tjdut - EX2_DT_HALF_DAYS)?;
-    let (_, ascmc_hplus) = sample(tjdut + EX2_DT_HALF_DAYS)?;
+    let (_, ascmc_hminus) = angle_sample(tjdut - EX2_DT_HALF_DAYS)?;
+    let (_, ascmc_hplus) = angle_sample(tjdut + EX2_DT_HALF_DAYS)?;
     let sign_pinned = is_sign_pinned(folded_hsys);
     let cusps_speed: C = cusps_plus
         .as_ref()
@@ -1797,6 +1828,26 @@ where
 #[cfg(test)]
 mod exact_house_cache_tests {
     use super::*;
+
+    #[test]
+    fn angle_only_requests_keep_every_angle_word_and_refusal() {
+        for hsys in ('A'..='Z').chain(['i', 'g', 'p', '?']) {
+            for latitude in [0.0, -33.9, 66.4, 66.56, 66.57, 89.9, -90.0, 91.0, f64::NAN] {
+                for armc in [-10.0, 0.0, 93.5, 187.25, 271.0, 359.9] {
+                    let read = |request| {
+                        houses_armc_buffer(armc, latitude, 23.4393, hsys, -11.5, request)
+                            .map(|(_, angles)| angles.map(f64::to_bits))
+                            .map_err(|error| format!("{error:?}"))
+                    };
+                    assert_eq!(
+                        read(CuspRequest::AnglesOnly),
+                        read(CuspRequest::All),
+                        "{hsys} {latitude} {armc}"
+                    );
+                }
+            }
+        }
+    }
 
     fn words<C: IntoIterator<Item = f64>>((cusps, angles): (C, [f64; N_ASCMC])) -> Vec<u64> {
         cusps.into_iter().chain(angles).map(f64::to_bits).collect()

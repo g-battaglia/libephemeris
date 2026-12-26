@@ -665,28 +665,30 @@ fn with_two_part_state_values<P: StateProvider + ?Sized, R>(
     offset_at: impl Fn(f64) -> Option<[f64; 3]>,
     consume: impl FnOnce(GeometricState, &StoredStateValues) -> R,
 ) -> Result<R> {
+    let entry = provider.serving_entry_snapshot_at(body, epoch.value())?;
     with_two_part_state_values_from(
         provider,
         body,
         epoch,
+        entry,
         offset_at,
         || provider.eval_raw_inline_two_part(body, epoch),
         consume,
     )
 }
 
-/// Defer the inline read until after the ordinary entry snapshot. Native callers
+/// Defer the inline read until after the caller's entry snapshot. Native callers
 /// may supply the same selected coefficient borrow; opaque providers retain the
 /// original virtual read and vector fallback through the wrapper above.
 fn with_two_part_state_values_from<P: StateProvider + ?Sized, R>(
     provider: &P,
     body: i32,
     epoch: TwoPartEpoch,
+    entry: EntrySnapshot,
     offset_at: impl Fn(f64) -> Option<[f64; 3]>,
     read_inline: impl FnOnce() -> Result<Option<crate::leb::CartesianState>>,
     consume: impl FnOnce(GeometricState, &StoredStateValues) -> R,
 ) -> Result<R> {
-    let entry = provider.serving_entry_snapshot_at(body, epoch.value())?;
     let values = match read_inline()? {
         Some((pos, vel)) => StoredStateValues::Inline(pos, vel),
         None => {
@@ -1861,6 +1863,7 @@ pub use corrections::icrs_to_ecl_j2000_matrix;
 pub use corrections::is_topo_noop_point;
 pub use corrections::mat3_mul;
 pub use corrections::mat3_vec3;
+pub(crate) use corrections::mean_obliquity_between_poles_rad;
 pub use corrections::mean_obliquity_iau2006_deg;
 pub use corrections::nutation_matrix;
 pub use corrections::nutation_rate_deg_day;
@@ -1946,6 +1949,10 @@ pub use serving::validate_barycentric_moseph;
 pub use serving::{
     PreparedCalcFlags, calc_prepared, calc_ut_prepared, calc_with_cartesian_prepared,
 };
+pub(crate) use serving::{
+    contacts_well_covered, eclipse_contacts_well_covered, has_no_joint_near, position_only_flags,
+    serving_compute_native_topocentric,
+};
 
 #[cfg(test)]
 #[path = "tests/tests.rs"]
@@ -2008,6 +2015,14 @@ fn native_state_word_parts<P: NativeWordStateProvider>(
     })
 }
 
+fn word_parts_are_finite(words: &CartesianWordParts) -> bool {
+    [&words.0, &words.1]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .all(|part| part.is_finite())
+}
+
 /// Finish native composition while the caller's coefficient row is borrowed.
 /// The reader is called only after Word/offset/entry admission, and is never
 /// exposed to opaque providers. These three native constructors do not acquire
@@ -2028,10 +2043,20 @@ fn native_state_word_parts_from<P: NativeWordStateProvider>(
     // split-state prelude before consuming its exact raw storage below.
     let jd_tt = epoch.value();
     let offsets = provider.body_center_offsets(body, jd_tt)?;
+    let entry = provider.serving_entry_snapshot_at(body, jd_tt)?;
+    if entry.coord_type == crate::leb::COORD_ICRS_BARY && word_parts_are_finite(&raw) {
+        // This channel is stored on the body itself, so composition returns
+        // the scalar state unchanged and its increment is exactly +0.0. Apply
+        // that same increment (it normalizes the words and the sign of zero)
+        // without evaluating the scalar polynomials only to cancel them.
+        const UNMOVED: ([f64; 3], [f64; 3]) = ([0.0; 3], [0.0; 3]);
+        return Ok(shift_state_word_parts(raw, UNMOVED, UNMOVED));
+    }
     with_two_part_state_values_from(
         provider,
         body,
         epoch,
+        entry,
         |jd| {
             offsets[if jd < jd_tt {
                 0

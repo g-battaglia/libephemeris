@@ -385,6 +385,15 @@ pub struct NodeCrossing {
     pub diagnostic: String,
 }
 
+/// Type bits and UT1 maximum of a global eclipse, without its contacts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EclipseMaximum {
+    /// Actual native event/type bitmask.
+    pub status: i32,
+    /// UT1 Julian day of the maximum.
+    pub time: f64,
+}
+
 /// Solar-eclipse type bits and all ten UT1 phase-time slots.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlobalSolarEclipse {

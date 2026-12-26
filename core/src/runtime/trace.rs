@@ -93,6 +93,11 @@ std::thread_local! {
     static OBSERVERS: RefCell<Vec<ObserverFrame>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether an invocation observer is collecting this thread's operations.
+pub(crate) fn is_observed() -> bool {
+    OBSERVERS.with(|cell| !cell.borrow().is_empty())
+}
+
 /// One observer stack frame. User work runs with no RefCell borrow held.
 /// Unwinding removes this frame and leaves an enclosing observer intact.
 struct ObserverGuard {

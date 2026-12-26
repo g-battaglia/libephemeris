@@ -10,29 +10,19 @@ enum Read {
     Scalar(i32, u64),
     Word(i32, u64, u64),
     Split(i32, u64, u64),
-    Relative(i32, u64, u64, i32, u64, u64),
-}
-
-#[derive(Clone, Copy)]
-enum PairedVelocity {
-    Available,
-    Unavailable,
-    Failed,
 }
 
 /// This source intentionally does not implement StateProvider. In particular,
 /// analytical eligibility and acceleration acquisition cannot be invoked here.
 struct RateSource {
     reads: RefCell<Vec<Read>>,
-    paired: PairedVelocity,
     fail_word_body: Option<i32>,
 }
 
 impl RateSource {
-    fn new(paired: PairedVelocity) -> Self {
+    fn new() -> Self {
         Self {
             reads: RefCell::new(Vec::new()),
-            paired,
             fail_word_body: None,
         }
     }
@@ -88,28 +78,6 @@ impl ApparentRateReads for RateSource {
             .push(Read::Split(body, epoch.hi.to_bits(), epoch.lo.to_bits()));
         Ok(Self::state(body, epoch))
     }
-
-    fn eval_relative_velocity_two_part(
-        &self,
-        target: i32,
-        target_epoch: TwoPartEpoch,
-        center: i32,
-        center_epoch: TwoPartEpoch,
-    ) -> Result<Option<[f64; 3]>> {
-        self.reads.borrow_mut().push(Read::Relative(
-            target,
-            target_epoch.hi.to_bits(),
-            target_epoch.lo.to_bits(),
-            center,
-            center_epoch.hi.to_bits(),
-            center_epoch.lo.to_bits(),
-        ));
-        match self.paired {
-            PairedVelocity::Available => Ok(Some([0.0; 3])),
-            PairedVelocity::Unavailable => Ok(None),
-            PairedVelocity::Failed => Err(crate::errors::Error::MathDomain { value: 61.0 }),
-        }
-    }
 }
 
 fn motion(
@@ -147,16 +115,6 @@ fn motion(
 fn expected_reads(epoch: TwoPartEpoch, observer: Option<i32>) -> Vec<Read> {
     let emission = epoch.add_offset(-0.125).unwrap();
     let mut reads = Vec::new();
-    if let Some(body) = observer {
-        reads.push(Read::Relative(
-            2,
-            emission.hi.to_bits(),
-            emission.lo.to_bits(),
-            body,
-            epoch.hi.to_bits(),
-            epoch.lo.to_bits(),
-        ));
-    }
     reads.push(Read::Word(2, emission.hi.to_bits(), emission.lo.to_bits()));
     if let Some(body) = observer {
         reads.push(Read::Word(body, epoch.hi.to_bits(), epoch.lo.to_bits()));
@@ -175,28 +133,13 @@ fn narrow_source_preserves_read_order_split_bits_and_absent_observer() {
         TwoPartEpoch { hi: -0.0, lo: -0.0 },
     ] {
         for observer in [Some(14), None] {
-            for paired in [PairedVelocity::Available, PairedVelocity::Unavailable] {
-                let source = RateSource::new(paired);
-                let result = motion(&source, epoch, observer).unwrap();
-                assert_eq!(*source.reads.borrow(), expected_reads(epoch, observer));
-                assert_eq!(result.0.map(Word::rounded), [2.0, 0.5, 0.25]);
-                assert_eq!(result.1.map(Word::rounded), [0.0; 3]);
-            }
+            let source = RateSource::new();
+            let result = motion(&source, epoch, observer).unwrap();
+            assert_eq!(*source.reads.borrow(), expected_reads(epoch, observer));
+            assert_eq!(result.0.map(Word::rounded), [2.0, 0.5, 0.25]);
+            assert_eq!(result.1.map(Word::rounded), [0.0; 3]);
         }
     }
-}
-
-#[test]
-fn relative_failure_precedes_every_word_read() {
-    let source = RateSource::new(PairedVelocity::Failed);
-    let epoch = TwoPartEpoch {
-        hi: 2451545.0,
-        lo: 2.0_f64.powi(-40),
-    };
-    assert!(
-        matches!(motion(&source, epoch, Some(14)), Err(crate::errors::Error::MathDomain { value }) if value.to_bits() == 61.0_f64.to_bits())
-    );
-    assert_eq!(*source.reads.borrow(), expected_reads(epoch, Some(14))[..1]);
 }
 
 #[test]
@@ -205,8 +148,8 @@ fn word_failure_preserves_the_completed_read_prefix() {
         hi: 2451545.0,
         lo: 2.0_f64.powi(-40),
     };
-    for (body, completed) in [(2, 2), (14, 3)] {
-        let mut source = RateSource::new(PairedVelocity::Unavailable);
+    for (body, completed) in [(2, 1), (14, 2)] {
+        let mut source = RateSource::new();
         source.fail_word_body = Some(body);
         assert!(
             matches!(motion(&source, epoch, Some(14)), Err(crate::errors::Error::MathDomain { value }) if value.to_bits() == 79.0_f64.to_bits())

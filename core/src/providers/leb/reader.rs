@@ -904,6 +904,40 @@ pub(super) fn decompress_body_window_words_limited(
     Ok(words)
 }
 
+/// Retain only the varying bytes of validated shuffled frame bytes.
+pub(super) fn compact_frame(
+    shuffled: &[u8],
+    segment_count: u32,
+) -> Result<compact_frame::CompactFrame> {
+    compact_frame::CompactFrame::new(shuffled, segment_count as usize).ok_or_else(|| {
+        Error::LebCorrupt {
+            what: "LEB2 coefficient blob".into(),
+            offset: 0,
+        }
+    })
+}
+
+/// Assemble consecutive complete rows of validated shuffled frame bytes.
+/// Bytes carry the payload bits without floating-point arithmetic.
+pub(super) fn shuffled_rows(
+    shuffled: &[u8],
+    segment_count: u32,
+    rows: std::ops::Range<u32>,
+) -> Vec<f64> {
+    let words = shuffled.len() / SHUFFLE_LANES;
+    let segments = segment_count as usize;
+    let lanes: [&[u8]; SHUFFLE_LANES] =
+        std::array::from_fn(|lane| &shuffled[lane * words..(lane + 1) * words]);
+    let mut values = Vec::with_capacity(rows.len() * (words / segments));
+    for segment in rows {
+        for column in 0..words / segments {
+            let word = column * segments + segment as usize;
+            values.push(f64::from_le_bytes(lanes.map(|lane| lane[word])));
+        }
+    }
+    values
+}
+
 /// Visit validated shuffled words in their final segment-major order.
 /// The shared decoder has proved exact geometry before this helper is called:
 /// `decoded.len() = segments * coefficients_per_segment * 8`. Thus every
@@ -931,7 +965,7 @@ fn for_each_segment_word(
 
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
-fn decompress_shuffled_limited(
+pub(super) fn decompress_shuffled_limited(
     compressed: &[u8],
     uncompressed_size: u64,
     segment_count: u32,
@@ -980,25 +1014,21 @@ fn decompress_shuffled_limited(
         && zstd::zstd_safe::find_frame_compressed_size(compressed)
             .is_ok_and(|frame_size| frame_size == compressed.len())
     {
-        let mut decoder = zstd::bulk::Decompressor::new().map_err(|_| Error::LebCorrupt {
-            what: "LEB2 zstd frame".into(),
+        let corrupt = |what: &str| Error::LebCorrupt {
+            what: what.into(),
             offset: 0,
-        })?;
+        };
+        let mut decoder =
+            zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?;
         if let Some(window) = window_log_max {
             decoder
                 .window_log_max(window)
-                .map_err(|_| Error::LebCorrupt {
-                    what: "LEB2 zstd window".into(),
-                    offset: 0,
-                })?;
+                .map_err(|_| corrupt("LEB2 zstd window"))?;
         }
         let mut decoded = Vec::with_capacity(limit);
         decoder
             .decompress_to_buffer(compressed, &mut decoded)
-            .map_err(|_| Error::LebCorrupt {
-                what: "LEB2 zstd frame".into(),
-                offset: 0,
-            })?;
+            .map_err(|_| corrupt("LEB2 zstd frame"))?;
         if decoded.len() != expected_len {
             return Err(Error::LebCorrupt {
                 what: "LEB2 zstd frame".into(),
@@ -2217,6 +2247,42 @@ impl LebFile {
         Self::open_indexed_with_resources(path, IndexedResources::new(limits))
     }
 
+    /// Whether every stored coefficient frame can be read under the limits of
+    /// this positional image. Contiguous images have none and return `true`.
+    ///
+    /// A valid file may hold frames larger than the limits, and each would
+    /// fail only when it is first read. A caller that chose positional reads
+    /// on its own, without a request for these limits, can check once after
+    /// opening and choose another reader. Only directories are read, without
+    /// retaining them; malformed ones propagate their error.
+    pub fn frames_fit_limits(&self) -> Result<bool> {
+        let source = self.source()?;
+        let index = self.index()?;
+        for entry in &index.bodies {
+            let fits = match index.header.format {
+                LebFormat::Leb1 => true,
+                LebFormat::Leb2V1 => source.admits_frame(
+                    entry.expected_uncompressed_size()?,
+                    entry.compressed_size().unwrap_or(0),
+                ),
+                LebFormat::Leb2V2 => {
+                    let (_, chunks) = decode::decode_chunk_index_source(
+                        source,
+                        entry.data_offset,
+                        entry.body_id,
+                    )?;
+                    chunks.values.iter().all(|chunk| {
+                        source.admits_frame(chunk.uncompressed_size, chunk.compressed_size)
+                    })
+                }
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Attach another immutable image to an existing indexed allocation domain.
     pub(crate) fn open_indexed_with_resources(
         path: &std::path::Path,
@@ -2238,6 +2304,7 @@ impl LebFile {
 
     /// Whether this live handle owns immutable heap bytes, without mappings or
     /// positional admission. Session reuse must also establish native dispatch.
+    #[cfg(test)]
     pub(crate) fn is_owned_image(&self) -> bool {
         self.image.as_ref().is_some_and(|image| {
             matches!(

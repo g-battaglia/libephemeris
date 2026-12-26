@@ -315,3 +315,112 @@ fn window_entries_keep_existing_concurrency_lru_and_live_borrower_bounds() {
     assert_eq!(cache.memory_usage(), before);
     assert_eq!(cache.stats().2, MAX_CACHED_CHUNKS);
 }
+
+#[test]
+fn an_enlarged_budget_keeps_whole_frames_with_identical_rows() {
+    let words: Vec<_> = (0..30_000_u64)
+        .map(|word| f64::from_bits(0x3FE0_1234_5678_9ABC ^ (word * 0x9E37)).to_bits())
+        .collect();
+    let bytes = image(5000, 1, 3, &words);
+    let windowed = LebFile::from_bytes("window.leb2".into(), bytes.clone()).unwrap();
+    let framed = LebFile::from_bytes("frame.leb2".into(), bytes).unwrap();
+    framed
+        .set_chunk_cache_byte_budget(2 * DEFAULT_CHUNK_CACHE_BYTES)
+        .unwrap();
+    for segment in [0, 1, 1364, 1365, 4095, 4999] {
+        let jd = f64::from(segment) + 0.25;
+        let expected = windowed.eval_leb2_body(0, jd).unwrap();
+        let actual = framed.eval_leb2_body(0, jd).unwrap();
+        assert_eq!(bits(&actual.0), bits(&expected.0));
+        assert_eq!(bits(&actual.1), bits(&expected.1));
+    }
+    let cache = framed.chunk_cache().unwrap();
+    // The first use keeps a few rows, the next one outside them the frame.
+    assert_eq!(cache.stats(), (4, 2, 2));
+    // A repeated row is one more hit; after clearing it is decoded again.
+    framed.eval_leb2_body(0, 4999.25).unwrap();
+    assert_eq!(cache.stats(), (5, 2, 2));
+    cache.clear();
+    framed.eval_leb2_body(0, 4999.25).unwrap();
+    assert_eq!(cache.stats(), (5, 3, 1));
+    let inner = cache.lock_inner();
+    assert!(
+        inner
+            .entries
+            .keys()
+            .all(|key| matches!(key, CacheKey::Rows { .. }))
+    );
+}
+
+#[test]
+fn first_use_rows_match_at_every_segment_and_have_neighbours() {
+    for segments in [1_u32, 3, 7, 8, 9, 21] {
+        let words: Vec<_> = (0..u64::from(segments) * 6)
+            .map(|word| (0x3FE0_1234_5678_9ABC ^ word.wrapping_mul(0x9E37_79B9)).to_owned())
+            .collect();
+        let bytes = image(segments, 1, 3, &words);
+        let reference = FileIndex::decode(&bytes).unwrap();
+        for segment in 0..segments {
+            let jd = f64::from(segment) + 0.25;
+            let file = LebFile::from_bytes("rows.leb2".into(), bytes.clone()).unwrap();
+            file.set_chunk_cache_byte_budget(2 * DEFAULT_CHUNK_CACHE_BYTES)
+                .unwrap();
+            let expected = reference.eval_leb2_body(&bytes, 0, jd).unwrap();
+            let actual = file.eval_leb2_body(0, jd).unwrap();
+            assert_eq!(bits(&actual.0), bits(&expected.0));
+            assert_eq!(bits(&actual.1), bits(&expected.1));
+            // Light time and rate samples cross at most into a neighbour.
+            for near in [segment.saturating_sub(1), (segment + 1).min(segments - 1)] {
+                let jd = f64::from(near) + 0.5;
+                let expected = reference.eval_leb2_body(&bytes, 0, jd).unwrap();
+                assert_eq!(
+                    bits(&file.eval_leb2_body(0, jd).unwrap().0),
+                    bits(&expected.0)
+                );
+            }
+            assert_eq!(file.chunk_cache().unwrap().stats().1, 1);
+        }
+    }
+}
+
+#[test]
+fn frames_need_a_second_use_and_replace_only_frames_idle_for_longer() {
+    let cache = LebChunkCache::with_image_byte_budget(ROW_WINDOW_RESERVE_BYTES + 100);
+    let mut inner = cache.lock_inner();
+    let retain = |inner: &mut ChunkCacheInner, chunk| {
+        let words = TrackedVec {
+            values: vec![0.0; 6],
+            _allocation: None,
+        };
+        let last_access = inner.next_access();
+        inner.resident_bytes += 48;
+        inner.entries.insert(
+            CacheKey::Frame { body: 1, chunk },
+            CachedWords {
+                storage: CachedStorage::dense(words),
+                last_access,
+                _retention: None,
+            },
+        );
+    };
+    for chunk in 0..2 {
+        assert!(!inner.admits_frame((1, chunk), 48));
+        inner.next_access();
+        assert!(inner.admits_frame((1, chunk), 48));
+        retain(&mut inner, chunk);
+    }
+    // More chunks in rotation than fit: the retained ones stay.
+    for round in 0..3 {
+        for chunk in 0..5 {
+            if chunk < 2 {
+                assert!(inner.get(&CacheKey::Frame { body: 1, chunk }).is_some());
+            } else {
+                inner.next_access();
+                assert!(!inner.admits_frame((1, chunk), 48), "{round} {chunk}");
+            }
+        }
+    }
+    // Repeated use of a new chunk while the others are idle takes over.
+    inner.next_access();
+    assert!(inner.admits_frame((1, 4), 48));
+}

@@ -31,6 +31,33 @@ impl Session {
         self.lun_eclipse_when_inner(jd_ut, flags, mask, backwards, None)
     }
 
+    /// Maximum (UT1 JD) and type bits of the eclipse that
+    /// [`Self::lun_eclipse_when`] finds, with the same words and errors.
+    /// The contacts it would discard are solved only where that search needs
+    /// them to decide its outcome, beside an end of the served coverage.
+    pub fn lun_eclipse_maximum_when(
+        &self,
+        jd_ut: f64,
+        flags: i32,
+        mask: i32,
+        backwards: bool,
+    ) -> Result<(i32, f64), Error> {
+        if self.ctx.mode() == ProviderMode::NativeJpl {
+            return self
+                .lun_eclipse_when(jd_ut, flags, mask, backwards)
+                .map(|(kind, times)| (kind, times[0]));
+        }
+        let flags = lunar::strip_one_try_bit(flags);
+        self.with_serving_stack(|stack| {
+            let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
+            let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?
+                .with_native_clock(stack.delta_cfg)
+                .reading_only_maximum();
+            lunar::lun_eclipse_when_glob_sealed(&bound, jd_ut, mask, backwards)
+                .map(|(kind, times)| (kind, times[0]))
+        })
+    }
+
     /// Global lunar search with a configuration-only native main resolver.
     /// The resolver is synchronous and consumed at the first actual public
     /// body acquisition when the supplied registry is empty. It returns owned
@@ -61,7 +88,8 @@ impl Session {
         if self.ctx.mode() != ProviderMode::NativeJpl {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
-                let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?;
+                let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?
+                    .with_native_clock(stack.delta_cfg);
                 lunar::lun_eclipse_when_glob_sealed(&bound, jd_ut, mask, backwards)
             });
         }

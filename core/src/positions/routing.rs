@@ -347,6 +347,45 @@ impl GeometricState {
     }
 }
 
+impl GeometricState {
+    /// Every private field after body and epoch, for exact-input retention.
+    pub(super) fn to_cache_words(self) -> [u64; 7] {
+        let tier = match self.tier {
+            None => 0,
+            Some(LebTier::Base) => 1,
+            Some(LebTier::Medium) => 2,
+            Some(LebTier::Extended) => 3,
+        };
+        let labels = u64::from(self.frame.coord_type())
+            | (u64::from(self.planet_center) << 32)
+            | (tier << 33);
+        std::array::from_fn(|index| match index {
+            0..=2 => self.pos[index].to_bits(),
+            3..=5 => self.vel[index - 3].to_bits(),
+            _ => labels,
+        })
+    }
+
+    /// Rebuild a state from its own words and the exact body/epoch of its key.
+    pub(super) fn from_cache_words(body_id: i32, jd_tt: f64, words: [u64; 7]) -> Result<Self> {
+        let vector = |start: usize| std::array::from_fn(|axis| f64::from_bits(words[start + axis]));
+        Ok(Self {
+            body_id,
+            jd_tt,
+            pos: vector(0),
+            vel: vector(3),
+            frame: StoredFrame::from_coord_type(words[6] as u32)?,
+            planet_center: words[6] >> 32 & 1 != 0,
+            tier: match words[6] >> 33 {
+                0 => None,
+                1 => Some(LebTier::Base),
+                2 => Some(LebTier::Medium),
+                _ => Some(LebTier::Extended),
+            },
+        })
+    }
+}
+
 impl EntrySnapshot {
     fn of(entry: &BodyEntry) -> Self {
         Self {
@@ -1025,7 +1064,6 @@ pub fn with_shared_calc_outputs_at_entry<R>(
     let observer = req.observer.or_else(|| ctx.observer());
     let site = observer.map(|obs| (obs.lon_deg(), obs.lat_deg(), obs.height_m()));
     let ut1_to_tt_jd = |tjdut: f64| Ok(tjdut + deltat_with_config(tjdut, &delta_cfg)?);
-    let c2t_at = |jd_tt: f64, jd_ut1: f64| crate::erfa::c2t06a(jd_tt, jd_ut1, 0.0, 0.0);
     let compute_in_frame = |jd_tt: f64, body_id: i32, calc_flags: i32, xyz: bool| {
         let geocentric = || {
             if xyz {
@@ -1065,7 +1103,7 @@ pub fn with_shared_calc_outputs_at_entry<R>(
                         body_id,
                         calc_flags,
                         (lon_deg, lat_deg, height_m),
-                        &c2t_at,
+                        super::serving::SiteRotation::native(),
                         xyz,
                         &ut1_at,
                         if calc_flags & FLG_SPEED != 0 {
@@ -4056,13 +4094,56 @@ fn earth_helio_true_of_date(leg: &JplLeg<'_>, jd: f64) -> Result<[f64; 3]> {
 /// obliquity. The caller provides both observation clocks. Non-finite input
 /// and frame errors propagate.
 fn true_ecliptic_vector_at(tt: f64, tdb: f64, relative: [f64; 3]) -> Result<[f64; 3]> {
+    reference_frames::matvec3(true_ecliptic_frame_at(tt, tdb)?, relative)
+}
+
+/// The rotation of [`true_ecliptic_vector_at`], reused for identical TT/TDB
+/// words. It depends on nothing else, and every minor body of a chart asks for
+/// the same three epochs. Errors and nonfinite clocks are never retained.
+fn true_ecliptic_frame_at(tt: f64, tdb: f64) -> Result<[[f64; 3]; 3]> {
+    let key = [tt.to_bits(), tdb.to_bits()];
+    let reusable = tt.is_finite() && tdb.is_finite();
+    if reusable && let Some(frame) = crate::pure_cache::ecliptic_of_date(key) {
+        return Ok(frame);
+    }
+    let frame = evaluate_true_ecliptic_frame(tt, tdb)?;
+    if reusable {
+        crate::pure_cache::retain_ecliptic_of_date(key, frame);
+    }
+    Ok(frame)
+}
+
+fn evaluate_true_ecliptic_frame(tt: f64, tdb: f64) -> Result<[[f64; 3]; 3]> {
     let eps = (reference_frames::mean_obliquity_arcsec(tdb)? / 3600.0).to_radians();
     let (psi, deps) = reference_frames::iau2000a_tenth_microarcsec(tt)?;
     let scale = reference_frames::FRAME_TENTH_USEC_2_RAD;
     let nut = reference_frames::nutation_matrix(eps, eps + deps * scale, psi * scale)?;
     let equinox = reference_frames::equinox_matrix(nut, reference_frames::precession_matrix(tdb)?)?;
-    let frame = reference_frames::ecliptic_date_matrix(equinox, eps, deps * scale)?;
-    reference_frames::matvec3(frame, relative)
+    reference_frames::ecliptic_date_matrix(equinox, eps, deps * scale)
+}
+
+#[cfg(test)]
+mod true_ecliptic_frame_tests {
+    use super::*;
+
+    #[test]
+    fn retained_frame_keeps_every_word_and_both_clocks() {
+        let bits = |frame: [[f64; 3]; 3]| frame.map(|row| row.map(f64::to_bits));
+        for tt in [2_460_000.25, 2_460_000.25_f64.next_up(), 1_500_000.5] {
+            for tdb in [tt, tt.next_up(), tt + 0.25] {
+                let direct = evaluate_true_ecliptic_frame(tt, tdb).unwrap();
+                for _ in 0..2 {
+                    assert_eq!(bits(true_ecliptic_frame_at(tt, tdb).unwrap()), bits(direct));
+                }
+            }
+        }
+        for (tt, tdb) in [(f64::NAN, 2_460_000.25), (2_460_000.25, f64::INFINITY)] {
+            assert_eq!(
+                format!("{:?}", true_ecliptic_frame_at(tt, tdb)),
+                format!("{:?}", evaluate_true_ecliptic_frame(tt, tdb))
+            );
+        }
+    }
 }
 
 /// One minor-body Keplerian sample at scalar TT: curated heliocentric
@@ -4096,9 +4177,60 @@ fn keplerian_position_with_earth(
     earth_at: &dyn Fn(f64) -> Result<[f64; 3]>,
 ) -> Result<(f64, f64, f64)> {
     let dpsi = crate::erfa::nut06a(jd_tt)?.0;
-    let (lon_hel, lat_hel, r_hel) =
+    let heliocentric = tabulated_heliocentric_place(body, jd_tt, dpsi)?;
+    keplerian_sample_with_earth(jd_tt, flags, dpsi, heliocentric, earth_at)
+}
+
+/// Heliocentric true-of-date place of a curated body, reused for identical
+/// words of its operands. The elements are compiled tables, so nothing else
+/// selects the result; the ecliptic and equatorial places of a chart share it.
+/// Errors, including every nonfinite operand, are never retained.
+fn tabulated_heliocentric_place(body: i32, jd_tt: f64, dpsi: f64) -> Result<(f64, f64, f64)> {
+    let key = [u64::from(body as u32), jd_tt.to_bits(), dpsi.to_bits()];
+    if let Some([lon, lat, radius]) = crate::pure_cache::keplerian_place(key) {
+        return Ok((lon, lat, radius));
+    }
+    let (lon, lat, radius) =
         crate::minor_bodies::calc_minor_body_heliocentric(body, jd_tt, false, None, dpsi)?;
-    keplerian_sample_with_earth(jd_tt, flags, dpsi, (lon_hel, lat_hel, r_hel), earth_at)
+    crate::pure_cache::retain_keplerian_place(key, [lon, lat, radius]);
+    Ok((lon, lat, radius))
+}
+
+#[cfg(test)]
+mod tabulated_place_tests {
+    use super::*;
+
+    #[test]
+    fn retained_place_keeps_every_word_of_each_operand() {
+        let bits = |place: Result<(f64, f64, f64)>| {
+            format!(
+                "{:?}",
+                place.map(|(lon, lat, r)| [lon, lat, r].map(f64::to_bits))
+            )
+        };
+        let dates = [
+            2_460_000.25,
+            2_460_000.25_f64.next_up(),
+            2_400_000.5,
+            f64::NAN,
+        ];
+        for body in [CHIRON, PHOLUS, CERES, MARS] {
+            for jd_tt in dates {
+                for dpsi in [0.0, -0.0, 7.5e-5, f64::INFINITY] {
+                    let direct = crate::minor_bodies::calc_minor_body_heliocentric(
+                        body, jd_tt, false, None, dpsi,
+                    );
+                    let direct = bits(direct);
+                    for _ in 0..2 {
+                        assert_eq!(
+                            bits(tabulated_heliocentric_place(body, jd_tt, dpsi)),
+                            direct
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Shape a heliocentric true-of-date minor-body place over scalar TT.
@@ -4275,8 +4407,14 @@ fn keplerian_fallback_with_samples(
     const DT_DAYS: f64 = 1.0 / 86400.0;
     let (lon, lat, dist) = sample(tt)?;
     let (dlon, dlat, ddist) = if flags & FLG_SPEED != 0 {
-        let prev = sample(tt - DT_DAYS)?;
-        let next = sample(tt + DT_DAYS)?;
+        // Both side samples read the two nutation series; one pass serves them.
+        let sides = [tt - DT_DAYS, tt + DT_DAYS];
+        crate::erfa::prepare_nutation(sides);
+        if flags & FLG_HELCTR == 0 {
+            reference_frames::prepare_iau2000a(sides);
+        }
+        let prev = sample(sides[0])?;
+        let next = sample(sides[1])?;
         let state = crate::hypothetical::keplerian_state_from_samples((lon, lat, dist), prev, next);
         (state.dlon, state.dlat, state.ddist)
     } else {

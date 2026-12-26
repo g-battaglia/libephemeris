@@ -409,6 +409,16 @@ pub(crate) fn besselian_core_lazy(
     BesselianCore::new(x, y, d_rad.to_degrees(), mu_deg, l1, l2, tan_f1, tan_f2, z)
 }
 
+/// Whether every sidereal-angle model succeeds at `jd_ut`, so a caller that
+/// drops the angle can also drop its acquisition.
+///
+/// The models only refuse nonfinite words. They stay finite far beyond any
+/// ephemeris, but this limit keeps their overflow behavior out of the argument.
+pub(super) fn sidereal_angle_cannot_fail(jd_ut: f64) -> bool {
+    const FINITE_MODEL_SPAN_DAYS: f64 = 1.0e8;
+    jd_ut.abs() <= FINITE_MODEL_SPAN_DAYS
+}
+
 /// Compensated norm `sqrt(x² + y²)` of an equatorial shadow-axis projection.
 ///
 /// The consuming geometry supplies finite dimensionless normalized-axis
@@ -773,7 +783,7 @@ pub fn solve_besselian_contact(
     max_window_days: f64,
 ) -> Result<f64> {
     let mut read = |jd: f64| -> Result<Option<f64>> { contact_provider_value(&mut *residual, jd) };
-    solve_contact_opt(&mut read, jd_max, search_before, max_window_days)
+    solve_contact_opt(&mut read, jd_max, search_before, max_window_days, None)
 }
 
 /// Global solar-eclipse phase times from the Besselian contact
@@ -799,6 +809,19 @@ pub fn calculate_solar_phases_besselian(
     residual_triple: &mut impl FnMut(f64) -> Result<(f64, f64, f64)>,
     besselian_x: &mut impl FnMut(f64) -> Result<f64>,
 ) -> Result<[f64; 10]> {
+    solar_phases_besselian(jd_max, eclipse_type, residual_triple, besselian_x, None)
+}
+
+/// [`calculate_solar_phases_besselian`], evaluating only the bisection
+/// midpoints next to each root when the ephemeris declares its residuals
+/// smooth.
+pub(super) fn solar_phases_besselian(
+    jd_max: f64,
+    eclipse_type: i32,
+    residual_triple: &mut impl FnMut(f64) -> Result<(f64, f64, f64)>,
+    besselian_x: &mut impl FnMut(f64) -> Result<f64>,
+    has_no_joint_near: Option<&dyn Fn(f64) -> bool>,
+) -> Result<[f64; 10]> {
     if !jd_max.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_max });
     }
@@ -807,13 +830,25 @@ pub fn calculate_solar_phases_besselian(
     let is_hybrid = eclipse_type & ECL_ANNULAR_TOTAL != 0;
     let has_umbral_contact = is_total || is_annular || is_hybrid;
 
+    let smooth = |floor| {
+        has_no_joint_near.map(|has_no_joint_near| SmoothResidual {
+            floor,
+            has_no_joint_near,
+        })
+    };
     let mut memo = MemoTriple {
         inner: residual_triple,
         memo: Vec::new(),
     };
     let mut solve = |slot: usize, jd_max: f64, before: bool| -> Result<f64> {
         let mut read = |jd: f64| -> Result<Option<f64>> { memo.slot(slot, jd) };
-        solve_contact_opt(&mut read, jd_max, before, BESSELIAN_CONTACT_MAX_WINDOW_DAYS)
+        solve_contact_opt(
+            &mut read,
+            jd_max,
+            before,
+            BESSELIAN_CONTACT_MAX_WINDOW_DAYS,
+            smooth(SMOOTH_CONTACT_FLOOR_KM),
+        )
     };
 
     let t_first_contact = solve(0, jd_max, true)?;
@@ -832,8 +867,29 @@ pub fn calculate_solar_phases_besselian(
             let x_hi = besselian_x(t_fourth_contact)?;
             if x_lo * x_hi < 0.0 {
                 let (mut a, mut b, mut fa) = (t_first_contact, t_fourth_contact, x_lo);
+                let root = SmoothRoot::locate(
+                    &mut |jd| besselian_x(jd).map(Some),
+                    (a, x_lo),
+                    (b, x_hi),
+                    smooth(SMOOTH_NOON_FLOOR_ER),
+                );
                 for _ in 0..GOLDEN_SECTION_ITERATIONS {
                     let mid = 0.5 * (a + b);
+                    if let Some(root) = root {
+                        if mid == a || mid == b {
+                            // The bracket is two adjacent epochs: every further
+                            // halving reads this midpoint again.
+                            break;
+                        }
+                        if let Some(has_sign_of_start) = root.has_sign_of_start(mid) {
+                            if has_sign_of_start {
+                                a = mid;
+                            } else {
+                                b = mid;
+                            }
+                            continue;
+                        }
+                    }
                     let fm = besselian_x(mid)?;
                     if fa * fm <= 0.0 {
                         b = mid;

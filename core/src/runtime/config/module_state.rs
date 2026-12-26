@@ -109,6 +109,7 @@ impl Runtime {
     /// acquiring or downloading the planetary main image. Existing handles
     /// survive configuration changes and runtime resource retirement.
     pub fn planet_center_images(&self) -> Result<Option<PlanetCenterImages>> {
+        let _warnings = super::deferred_warnings::DeferredWarnings::begin();
         let mut state = self.edit();
         let context = self.resolve(&state)?;
         if context.mode() == ProviderMode::SealedLeb {

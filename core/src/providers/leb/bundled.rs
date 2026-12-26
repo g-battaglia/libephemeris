@@ -10,6 +10,11 @@ use std::sync::OnceLock;
 // parsing, validation, digest publication and the shared numerical reader.
 use libephemeris_core_data::BASE_CORE_LEB2 as BASE;
 
+/// Default retained budget of the bundled image: 512 KiB. One decade of every
+/// body takes about 280 KiB as compact frames, so a date near a decade
+/// boundary still fits.
+const BUNDLED_FRAME_CACHE_BYTES: usize = 512 * 1024;
+
 /// Share the bundled 1850–2150 base coefficient image and decoded chunk cache.
 ///
 /// Available with feature `bundled-data`. The complete container is validated
@@ -21,6 +26,7 @@ pub fn bundled_base_core() -> Result<LebFile> {
     READER
         .get_or_init(|| {
             let file = LebFile::from_static_bytes("bundled/base_core.leb2".into(), BASE)?;
+            keep_compact_frames(&file)?;
             pin_digest(&file);
             Ok(file)
         })
@@ -51,8 +57,15 @@ pub(crate) fn exact_installed_base(path: &Path) -> Result<Option<LebFile>> {
         return Ok(None);
     }
     let image = LebFile::from_static_bytes(path.to_string_lossy().into_owned(), BASE)?;
+    keep_compact_frames(&image)?;
     pin_digest(&image);
     Ok(Some(image))
+}
+
+fn keep_compact_frames(file: &LebFile) -> Result<()> {
+    file.set_chunk_cache_byte_budget(BUNDLED_FRAME_CACHE_BYTES)?;
+    file.chunk_cache()?.prefer_whole_frames();
+    Ok(())
 }
 
 fn pin_digest(file: &LebFile) {

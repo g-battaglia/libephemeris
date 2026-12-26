@@ -28,7 +28,8 @@ pub use local_serving::{
 pub(crate) use circumstances::sol_how_core_lazy;
 pub use circumstances::{sol_eclipse_how_parts, sol_eclipse_where_parts, sol_how_core_via};
 pub(super) use contacts::{
-    besselian_contact_caught, contact_provider_value, details_contact_block, solve_contact_opt,
+    besselian_contact_caught, bisect_sign_change_near_root, contact_provider_value,
+    details_contact_block, solve_contact_opt,
 };
 pub use contacts::{
     bisect_sign_change, details_contact_time, find_local_contact_time, solar_contact_c1_via,
@@ -912,16 +913,37 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
     if node_dist < SOLAR_NODE_PREFILTER_DEG {
         let jd_max = {
             let mut gamma_at = |jd: f64| eph.gamma_er(jd);
-            refine_solar_eclipse_maximum(
-                &mut gamma_at,
-                jd_new_moon,
-                SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
-            )?
+            let known = if eph.contact_residuals_are_smooth(jd_new_moon) {
+                super::golden_section_min_near(
+                    &mut gamma_at,
+                    &mut |_| Some(0.0),
+                    |jd, half_width| eph.has_no_joint_near(jd, half_width),
+                    (
+                        jd_new_moon - SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                        jd_new_moon + SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                    ),
+                    SOLAR_MAXIMUM_TOLERANCE_DAYS,
+                    GOLDEN_SECTION_ITERATIONS,
+                )
+            } else {
+                None
+            };
+            match known {
+                Some(jd_max) => jd_max,
+                None => refine_solar_eclipse_maximum(
+                    &mut gamma_at,
+                    jd_new_moon,
+                    SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                )?,
+            }
         };
-        let state_max = eph.sun_moon_state(jd_max)?;
+        let state_max = match eph.sun_moon_positions(jd_max) {
+            Some(state) => state,
+            None => eph.sun_moon_state(jd_max)?,
+        };
         let gamma_max = eph.gamma_er(jd_max)?;
         let (l1, l2) = eph.shadow_limits_er(jd_max)?;
-        let mut where_at_max = || eph.where_gate(jd_max);
+        let mut where_at_max = |reads_magnitude| eph.where_gate_for(jd_max, reads_magnitude);
         let mut hybrid_at_max = || {
             let mut contact = |jd: f64, target: f64, before: bool| -> Result<f64> {
                 let mut gamma_at = |jd: f64| eph.gamma_er(jd);
@@ -936,7 +958,7 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
             let mut width = |jd: f64| eph.ground_core_width_km(jd);
             is_hybrid_solar_eclipse(jd_max, l2, &mut contact, &mut width)
         };
-        let classified = classify_solar_eclipse(
+        let classified = classify_solar_eclipse_consumed(
             &state_max,
             gamma_max,
             l1,
@@ -945,13 +967,19 @@ pub(super) fn check_new_moon_for_eclipse<E: SolarGlobalEphemeris + ?Sized>(
             &mut hybrid_at_max,
         )?;
         if classified.eclipse_type != 0 && sol_glob_accepts(mask, classified.eclipse_type) {
+            if eph.contacts_can_be_skipped(jd_max) {
+                let times = super::maximum_only_phases(jd_max);
+                return Ok(Some((classified.eclipse_type, times)));
+            }
             let mut residuals = |jd: f64| eph.contact_residuals_km(jd);
             let mut x = |jd: f64| eph.besselian_x_er(jd);
-            let times = calculate_solar_phases_besselian(
+            let times = super::geometry::solar_phases_besselian(
                 jd_max,
                 classified.eclipse_type,
                 &mut residuals,
                 &mut x,
+                eph.contact_residuals_are_smooth(jd_max)
+                    .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
             )?;
             return Ok(Some((classified.eclipse_type, times)));
         }
@@ -982,7 +1010,14 @@ pub fn sol_eclipse_when_glob_via(
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_new_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
-                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && (!eph.omits_unread_requests()
+                        || super::maximum_can_follow_start(
+                            jd_prev,
+                            SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                            jd_start,
+                        ))
+                {
                     match check_new_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -1010,7 +1045,14 @@ pub fn sol_eclipse_when_glob_via(
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_next_new_moon(&mut state, jd_start) {
             Ok(jd_next) => {
-                if jd_next - jd_start <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_next - jd_start <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && (!eph.omits_unread_requests()
+                        || super::maximum_can_precede_start(
+                            jd_next,
+                            SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                            jd_start,
+                        ))
+                {
                     match check_new_moon_for_eclipse(eph, jd_next, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] < jd_start - ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -1036,7 +1078,12 @@ pub fn sol_eclipse_when_glob_via(
         for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
             let jd_prev = {
                 let mut state = |jd: f64| eph.sun_moon_state(jd);
-                match find_previous_new_moon(&mut state, jd) {
+                match find_previous_syzygy_by_need(
+                    &mut state,
+                    &mut |jd| eph.sun_moon_positions(jd),
+                    jd,
+                    0.0,
+                ) {
                     Ok(jd_prev) => jd_prev,
                     Err(err) => {
                         if is_ephemeris_boundary(&err) {
@@ -1070,11 +1117,23 @@ pub fn sol_eclipse_when_glob_via(
         });
     }
 
-    if direction == EclipseSearchDirection::Forward {
+    let previous_is_early = || {
+        eph.sun_moon_positions(jd_start).is_some_and(|now| {
+            super::previous_syzygy_is_early(&now, 0.0, SOLAR_MAXIMUM_SEARCH_RANGE_DAYS)
+        })
+    };
+    if direction == EclipseSearchDirection::Forward && !previous_is_early() {
         let mut state = |jd: f64| eph.sun_moon_state(jd);
         match find_previous_new_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
-                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS {
+                if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
+                    && (!eph.omits_unread_requests()
+                        || super::maximum_can_follow_start(
+                            jd_prev,
+                            SOLAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                            jd_start,
+                        ))
+                {
                     match check_new_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
                             if result.1[0] > jd_start + ECLIPSE_WHEN_EPOCH_MARGIN_DAYS {
@@ -1102,7 +1161,12 @@ pub fn sol_eclipse_when_glob_via(
     for _ in 0..ECLIPSE_WHEN_MAX_LUNATIONS {
         let jd_new_moon = {
             let mut state = |jd: f64| eph.sun_moon_state(jd);
-            match find_next_new_moon(&mut state, jd) {
+            match find_next_syzygy_by_need(
+                &mut state,
+                &mut |jd| eph.sun_moon_positions(jd),
+                jd,
+                0.0,
+            ) {
                 Ok(jd_new_moon) => jd_new_moon,
                 Err(err) => {
                     if is_ephemeris_boundary(&err) {
@@ -1311,9 +1375,15 @@ pub fn selenocentric_depth_deg(
     }
     let cosang = (s.0 * g.0 + s.1 * g.1 + s.2 * g.2) / (ds * dm);
     let ang = safe_acos(cosang).to_degrees();
-    let rearth = (ECL_REARTH_AU / dm).asin().to_degrees();
-    let rsun = (ECL_RSUN_AU / ds).asin().to_degrees();
-    Ok(ang - (rearth + rsun))
+    Ok(ang - selenocentric_radii_deg(dm, ds))
+}
+
+/// Apparent radii of the Earth and the Sun together, degrees, seen from the
+/// Moon at distances in AU.
+fn selenocentric_radii_deg(earth_distance_au: f64, sun_distance_au: f64) -> f64 {
+    let rearth = (ECL_REARTH_AU / earth_distance_au).asin().to_degrees();
+    let rsun = (ECL_RSUN_AU / sun_distance_au).asin().to_degrees();
+    rearth + rsun
 }
 
 /// Phase duration in minutes from two contact instants: `0.0` when either contact is unresolved.
@@ -1334,7 +1404,10 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
     jd_full_moon: f64,
     mask: i32,
 ) -> Result<Option<(i32, [f64; 10])>> {
-    let state = eph.sun_moon_state(jd_full_moon)?;
+    let state = match eph.sun_moon_positions(jd_full_moon) {
+        Some(state) => state,
+        None => eph.sun_moon_state(jd_full_moon)?,
+    };
     let node_lon = eph.mean_node_lon_deg(jd_full_moon)?;
     let node_dist = moon_node_distance_deg(node_lon, state.moon_lon_deg)?;
     if node_dist >= LUNAR_NODE_PREFILTER_DEG {
@@ -1345,7 +1418,33 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
             let (moon_xyz, sun_xyz) = eph.geocentric_xyz_au(jd)?;
             selenocentric_depth_deg(moon_xyz, sun_xyz)
         };
-        refine_lunar_eclipse_maximum(&mut depth, jd_full_moon)?
+        let known = if eph.contact_residuals_are_smooth(jd_full_moon) {
+            super::golden_section_min_near(
+                &mut depth,
+                &mut |jd| {
+                    let distance = |(x, y, z): (f64, f64, f64)| (x * x + y * y + z * z).sqrt();
+                    let (moon, sun) = eph.geocentric_xyz_au(jd).ok()?;
+                    let moon_to_sun = (sun.0 - moon.0, sun.1 - moon.1, sun.2 - moon.2);
+                    Some(selenocentric_radii_deg(
+                        distance(moon),
+                        distance(moon_to_sun),
+                    ))
+                },
+                |jd, half_width| eph.has_no_joint_near(jd, half_width),
+                (
+                    jd_full_moon - super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                    jd_full_moon + super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                ),
+                super::GOLDEN_MIN_TOLERANCE_DAYS,
+                GOLDEN_SECTION_ITERATIONS,
+            )
+        } else {
+            None
+        };
+        match known {
+            Some(jd_max) => jd_max,
+            None => refine_lunar_eclipse_maximum(&mut depth, jd_full_moon)?,
+        }
     };
     let (retc, _) = eph.lun_shadow(jd_max)?;
     if retc == 0 {
@@ -1357,8 +1456,17 @@ pub(super) fn check_full_moon_for_eclipse<E: LunarGlobalEphemeris + ?Sized>(
     if !type_matches {
         return Ok(None);
     }
+    if eph.contacts_can_be_skipped(jd_max) {
+        return Ok(Some((retc, super::maximum_only_phases(jd_max))));
+    }
     let mut shadow = |jd: f64| eph.lun_shadow(jd);
-    let times = lun_eclipse_phase_times_via(jd_max, retc, &mut shadow)?;
+    let times = super::lunar_eclipses::lunar_phase_times(
+        jd_max,
+        retc,
+        &mut shadow,
+        eph.contact_residuals_are_smooth(jd_max)
+            .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
+    )?;
     Ok(Some((retc, times)))
 }
 
@@ -1758,6 +1866,14 @@ pub fn sol_eclipse_when_loc_via(
             }
         };
 
+        if eph.is_certainly_unseen(jd_max_global) {
+            jd = if backwards {
+                jd_max_global - 1.0
+            } else {
+                jd_max_global + ECLIPSE_WALK_ADVANCE_DAYS
+            };
+            continue;
+        }
         let mut separation = |jd: f64| eph.separation_deg(jd);
         let jd_local_max = match find_local_maximum_via(
             &mut separation,
@@ -3266,11 +3382,13 @@ fn check_new_moon_for_eclipse_consumed<E: SolarGlobalEphemeris + ?Sized>(
         if classified.eclipse_type != 0 && sol_glob_accepts(mask, classified.eclipse_type) {
             let mut residuals = |jd: f64| eph.contact_residuals_km(jd);
             let mut x = |jd: f64| eph.besselian_x_er(jd);
-            let times = calculate_solar_phases_besselian(
+            let times = super::geometry::solar_phases_besselian(
                 jd_max,
                 classified.eclipse_type,
                 &mut residuals,
                 &mut x,
+                eph.contact_residuals_are_smooth(jd_max)
+                    .then_some(&|jd| eph.has_no_joint_near(jd, super::CONTACT_JOINT_WIDTH_DAYS)),
             )?;
             return Ok(Some((classified.eclipse_type, times)));
         }
