@@ -285,3 +285,19 @@ fn wide_rows_stay_within_an_explicit_working_budget() {
         assert_eq!(relative, Some(([0.0; 3], [0.0; 3])));
     }
 }
+
+/// One 9 MiB frame per body, above the default positional limit of 8 MiB.
+#[test]
+fn frames_above_the_positional_limits_are_reported_before_a_read() {
+    let indexed = |path: &Path| LebFile::open_indexed(path, IndexedLimits::default()).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let large = fixtures.join("large_frames.leb2");
+    assert!(!indexed(&large).frames_fit_limits().unwrap());
+    assert!(indexed(&large).eval_body_any(MERCURY, 1.25).is_err());
+    let owned = LebFile::open(&large).unwrap();
+    assert!(owned.frames_fit_limits().unwrap());
+    owned.eval_body_any(MERCURY, 1.25).unwrap();
+    for path in [fixtures.join("wide_rows.leb2"), leb_path()] {
+        assert!(indexed(&path).frames_fit_limits().unwrap());
+    }
+}

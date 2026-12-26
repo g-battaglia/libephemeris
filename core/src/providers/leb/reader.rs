@@ -2247,6 +2247,42 @@ impl LebFile {
         Self::open_indexed_with_resources(path, IndexedResources::new(limits))
     }
 
+    /// Whether every stored coefficient frame can be read under the limits of
+    /// this positional image. Contiguous images have none and return `true`.
+    ///
+    /// A valid file may hold frames larger than the limits, and each would
+    /// fail only when it is first read. A caller that chose positional reads
+    /// on its own, without a request for these limits, can check once after
+    /// opening and choose another reader. Only directories are read, without
+    /// retaining them; malformed ones propagate their error.
+    pub fn frames_fit_limits(&self) -> Result<bool> {
+        let source = self.source()?;
+        let index = self.index()?;
+        for entry in &index.bodies {
+            let fits = match index.header.format {
+                LebFormat::Leb1 => true,
+                LebFormat::Leb2V1 => source.admits_frame(
+                    entry.expected_uncompressed_size()?,
+                    entry.compressed_size().unwrap_or(0),
+                ),
+                LebFormat::Leb2V2 => {
+                    let (_, chunks) = decode::decode_chunk_index_source(
+                        source,
+                        entry.data_offset,
+                        entry.body_id,
+                    )?;
+                    chunks.values.iter().all(|chunk| {
+                        source.admits_frame(chunk.uncompressed_size, chunk.compressed_size)
+                    })
+                }
+            };
+            if !fits {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Attach another immutable image to an existing indexed allocation domain.
     pub(crate) fn open_indexed_with_resources(
         path: &std::path::Path,

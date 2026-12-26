@@ -356,6 +356,22 @@ impl<'a> LebSource<'a> {
         Ok(header)
     }
 
+    /// Whether the limits admit one decoded frame and its compressed range.
+    pub(super) fn admits_frame(self, frame: u64, compressed: u64) -> bool {
+        let Self::Positional(file) = self else {
+            return true;
+        };
+        let limits = &file.limits;
+        let decoding = frame
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(compressed))
+            .and_then(|bytes| bytes.checked_add(1u64 << limits.window_log_max))
+            .and_then(|bytes| bytes.checked_add(1));
+        frame <= limits.frame_bytes as u64
+            && compressed <= limits.compressed_bytes as u64
+            && decoding.is_some_and(|bytes| bytes <= limits.working_bytes as u64)
+    }
+
     pub(super) fn check_frame(self, bytes: u64) -> Result<()> {
         if let Self::Positional(file) = self {
             let bytes = usize::try_from(bytes).map_err(|_| corrupt("decoded frame size", 0))?;
