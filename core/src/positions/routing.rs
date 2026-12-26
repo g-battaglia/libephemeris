@@ -1064,7 +1064,6 @@ pub fn with_shared_calc_outputs_at_entry<R>(
     let observer = req.observer.or_else(|| ctx.observer());
     let site = observer.map(|obs| (obs.lon_deg(), obs.lat_deg(), obs.height_m()));
     let ut1_to_tt_jd = |tjdut: f64| Ok(tjdut + deltat_with_config(tjdut, &delta_cfg)?);
-    let c2t_at = |jd_tt: f64, jd_ut1: f64| crate::erfa::c2t06a(jd_tt, jd_ut1, 0.0, 0.0);
     let compute_in_frame = |jd_tt: f64, body_id: i32, calc_flags: i32, xyz: bool| {
         let geocentric = || {
             if xyz {
@@ -1104,7 +1103,7 @@ pub fn with_shared_calc_outputs_at_entry<R>(
                         body_id,
                         calc_flags,
                         (lon_deg, lat_deg, height_m),
-                        &c2t_at,
+                        super::serving::SiteRotation::native(),
                         xyz,
                         &ut1_at,
                         if calc_flags & FLG_SPEED != 0 {

@@ -1439,6 +1439,15 @@ pub struct DeltaTConfig<'a> {
     pub smh2016_lookup_seconds: Option<&'a dyn Fn(f64) -> Option<f64>>,
 }
 
+impl DeltaTConfig<'_> {
+    /// Whether an equal epoch always has the same outcome and nothing else
+    /// to observe. Observed IERS rows are acquired on demand: a read can
+    /// change the next one, so every original read must be kept.
+    pub(crate) fn repeats_exactly(&self) -> bool {
+        self.user_override_days.is_some() || !self.iers_enabled
+    }
+}
+
 impl Default for DeltaTConfig<'_> {
     /// the model global defaults: `smh2016`, no override, default tidal
     /// acceleration, IERS disabled, no providers. A bare default carries

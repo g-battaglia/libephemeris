@@ -1951,6 +1951,7 @@ pub use serving::{
 };
 pub(crate) use serving::{
     contacts_well_covered, eclipse_contacts_well_covered, has_no_joint_near, position_only_flags,
+    serving_compute_native_topocentric,
 };
 
 #[cfg(test)]

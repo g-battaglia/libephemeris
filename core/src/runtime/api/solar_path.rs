@@ -200,7 +200,8 @@ impl Session {
         if self.ctx.mode() != ProviderMode::NativeJpl {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
-                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?;
+                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?
+                    .with_native_clock(stack.delta_cfg);
                 match edge {
                     0 => solar::sol_eclipse_central_line_sealed(&bound, start, end, minutes),
                     1 => solar::sol_eclipse_northern_limit_sealed(&bound, start, end, minutes),
@@ -227,7 +228,8 @@ impl Session {
         if self.ctx.mode() != ProviderMode::NativeJpl {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
-                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?;
+                let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?
+                    .with_native_clock(stack.delta_cfg);
                 solar::sol_eclipse_path_width_sealed(&bound, jd, lat, lon)
             });
         }

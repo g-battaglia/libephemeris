@@ -4,7 +4,7 @@ use super::*;
 use crate::leb::compact_frame::CompactFrame;
 use crate::leb::packing::PackedWords;
 
-const INLINE_ROW_WORDS: usize = 64;
+pub(super) const INLINE_ROW_WORDS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(super) enum CachedStorage {
@@ -83,14 +83,11 @@ impl CachedStorage {
                 )?
                 .len();
                 let mut inline = [0.0; INLINE_ROW_WORDS];
-                let mut wide = Vec::new();
-                let row = match inline.get_mut(..width) {
-                    Some(row) => row,
-                    None => {
-                        wide.resize(width, 0.0);
-                        &mut wide[..]
-                    }
-                };
+                // Frames are retained for inline rows only.
+                let row = inline.get_mut(..width).ok_or_else(|| Error::LebCorrupt {
+                    what: format!("LEB2 coefficient blob (body {body_id})"),
+                    offset: 0,
+                })?;
                 frame.assemble_row(local_idx, row);
                 consume(row)
             }

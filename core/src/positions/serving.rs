@@ -608,6 +608,9 @@ fn local_model_velocity<P: StateProvider>(
         return Ok((velocity[0], velocity[1], velocity[2]));
     }
     let central = angular_at(0.0)?;
+    let repeats_center = serving.reuse_immutable_central
+        && (topo_at.is_none() || lean_samples)
+        && !crate::trace::is_observed();
     let correction_support = central.correction_support(support);
     let correction_rate = super::derivative::cartesian_rates_on_owned_domain(
         &|offset| {
@@ -618,7 +621,9 @@ fn local_model_velocity<P: StateProvider>(
                 return Ok(Some(central.correction));
             }
             // A one-sided stencil asks for the place already held above.
-            if offset == 0.0 && serving.reuse_immutable_central {
+            // Asking again would only repeat it, unless a caller's rotation
+            // or trace observer has to receive the request.
+            if offset == 0.0 && repeats_center {
                 return Ok(Some(central.correction));
             }
             let sample = angular_at(offset)?;
@@ -1409,12 +1414,13 @@ mod physical_angular_model_tests {
         let mut model = CountedModel::new();
         model.reuse_states = true;
         let nutation = |_| Ok((0.0, 0.0));
-        // Without deflection and aberration an immutable producer has no
-        // correction to sample, so it asks for the site rotation only once.
-        for (serving, clock_calls) in [
-            (SealedServing::new(&model, &nutation), 2),
+        // A native target state may start its own light-time solution, after
+        // one private capability check. The rotation is still asked twice.
+        for (serving, proof_calls) in [
+            (SealedServing::new(&model, &nutation), 0),
             (SealedServing::new_stored(&model, &nutation), 1),
         ] {
+            model.reset_queries();
             let central_calls = std::cell::Cell::new(0);
             let c2t = |tt: f64, _ut: f64| {
                 if tt.to_bits() == FRAME_J2000.to_bits() {
@@ -1436,14 +1442,9 @@ mod physical_angular_model_tests {
                 false,
                 SiteEllipsoid::Wgs84,
             );
-            assert_eq!(
-                matches!(outcome, Err(Error::MathDomain { .. })),
-                clock_calls == 2
-            );
-            assert_eq!(outcome.is_ok(), clock_calls == 1);
-            assert_eq!(central_calls.get(), clock_calls);
-            // The refused request never reaches the native record proof.
-            assert_eq!(model.proof_calls.get() == 0, clock_calls == 2);
+            assert!(matches!(outcome, Err(Error::MathDomain { .. })));
+            assert_eq!(central_calls.get(), 2);
+            assert_eq!(model.proof_calls.get(), proof_calls);
         }
     }
 
@@ -1676,7 +1677,7 @@ mod physical_angular_model_tests {
             MERCURY,
             flags,
             (0.0, 0.0, 0.0),
-            &c2t_at,
+            SiteRotation::supplied(&c2t_at),
             false,
             &ut1_at,
             (f64::NEG_INFINITY, f64::INFINITY),
@@ -3046,8 +3047,9 @@ impl<'a, P> SealedServing<'a, P> {
 
     /// Whether an equal request returns equal words with nothing else to
     /// observe, so a search may keep a place instead of computing it again.
+    /// An open trace session observes too: it records the source of each body.
     pub(crate) fn repeated_requests_are_identical(&self) -> bool {
-        self.reuse_immutable_central && !crate::trace::is_observed()
+        self.reuse_immutable_central && !crate::trace::is_observed() && !crate::trace::is_active()
     }
 
     /// Whether nutation is available at one TT epoch.
@@ -3184,7 +3186,7 @@ impl<P: StateProvider> SealedServing<'_, P> {
             body_id,
             calc_flags,
             geopos,
-            c2t_at,
+            SiteRotation::supplied(c2t_at),
             false,
             true,
             SiteEllipsoid::Iers2010,
@@ -3413,7 +3415,9 @@ fn has_no_apparent_correction<P: StateProvider>(
 ) -> Result<bool> {
     // Wider than every rate sample plus the light time of any served body.
     const COVERAGE_MARGIN_DAYS: f64 = 1.0;
+    // Each sample records its source, which a trace observer can refuse.
     Ok(serving.reuse_immutable_central
+        && !crate::trace::is_observed()
         && serving.provider.has_analytic_kinematics()
         && !wants_aberration(calc_flags)
         && calc_flags & (FLG_NOGDEFL | FLG_HELCTR | FLG_BARYCTR | FLG_TRUEPOS) != 0
@@ -3825,6 +3829,32 @@ fn serving_position_core_recorded<P: StateProvider>(
     Ok(out)
 }
 
+/// Celestial-to-terrestrial orientation of a site by TT and UT1.
+#[derive(Clone, Copy)]
+pub(super) struct SiteRotation<'a> {
+    at: &'a dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    /// An equal request has an equal outcome and nothing else to observe.
+    repeats_exactly: bool,
+}
+
+impl<'a> SiteRotation<'a> {
+    /// A rotation from the caller, which can refuse or observe any request.
+    pub(super) fn supplied(at: &'a dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>) -> Self {
+        Self {
+            at,
+            repeats_exactly: false,
+        }
+    }
+
+    /// The IAU 2006/2000A rotation without polar motion.
+    pub(super) fn native() -> Self {
+        Self {
+            at: &|jd_tt, jd_ut1| crate::erfa::c2t06a(jd_tt, jd_ut1, 0.0, 0.0),
+            repeats_exactly: true,
+        }
+    }
+}
+
 /// Compute a stored apparent place for a geodetic observer.
 ///
 /// `jd_tt` and `jd_ut1` are paired Julian Days. `geopos` contains east longitude,
@@ -3858,7 +3888,7 @@ pub fn serving_compute_tt_topocentric<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
@@ -3959,6 +3989,8 @@ pub(crate) fn has_no_joint_near<P: StateProvider>(
 /// end: a sample outside the image moves the whole request, position included,
 /// to the vector fallback. There, and wherever coverage is unknown, the
 /// complete `FLG_SPEED` request is kept so served words stay the same.
+/// A nutation feed supplied by the caller can refuse any sample, so it keeps
+/// the complete request as well.
 pub(crate) fn position_only_flags<P: StateProvider>(
     serving: &SealedServing<'_, P>,
     jd_tt: f64,
@@ -3967,7 +3999,12 @@ pub(crate) fn position_only_flags<P: StateProvider>(
 ) -> i32 {
     // Wider than every rate sample plus the light time of any served body.
     const COVERAGE_MARGIN_DAYS: f64 = 1.0;
-    if apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS) {
+    if serving.repeated_requests_are_identical()
+        && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
+        && [-COVERAGE_MARGIN_DAYS, COVERAGE_MARGIN_DAYS]
+            .into_iter()
+            .all(|offset| serving.serves_nutation_at(jd_tt + offset))
+    {
         calc_flags & !FLG_SPEED
     } else {
         calc_flags | FLG_SPEED
@@ -4001,7 +4038,7 @@ pub fn serving_compute_xyz_tt_topocentric<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         true,
         earth_term,
         site_ellipsoid,
@@ -4042,7 +4079,7 @@ pub fn serving_compute_tt_topocentric_split<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
@@ -4086,13 +4123,57 @@ pub fn serving_compute_tt_topocentric_direct<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        SiteRotation::supplied(c2t_at),
         false,
         earth_term,
         site_ellipsoid,
         obs_split,
         None,
     )
+}
+
+/// Stored scalar place for the native site rotation on the WGS84 ellipsoid.
+///
+/// Equal to [`serving_compute_tt_topocentric`], or with `want_xyz` to
+/// [`serving_compute_xyz_tt_topocentric`], without the surface-Earth term.
+/// The rotation is known to repeat exactly, so a rate sample may reuse the
+/// central place.
+pub(crate) fn serving_compute_native_topocentric<P: StateProvider>(
+    serving: &SealedServing<'_, P>,
+    (jd_tt, jd_ut1): (f64, f64),
+    body_id: i32,
+    calc_flags: i32,
+    geopos: (f64, f64, f64),
+    want_xyz: bool,
+) -> Result<(PositionResult, i32)> {
+    match serving_topocentric_core(
+        serving,
+        jd_tt,
+        jd_ut1,
+        body_id,
+        calc_flags,
+        geopos,
+        SiteRotation::native(),
+        want_xyz,
+        false,
+        SiteEllipsoid::Wgs84,
+        None,
+        None,
+    ) {
+        Err(Error::LebOutOfRange { .. })
+            if vector_fallback_central_covered(serving.provider, body_id, jd_tt) =>
+        {
+            serving_vector_state_fallback(
+                serving,
+                jd_tt,
+                body_id,
+                calc_flags,
+                Some(geopos),
+                want_xyz,
+            )
+        }
+        outcome => outcome,
+    }
 }
 
 /// Stored topocentric place with the caller's actual TT-to-UT1 model.
@@ -4107,7 +4188,7 @@ pub(super) fn serving_compute_topocentric_with_clock<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     ut1_at: &dyn Fn(f64) -> Result<f64>,
     clock_support: (f64, f64),
@@ -4119,7 +4200,7 @@ pub(super) fn serving_compute_topocentric_with_clock<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         false,
         SiteEllipsoid::Wgs84,
@@ -4157,7 +4238,7 @@ fn serving_topocentric_core<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
@@ -4171,7 +4252,7 @@ fn serving_topocentric_core<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         earth_term,
         site_ellipsoid,
@@ -4192,7 +4273,7 @@ fn serving_topocentric_core_ordered<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
@@ -4207,7 +4288,7 @@ fn serving_topocentric_core_ordered<P: StateProvider>(
         body_id,
         calc_flags,
         geopos,
-        c2t_at,
+        rotation,
         want_xyz,
         earth_term,
         site_ellipsoid,
@@ -4227,7 +4308,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     body_id: i32,
     calc_flags: i32,
     geopos: (f64, f64, f64),
-    c2t_at: &dyn Fn(f64, f64) -> Result<[[f64; 3]; 3]>,
+    rotation: SiteRotation<'_>,
     want_xyz: bool,
     earth_term: bool,
     site_ellipsoid: SiteEllipsoid,
@@ -4236,6 +4317,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
     ut1_at: Option<SiteClock<'_>>,
     capture: Option<SampleCapture<'_>>,
 ) -> Result<(PositionResult, i32)> {
+    let c2t_at = rotation.at;
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
@@ -4387,7 +4469,8 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
         serving.reuse_immutable_central.then_some(target),
     )?;
     let correction_reads = std::cell::Cell::new([None; DEFLECTORS.len() * 2]);
-    let reuse_central = serving.reuse_immutable_central && calc_flags & FLG_SPEED != 0;
+    let reuse_central =
+        serving.reuse_immutable_central && rotation.repeats_exactly && calc_flags & FLG_SPEED != 0;
     let corrected = apply_deflection_and_aberration(
         lt.geo_pos(),
         rel.aberration_vel(),
@@ -4481,7 +4564,9 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
             reads: correction_reads.get(),
         });
         // Cartesian rates differentiate the complete output ray instead.
-        let lean_samples = !want_xyz && samples_stay_in_native_records(serving, jd_tt, body_id)?;
+        let lean_samples = !want_xyz
+            && rotation.repeats_exactly
+            && samples_stay_in_native_records(serving, jd_tt, body_id)?;
         let angular_at = |offset: f64| {
             let epoch = jd_tt + offset;
             let sample_ut1 = match (offset == 0.0, ut1_at) {
@@ -4507,7 +4592,7 @@ fn serving_topocentric_core_recorded<P: StateProvider>(
                 body_id,
                 calc_flags & !(FLG_SPEED | FLG_SPEED3),
                 geopos,
-                c2t_at,
+                rotation,
                 true,
                 earth_term,
                 site_ellipsoid,

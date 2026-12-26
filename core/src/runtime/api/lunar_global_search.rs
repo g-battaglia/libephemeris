@@ -51,6 +51,7 @@ impl Session {
         self.with_serving_stack(|stack| {
             let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
             let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?
+                .with_native_clock(stack.delta_cfg)
                 .reading_only_maximum();
             lunar::lun_eclipse_when_glob_sealed(&bound, jd_ut, mask, backwards)
                 .map(|(kind, times)| (kind, times[0]))
@@ -87,7 +88,8 @@ impl Session {
         if self.ctx.mode() != ProviderMode::NativeJpl {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
-                let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?;
+                let bound = lunar::SealedLunarGlobalServing::try_new(stack.serving, &dt, flags)?
+                    .with_native_clock(stack.delta_cfg);
                 lunar::lun_eclipse_when_glob_sealed(&bound, jd_ut, mask, backwards)
             });
         }

@@ -804,11 +804,12 @@ pub fn lun_eclipse_when_via(
         match find_previous_full_moon(&mut state, jd_start) {
             Ok(jd_prev) => {
                 if jd_start - jd_prev <= ECLIPSE_PRE_PROBE_WINDOW_DAYS
-                    && super::maximum_can_follow_start(
-                        jd_prev,
-                        super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
-                        jd_start,
-                    )
+                    && (!eph.omits_unread_requests()
+                        || super::maximum_can_follow_start(
+                            jd_prev,
+                            super::LUNAR_MAXIMUM_SEARCH_RANGE_DAYS,
+                            jd_start,
+                        ))
                 {
                     match check_full_moon_for_eclipse(eph, jd_prev, mask) {
                         Ok(Some(result)) => {
@@ -1424,6 +1425,7 @@ where
             deltat_at,
             calc_flags,
             reads_only_maximum: false,
+            native_clock: false,
             places: PlaceMemo::default(),
         })
     }
@@ -1433,6 +1435,19 @@ where
     pub(crate) fn reading_only_maximum(mut self) -> Self {
         self.reads_only_maximum = true;
         self
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -1561,7 +1576,14 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
     fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
         let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
         self.places
             .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
@@ -1605,7 +1627,7 @@ where
     }
 
     fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
-        self.serving.repeated_requests_are_identical()
+        self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })
@@ -1613,6 +1635,7 @@ where
 
     fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
         self.reads_only_maximum
+            && self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })
@@ -1903,8 +1926,22 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
+            native_clock: false,
             places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -2074,7 +2111,14 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
     fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
         let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
         self.places
             .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
@@ -2092,7 +2136,7 @@ where
     }
 
     fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
-        self.serving.repeated_requests_are_identical()
+        self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })

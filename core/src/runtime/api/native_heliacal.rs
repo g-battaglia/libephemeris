@@ -105,6 +105,22 @@ fn approximate_sun_altitude(ut: f64, site: [f64; 3]) -> Option<f64> {
 }
 
 impl Session {
+    /// [`approximate_sun_altitude`] where the configured clock agrees with it.
+    ///
+    /// The estimate places the Sun at the UT epoch, so it holds only while
+    /// Delta T moves the Sun by much less than the allowed error. A clock
+    /// that acquires its rows on demand keeps every original read.
+    fn estimated_sun_altitude(&self, ut: f64, site: [f64; 3]) -> Option<f64> {
+        const LARGEST_DELTA_T_DAYS: f64 = 0.02;
+        let clock = self
+            .ctx
+            .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t());
+        let agrees = clock.repeats_exactly()
+            && crate::time::deltat_with_config(ut, &clock)
+                .is_ok_and(|delta| delta.abs() < LARGEST_DELTA_T_DAYS);
+        agrees.then(|| approximate_sun_altitude(ut, site)).flatten()
+    }
+
     /// Whether explicit/automatic configuration currently owns stored images.
     fn heliacal_uses_stored(&self) -> bool {
         self.ctx.mode() == ProviderMode::SealedLeb
@@ -443,7 +459,8 @@ impl Session {
         native_heliacal::visibility_window(hit, |t| {
             if daylight_known
                 && (t - hit).abs() < half_window
-                && approximate_sun_altitude(t, site)
+                && self
+                    .estimated_sun_altitude(t, site)
                     .is_some_and(|altitude| altitude > SUN_ALTITUDE_ERROR_DEG)
             {
                 return Ok(NOT_VISIBLE_MARGIN);
@@ -1015,10 +1032,12 @@ impl<'a> StoredSearch<'a> {
     }
     /// Whether the Sun is clearly outside the altitudes of the twilight samples.
     fn sun_is_outside_twilight(&self, jd: f64, morning: bool) -> bool {
-        approximate_sun_altitude(jd, self.site).is_some_and(|altitude| {
-            altitude < -18.0 - SUN_ALTITUDE_ERROR_DEG
-                || altitude > twilight_upper_limit(morning) + SUN_ALTITUDE_ERROR_DEG
-        })
+        self.session
+            .estimated_sun_altitude(jd, self.site)
+            .is_some_and(|altitude| {
+                altitude < -18.0 - SUN_ALTITUDE_ERROR_DEG
+                    || altitude > twilight_upper_limit(morning) + SUN_ALTITUDE_ERROR_DEG
+            })
     }
     /// The hour chosen from the 25 real altitudes, when approximate altitudes
     /// leave no doubt; -1 when certainly no hour qualifies.
@@ -1026,7 +1045,10 @@ impl<'a> StoredSearch<'a> {
         let mut altitudes = [0.0; 25];
         for (hour, altitude) in altitudes.iter_mut().enumerate() {
             let jd = day + hour as f64 / 24.0;
-            *altitude = approximate_sun_altitude(jd, self.site).filter(|_| self.is_served(jd))?;
+            *altitude = self
+                .session
+                .estimated_sun_altitude(jd, self.site)
+                .filter(|_| self.is_served(jd))?;
         }
         let (mut best, mut best_score) = (-1.0, f64::NEG_INFINITY);
         let mut rival = f64::NEG_INFINITY;
@@ -1136,8 +1158,14 @@ impl HeliacalAcquisition for StoredSearch<'_> {
     fn serves_whole_batch(&mut self, days: &[f64], morning: bool) -> Result<bool, Error> {
         let first = days.iter().copied().fold(f64::INFINITY, f64::min) - 3.0;
         let last = days.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 4.0;
-        if approximate_sun_altitude(first, self.site).is_none()
-            || approximate_sun_altitude(last, self.site).is_none()
+        if self
+            .session
+            .estimated_sun_altitude(first, self.site)
+            .is_none()
+            || self
+                .session
+                .estimated_sun_altitude(last, self.site)
+                .is_none()
         {
             self.served = None;
             return Ok(false);
@@ -1151,7 +1179,7 @@ impl HeliacalAcquisition for StoredSearch<'_> {
             self.side(jd, morning)?;
             let elongation = self.elongation_at(jd)?;
             let magnitude = self.magnitude(jd)?;
-            let approximate = approximate_sun_altitude(jd, self.site);
+            let approximate = self.session.estimated_sun_altitude(jd, self.site);
             Ok(approximate.is_some_and(|altitude| {
                 (altitude - sun.altitude_deg).abs() < 0.5 * SUN_ALTITUDE_ERROR_DEG
             }) && [body.altitude_deg, elongation, magnitude]

@@ -80,7 +80,8 @@ impl Session {
                     site[0],
                     site[1],
                     site[2],
-                )?;
+                )?
+                .with_native_clock(stack.delta_cfg);
                 solar::sol_eclipse_when_loc_sealed(&serving, jd_ut, backwards)
             });
         }

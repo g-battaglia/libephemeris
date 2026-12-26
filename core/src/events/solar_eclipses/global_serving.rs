@@ -68,6 +68,7 @@ where
             offset_lo_deg,
             offset_hi_deg,
             reads_only_maximum: false,
+            native_clock: false,
             places: PlaceMemo::default(),
         })
     }
@@ -77,6 +78,19 @@ where
     pub(crate) fn reading_only_maximum(mut self) -> Self {
         self.reads_only_maximum = true;
         self
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -207,7 +221,7 @@ where
     /// Neither depends on the Earth's rotation, so the sidereal angle is not
     /// acquired and the longitude is meaningless.
     fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
-        if !sidereal_angle_cannot_fail(jd_ut) {
+        if !self.requests_can_be_omitted() || !sidereal_angle_cannot_fail(jd_ut) {
             return self.where_geometry_at_ut(jd_ut);
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
@@ -279,7 +293,14 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
     fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
         let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
         self.places
             .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
@@ -327,6 +348,7 @@ where
             })
         };
         if reads_magnitude
+            || !self.requests_can_be_omitted()
             || !sidereal_angle_cannot_fail(jd_ut)
             || !topocentric_places_cannot_fail()
         {
@@ -343,7 +365,7 @@ where
 
     /// Besselian-x in Earth radii.
     fn besselian_x_er(&self, jd_ut: f64) -> Result<f64> {
-        if !sidereal_angle_cannot_fail(jd_ut) {
+        if !self.requests_can_be_omitted() || !sidereal_angle_cannot_fail(jd_ut) {
             return Ok(self.besselian_core_at_ut(jd_ut)?.x());
         }
         // Only the hour angle consumes the sidereal angle.
@@ -371,7 +393,7 @@ where
 
     fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
         sidereal_angle_cannot_fail(jd_max_ut)
-            && self.serving.repeated_requests_are_identical()
+            && self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })
@@ -379,6 +401,7 @@ where
 
     fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
         self.reads_only_maximum
+            && self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })

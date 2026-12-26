@@ -71,8 +71,23 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
+            native_clock: false,
+            reads_only_maximum: std::cell::Cell::new(false),
             places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -204,7 +219,7 @@ where
     /// acquired and the longitude is meaningless. The apparent places have
     /// already read the nutation that the angle would read again.
     fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
-        if !sidereal_angle_cannot_fail(jd_ut) {
+        if !self.requests_can_be_omitted() || !sidereal_angle_cannot_fail(jd_ut) {
             return self.where_geometry_at_ut(jd_ut);
         }
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
@@ -343,7 +358,14 @@ where
         )
     }
 
+    fn omits_unread_requests(&self) -> bool {
+        self.requests_can_be_omitted()
+    }
+
     fn sun_moon_positions(&self, jd_ut: f64) -> Option<SunMoonState> {
+        if !self.requests_can_be_omitted() {
+            return None;
+        }
         let jd_tt = self.jd_tt_for_ut(jd_ut).ok()?;
         self.places
             .sun_moon_positions(self.serving, jd_tt, self.calc_flags)
@@ -389,6 +411,7 @@ where
             })
         };
         if reads_magnitude
+            || !self.requests_can_be_omitted()
             || !sidereal_angle_cannot_fail(jd_ut)
             || !topocentric_places_cannot_fail()
         {
@@ -408,7 +431,7 @@ where
         let jd_tt = self.jd_tt_for_ut(jd_ut)?;
         let (sun_xyz, moon_xyz) = self.equatorial_xyz_at_tt(jd_tt, false)?;
         // Only the hour angle consumes the sidereal angle.
-        let gast_deg = if sidereal_angle_cannot_fail(jd_ut) {
+        let gast_deg = if self.requests_can_be_omitted() && sidereal_angle_cannot_fail(jd_ut) {
             0.0
         } else {
             self.gast_deg_at_ut(jd_ut)?
@@ -422,7 +445,6 @@ where
         Ok(self.shadow_geometry_at_ut(jd_ut)?.dcore()[0])
     }
 
-    /// The local search reads only the maximum of its global candidates.
     fn has_no_joint_near(&self, jd_ut: f64, half_width_days: f64) -> bool {
         self.jd_tt_for_ut(jd_ut).is_ok_and(|jd_tt| {
             crate::positions::has_no_joint_near(
@@ -436,16 +458,18 @@ where
 
     fn contact_residuals_are_smooth(&self, jd_max_ut: f64) -> bool {
         sidereal_angle_cannot_fail(jd_max_ut)
-            && self.serving.repeated_requests_are_identical()
+            && self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
             })
     }
 
     fn contacts_can_be_skipped(&self, jd_max_ut: f64) -> bool {
-        self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
-            crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
-        })
+        self.reads_only_maximum.get()
+            && self.requests_can_be_omitted()
+            && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
+                crate::positions::eclipse_contacts_well_covered(self.serving, jd_max_tt)
+            })
     }
 }
 
@@ -456,7 +480,10 @@ where
     /// Next global solar maximum at or after `jd`: a
     /// coverage miss surfaces through the walk's exhaustion conversion.
     fn next_global_forward(&self, jd: f64) -> Result<(i32, [f64; 10])> {
-        sol_eclipse_when_glob_via(self, jd, 0, EclipseSearchDirection::Forward)
+        self.reads_only_maximum.set(true);
+        let found = sol_eclipse_when_glob_via(self, jd, 0, EclipseSearchDirection::Forward);
+        self.reads_only_maximum.set(false);
+        found
     }
 
     /// The local maximum is sought within three hours of the global one and

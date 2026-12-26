@@ -1006,6 +1006,12 @@ pub trait SolarGlobalEphemeris {
     fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
         None
     }
+    /// Whether a search may omit an acquisition whose value cannot matter.
+    /// Only a native source answers yes: any other one can refuse a request
+    /// or observe it, and receives every original call.
+    fn omits_unread_requests(&self) -> bool {
+        false
+    }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
     /// Mean lunar-node longitude, degrees.
@@ -1131,6 +1137,12 @@ pub trait LunarGlobalEphemeris {
     /// for a replaceable provider, and wherever a rate sample could fail.
     fn sun_moon_positions(&self, _jd_ut: f64) -> Option<SunMoonState> {
         None
+    }
+    /// Whether a search may omit an acquisition whose value cannot matter.
+    /// Only a native source answers yes: any other one can refuse a request
+    /// or observe it, and receives every original call.
+    fn omits_unread_requests(&self) -> bool {
+        false
     }
     /// Apparent Sun/Moon ecliptic state (lon/lat/dist/speed words).
     fn sun_moon_state(&self, jd_ut: f64) -> Result<SunMoonState>;
@@ -1460,6 +1472,8 @@ where
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     body: OccultBodyLeg,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
     places: PlaceMemo,
 }
 
@@ -2139,6 +2153,8 @@ pub struct SealedSolarGlobalServing<'a, P> {
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     reads_only_maximum: bool,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
     places: PlaceMemo,
 }
 
@@ -2162,6 +2178,8 @@ pub struct SealedLunarGlobalServing<'a, P> {
     deltat_at: &'a dyn Fn(f64) -> Result<f64>,
     calc_flags: i32,
     reads_only_maximum: bool,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
     places: PlaceMemo,
 }
 
@@ -2188,6 +2206,10 @@ pub struct SealedSolarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
+    /// Set while the local search reads only the maximum of a global candidate.
+    reads_only_maximum: std::cell::Cell<bool>,
     places: PlaceMemo,
 }
 
@@ -2214,6 +2236,8 @@ pub struct SealedLunarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
+    /// The bound clock is native and repeats exactly.
+    native_clock: bool,
     places: PlaceMemo,
 }
 

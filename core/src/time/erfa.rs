@@ -402,7 +402,7 @@ const NO_STEP: ArgumentStep = ArgumentStep {
 /// Skipping a zero one is exact: `0 * argument + sum` returns `sum`, except for
 /// the sign of a zero sum. A zero argument has a cosine of one and a zero sine
 /// whose sign cannot change the accumulators, which start at positive zero.
-/// The remaining terms keep the chain of [`fused_arg_sum`]: column one is the
+/// The remaining terms keep the chain of `fused_arg_sum`: column one is the
 /// rounded product, column zero is fused onto it, then columns two and above.
 /// Rows whose chains begin with the same terms read one common partial sum, the
 /// same operations on the same operands. This leaves about a third of them.

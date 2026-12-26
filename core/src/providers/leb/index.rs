@@ -380,10 +380,11 @@ impl LebChunkCache {
     /// which retained frames can never make a later admitted decode fail.
     fn keeps_whole_frames(&self) -> bool {
         self.segment_windows
-            && self
-                .resources
-                .as_ref()
-                .is_none_or(|resources| resources.limits.fits_retained_and_decoding())
+            && self.resources.as_ref().is_none_or(|resources| {
+                // The shared ceiling applies on top of the image budget.
+                resources.limits.cache_bytes >= MIN_FRAME_CACHE_BYTES
+                    && resources.limits.fits_retained_and_decoding()
+            })
             && self.retains_frames.load(Ordering::Relaxed)
     }
 
@@ -1697,9 +1698,15 @@ impl FileIndex {
                         offset: 0,
                     })?;
                 let seg_count = chunk.segment_count();
-                if let (Some(memo), Ok(key_idx)) = (
+                let row_words = (entry.degree() as usize + 1)
+                    .checked_mul(entry.components() as usize)
+                    .filter(|words| *words <= pressure_victim::INLINE_ROW_WORDS);
+                // Wider rows keep the byte-limited windows below: a fixed
+                // number of them could fill the whole budget.
+                if let (Some(memo), Ok(key_idx), Some(row_words)) = (
                     cache.filter(|memo| memo.keeps_whole_frames()),
                     u32::try_from(chunk_idx),
+                    row_words,
                 ) {
                     if local >= seg_count as usize {
                         return Err(Error::LebCorrupt {
@@ -1762,24 +1769,43 @@ impl FileIndex {
                             .holding(decode_lease)
                             .map(CachedStorage::frame)
                     };
-                    let (storage, first) = memo.frame_or_rows(
+                    match memo.frame_or_rows(
                         self,
                         (body_id, key_idx),
                         local,
                         chunk.compressed_size(),
                         decode,
-                    )?;
-                    let (stored_row, stored_rows) = match storage {
-                        CachedStorage::Rows(_) => {
-                            let rows = row_window(first);
-                            (local - rows.start as usize, rows.end - rows.start)
+                    ) {
+                        Ok((storage, first)) => {
+                            let (stored_row, stored_rows) = match storage {
+                                CachedStorage::Rows(_) => {
+                                    let rows = row_window(first);
+                                    (local - rows.start as usize, rows.end - rows.start)
+                                }
+                                _ => (local, seg_count),
+                            };
+                            // The caller may read another body: release the
+                            // storage first, so it never counts as live words.
+                            let mut inline = [0.0; pressure_victim::INLINE_ROW_WORDS];
+                            let row = &mut inline[..row_words];
+                            storage.with_segment(
+                                entry,
+                                stored_row,
+                                stored_rows,
+                                body_id,
+                                |words| {
+                                    row.copy_from_slice(words);
+                                    Ok(())
+                                },
+                            )?;
+                            drop(storage);
+                            row_memo::keep(row_key, row);
+                            return consume(row);
                         }
-                        _ => (local, seg_count),
-                    };
-                    return storage.with_segment(entry, stored_row, stored_rows, body_id, |row| {
-                        row_memo::keep(row_key, row);
-                        consume(row)
-                    });
+                        // Retention is optional: give it up before refusing.
+                        Err(Error::ResourceLimit { .. }) => memo.clear(),
+                        Err(error) => return Err(error),
+                    }
                 }
                 if let (Some(memo), Ok(key_idx), Some(window)) = (
                     cache.filter(|memo| memo.segment_windows),

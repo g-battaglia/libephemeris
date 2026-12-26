@@ -1029,8 +1029,22 @@ where
             offset_lo_deg,
             offset_hi_deg,
             body,
+            native_clock: false,
             places: PlaceMemo::default(),
         })
+    }
+
+    /// Declare the clock that `deltat_at` reads, so a search may omit the
+    /// requests whose values it does not use.
+    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
+        self.native_clock = clock.repeats_exactly();
+        self
+    }
+
+    /// Whether positions, nutation and clock are all native, so an omitted
+    /// request could neither fail differently nor be observed.
+    fn requests_can_be_omitted(&self) -> bool {
+        self.native_clock && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound body leg.
@@ -1284,7 +1298,7 @@ where
     /// acquired and the longitude is meaningless. The apparent places have
     /// already read the nutation that the angle would read again.
     fn shadow_geometry_at_ut(&self, jd_ut: f64) -> Result<WhereGeometry> {
-        if !super::sidereal_angle_cannot_fail(jd_ut) {
+        if !self.requests_can_be_omitted() || !super::sidereal_angle_cannot_fail(jd_ut) {
             return self.where_geometry_at_ut(jd_ut);
         }
         let moon_xyz = self.moon_equatorial_xyz_au(jd_ut)?;
@@ -1351,7 +1365,7 @@ where
             return false;
         };
         sidereal_angle_cannot_fail(jd_max_ut)
-            && self.serving.repeated_requests_are_identical()
+            && self.requests_can_be_omitted()
             && self.jd_tt_for_ut(jd_max_ut).is_ok_and(|jd_max_tt| {
                 crate::positions::contacts_well_covered(self.serving, jd_max_tt, body)
             })

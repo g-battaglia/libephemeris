@@ -510,7 +510,9 @@ impl Session {
     /// Used by houses and caller geometry; does not evaluate an unbound body.
     pub fn frame_at(&self, jd_ut: f64) -> Result<(f64, f64), Error> {
         let dt = self.sidereal_delta(jd_ut)?;
-        let jd_tt = jd_ut + dt.delta_t_days();
+        // A second read on purpose: observed rows acquired on demand can serve
+        // it after the first one failed.
+        let jd_tt = jd_ut + self.deltat(jd_ut)?;
         let (dpsi, deps) = crate::erfa::nut06a(jd_tt)?;
         house_armc_obliquity_deg(jd_ut, &dt, dpsi.to_degrees(), deps.to_degrees())
     }
