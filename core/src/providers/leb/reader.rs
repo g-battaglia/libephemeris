@@ -2122,6 +2122,33 @@ impl LebFile {
             .as_str())
     }
 
+    /// Whether this image is, byte for byte, one of the published LEB2 files.
+    ///
+    /// Published files are complete: inside the coverage of a body every read
+    /// succeeds. The first call of an image hashes it completely, as
+    /// [`Self::sha256`] does; [`Self::known_published_data`] never does.
+    ///
+    /// # Errors
+    ///
+    /// The failures of [`Self::sha256`].
+    pub fn is_published_data(&self) -> Result<bool> {
+        if let Some(published) = self.known_published_data() {
+            return Ok(published);
+        }
+        self.sha256().map(crate::download::is_published_leb_digest)
+    }
+
+    /// [`Self::is_published_data`] when the digest is already known, without
+    /// reading the file. The bundled image is always known, and so is a LEB1
+    /// file, because only LEB2 files are published.
+    pub fn known_published_data(&self) -> Option<bool> {
+        if self.format().is_ok_and(|format| format == LebFormat::Leb1) {
+            return Some(false);
+        }
+        let digest = self.image.as_ref()?.sha256.get()?;
+        Some(crate::download::is_published_leb_digest(digest))
+    }
+
     /// Borrow the cache paired with this immutable image. Kept crate-local so
     /// callers cannot accidentally pair a persistent memo with another image.
     pub(crate) fn chunk_cache(&self) -> Result<&Arc<LebChunkCache>> {

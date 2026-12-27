@@ -14,6 +14,9 @@
   or a session with a single-use Delta T keeps its complete call sequence.
 - Add `LebFile::frames_fit_limits()`, which reports whether an indexed file can
   serve all of its stored rows, frames and directories within its limits.
+- Add `LebFile::is_published_data()` and `known_published_data()`, which tell
+  whether an image is one of the published LEB2 files, and
+  `trace::records_operations()`, which tells whether calls are being recorded.
 - Do not deliver a data warning again from inside its own delivery, so a logger
   that uses the same runtime cannot recurse.
 

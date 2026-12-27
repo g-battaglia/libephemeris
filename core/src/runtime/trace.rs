@@ -359,6 +359,14 @@ pub fn is_active() -> bool {
     TRACE.with(|cell| cell.borrow().active)
 }
 
+/// Whether anything on this thread records native operations: legacy tracing or
+/// an invocation observer. A caller that omits reads it does not need must keep
+/// them while this is `true`, because each one is then observable.
+#[must_use]
+pub fn records_operations() -> bool {
+    is_active() || is_observed()
+}
+
 /// Snapshot the `{body_id: source}` entries collected so far. Empty when inactive.
 /// Entries iterate in ascending body-id order; the release dict copy preserves insertion order.
 pub fn get_trace_results() -> BTreeMap<i32, String> {

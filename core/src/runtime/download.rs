@@ -494,6 +494,13 @@ fn local_leb_pin(name: &str) -> Option<&'static str> {
         .map(|(_, pin)| pin)
 }
 
+/// Whether `digest` identifies a LEB2 file of the published distribution.
+pub(crate) fn is_published_leb_digest(digest: &str) -> bool {
+    DATA_FILES
+        .iter()
+        .any(|asset| asset.name.ends_with(".leb2") && asset.sha256 == digest)
+}
+
 /// Verify an acquired image against either a downloadable distribution pin or
 /// a declared local-only image identity. This classifies an individual file;
 /// it does not admit an incomplete group.

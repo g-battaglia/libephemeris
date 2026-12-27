@@ -554,3 +554,27 @@ fn a_supplied_relative_velocity_is_requested_and_can_refuse() {
         }
     }
 }
+
+#[test]
+fn only_published_bytes_are_recognized() {
+    #[cfg(feature = "bundled-data")]
+    {
+        let bundled = libephemeris_core::leb::bundled_base_core().unwrap();
+        assert_eq!(bundled.known_published_data(), Some(true));
+    }
+    let indexed = LebFile::open_indexed(&leb_path(), IndexedLimits::default()).unwrap();
+    assert_eq!(indexed.known_published_data(), None);
+    assert!(indexed.is_published_data().unwrap());
+    assert_eq!(indexed.known_published_data(), Some(true));
+    let other = LebFile::from_bytes("base_core.leb2".into(), mercury_image(15, None)).unwrap();
+    assert!(!other.is_published_data().unwrap());
+}
+
+#[test]
+fn observation_covers_tracing_and_sinks() {
+    assert!(!trace::records_operations());
+    let (observed, _) = trace::capture_events(trace::records_operations);
+    assert!(observed && !trace::records_operations());
+    trace::start_tracing();
+    assert!(trace::records_operations());
+}
