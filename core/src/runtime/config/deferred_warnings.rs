@@ -8,7 +8,7 @@
 //! warning is already being delivered, so it is not delivered again from inside
 //! that delivery: the recursion would never end.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// One rendered warning, and the function that logs it under the target and
 /// module path of its own module.
@@ -18,6 +18,8 @@ struct Warning {
 }
 
 thread_local! {
+    /// Whether this thread only looks at the available data.
+    static INSPECTING: Cell<bool> = const { Cell::new(false) };
     /// Messages that this thread is delivering to the logger, outermost first.
     static DELIVERING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// `None` outside a scope: warnings are then emitted immediately.
@@ -84,6 +86,23 @@ impl Warning {
     }
 }
 
+/// Run `inspect` as a look at the available data, also when it panics or nests.
+pub(super) fn while_inspecting<T>(inspect: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            INSPECTING.set(self.0);
+        }
+    }
+    let _restore = Restore(INSPECTING.replace(true));
+    inspect()
+}
+
+/// Whether [`while_inspecting`] is running on this thread.
+pub(super) fn is_inspecting() -> bool {
+    INSPECTING.get()
+}
+
 /// Log `message` now, or when the active scope ends. Order is preserved.
 pub(crate) fn warn_or_defer(message: String, log: fn(&str)) {
     let warning = Warning { message, log };
@@ -109,6 +128,17 @@ mod tests {
 
     fn record(message: &str) {
         LOGGED.with_borrow_mut(|logged| logged.push(message.into()));
+    }
+
+    #[test]
+    fn an_inspection_ends_with_its_closure() {
+        assert!(!is_inspecting());
+        while_inspecting(|| {
+            while_inspecting(|| assert!(is_inspecting()));
+            assert!(is_inspecting());
+        });
+        assert!(std::panic::catch_unwind(|| while_inspecting(|| panic!("inspection"))).is_err());
+        assert!(!is_inspecting());
     }
 
     #[test]

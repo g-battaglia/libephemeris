@@ -134,9 +134,22 @@ enum SessionResources {
     All,
 }
 
+/// Look at the data a calculation would use without reporting an optional LEB
+/// that cannot be opened.
+///
+/// Automatic mode opens such a file again, and warns again, for every request.
+/// `inspect` is not a request: the first calculation reports the failure itself.
+/// Only that warning is withheld, only on this thread and only while it runs.
+pub fn inspect_available_data<T>(inspect: impl FnOnce() -> T) -> T {
+    deferred_warnings::while_inspecting(inspect)
+}
+
 // Keep this emission in the configuration module so logger targets and
 // module-path filters retain their existing meaning.
 fn warn_optional_leb_open(path: &std::path::Path, error: &Error) {
+    if deferred_warnings::is_inspecting() {
+        return;
+    }
     let message = format!("Failed to open optional LEB {}: {error}", path.display());
     deferred_warnings::warn_or_defer(message, |message| log::warn!("{message}"));
 }

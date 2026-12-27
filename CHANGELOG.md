@@ -17,6 +17,8 @@
 - Add `LebFile::is_published_data()` and `known_published_data()`, which tell
   whether an image is one of the published LEB2 files, and
   `trace::records_operations()`, which tells whether calls are being recorded.
+- Add `config::inspect_available_data()`, which looks at the selected data without
+  reporting an unreadable optional LEB; every calculation still reports it.
 - Do not deliver a data warning again from inside its own delivery, so a logger
   that uses the same runtime cannot recurse.
 
