@@ -2247,40 +2247,29 @@ impl LebFile {
         Self::open_indexed_with_resources(path, IndexedResources::new(limits))
     }
 
-    /// Whether every stored coefficient frame can be read under the limits of
-    /// this positional image. Contiguous images have none and return `true`.
+    /// Whether every stored coefficient read fits the limits of this positional
+    /// image. Contiguous images have none and return `true`.
     ///
-    /// A valid file may hold frames larger than the limits, and each would
-    /// fail only when it is first read. A caller that chose positional reads
-    /// on its own, without a request for these limits, can check once after
-    /// opening and choose another reader. Only directories are read, without
-    /// retaining them; malformed ones propagate their error.
+    /// A valid file may exceed the limits, and each read would then fail only
+    /// when it is first requested. A caller that chose positional reads on its
+    /// own, without a request for these limits, can check once after opening and
+    /// choose another reader. The check covers the compressed and decoded size
+    /// of each frame, its advertised zstd window, uncompressed rows and all the
+    /// directories retained together. It assumes one decode at a time and no
+    /// later image in the same allocation domain. After other reads the answer
+    /// can only be more cautious.
+    ///
+    /// Only directories and frame headers are read, without retaining them. A
+    /// frame that does not declare its decoded size returns `false`; malformed
+    /// directories propagate their error.
     pub fn frames_fit_limits(&self) -> Result<bool> {
-        let source = self.source()?;
-        let index = self.index()?;
-        for entry in &index.bodies {
-            let fits = match index.header.format {
-                LebFormat::Leb1 => true,
-                LebFormat::Leb2V1 => source.admits_frame(
-                    entry.expected_uncompressed_size()?,
-                    entry.compressed_size().unwrap_or(0),
-                ),
-                LebFormat::Leb2V2 => {
-                    let (_, chunks) = decode::decode_chunk_index_source(
-                        source,
-                        entry.data_offset,
-                        entry.body_id,
-                    )?;
-                    chunks.values.iter().all(|chunk| {
-                        source.admits_frame(chunk.uncompressed_size, chunk.compressed_size)
-                    })
-                }
-            };
-            if !fits {
-                return Ok(false);
-            }
+        match self.source()? {
+            access::LebSource::Slice(_) => Ok(true),
+            access::LebSource::Positional(file) => match limits::reads_fit(self.index()?, file) {
+                Err(Error::ResourceLimit { .. }) => Ok(false),
+                outcome => outcome,
+            },
         }
-        Ok(true)
     }
 
     /// Attach another immutable image to an existing indexed allocation domain.

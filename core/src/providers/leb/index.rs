@@ -2110,7 +2110,7 @@ impl FileIndex {
     /// absent table (`segment_count == 0`) and zero/non-finite interval
     /// are [`Error::LebCorrupt`], matching the release `eval_nutation`
     /// guard order. Returns the section base plus the header.
-    fn nutation_table(&self, bytes: LebSource<'_>) -> Result<(usize, NutationHeader)> {
+    pub(super) fn nutation_table(&self, bytes: LebSource<'_>) -> Result<(usize, NutationHeader)> {
         let section = self
             .section(SECTION_NUTATION)
             .ok_or_else(|| Error::LebCorrupt {

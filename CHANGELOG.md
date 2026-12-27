@@ -13,7 +13,9 @@
   refuse a request. A custom calculator, clock, observer, `fallible` trace sink
   or a session with a single-use Delta T keeps its complete call sequence.
 - Add `LebFile::frames_fit_limits()`, which reports whether an indexed file can
-  serve all of its frames within its limits.
+  serve all of its stored rows, frames and directories within its limits.
+- Do not deliver a data warning again from inside its own delivery, so a logger
+  that uses the same runtime cannot recurse.
 
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 

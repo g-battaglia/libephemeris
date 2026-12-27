@@ -113,10 +113,8 @@ pub(crate) fn loader_target(filename: &str) -> Result<(String, String)> {
 }
 
 fn warn_ignored_center_image(path: &std::path::Path, reason: impl std::fmt::Display) {
-    let (path, reason) = (path.to_path_buf(), reason.to_string());
-    crate::config::deferred_warnings::emit_or_defer(move || {
-        log::warn!("Ignoring planet-center image {}: {reason}", path.display());
-    });
+    let message = format!("Ignoring planet-center image {}: {reason}", path.display());
+    crate::config::deferred_warnings::warn_or_defer(message, |message| log::warn!("{message}"));
 }
 
 /// Load an optional, digest-verified center-offset image for the resolved tier.

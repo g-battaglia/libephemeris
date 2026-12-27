@@ -32,6 +32,16 @@ pub(super) trait CorrectionStateReads {
 /// no alternative algorithm and cannot query analytical eligibility.
 pub(super) trait ApparentRateReads: CorrectionStateReads {
     fn geometric_state_two_part(&self, body: i32, epoch: TwoPartEpoch) -> Result<GeometricState>;
+
+    /// Joint relative velocity, or `Ok(None)` without one. The expanded states
+    /// supersede its value; a source that can refuse it is still asked first.
+    fn eval_relative_velocity_two_part(
+        &self,
+        target: i32,
+        target_epoch: TwoPartEpoch,
+        center: i32,
+        center_epoch: TwoPartEpoch,
+    ) -> Result<Option<[f64; 3]>>;
 }
 
 /// Reference-only adapter over the public provider contract.
@@ -103,6 +113,27 @@ impl<P: StateProvider + ?Sized> CorrectionStateReads for ProviderReads<'_, P> {
 impl<P: StateProvider + ?Sized> ApparentRateReads for ProviderReads<'_, P> {
     fn geometric_state_two_part(&self, body: i32, epoch: TwoPartEpoch) -> Result<GeometricState> {
         StateProvider::geometric_state_two_part(self.provider, body, epoch)
+    }
+
+    /// A native Session skips the read: the expanded states read next come from
+    /// the same stored records and report the same failures.
+    fn eval_relative_velocity_two_part(
+        &self,
+        target: i32,
+        target_epoch: TwoPartEpoch,
+        center: i32,
+        center_epoch: TwoPartEpoch,
+    ) -> Result<Option<[f64; 3]>> {
+        if self.shared.is_some() {
+            return Ok(None);
+        }
+        StateProvider::eval_relative_velocity_two_part(
+            self.provider,
+            target,
+            target_epoch,
+            center,
+            center_epoch,
+        )
     }
 }
 

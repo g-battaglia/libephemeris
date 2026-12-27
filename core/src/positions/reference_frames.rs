@@ -310,6 +310,22 @@ fn iau2000a_uncached(jd_tt: f64) -> Result<(f64, f64), Error> {
     Ok(angles)
 }
 
+/// Sine of one series angle, always from its own library call.
+///
+/// Optimized builds may merge a sine and a cosine of the same angle into one
+/// combined call, whose last bit can differ. The published words come from
+/// separate calls, so neither function may be inlined next to the other.
+#[inline(never)]
+fn separate_sine(angle: f64) -> f64 {
+    scalar_sin(angle)
+}
+
+/// Cosine counterpart of [`separate_sine`].
+#[inline(never)]
+fn separate_cosine(angle: f64) -> f64 {
+    scalar_cos(angle)
+}
+
 /// Multiplier slots evaluated for every row of a nutation series.
 const LEADING_TERMS: usize = 4;
 
@@ -438,7 +454,7 @@ fn iau2000a_epochs<const EPOCHS: usize>(
         .zip(&IAU2000_LUNISOLAR_OBL)
     {
         for (sums, &angle) in lunisolar_sums.iter_mut().zip(angles) {
-            let (sine, cosine) = angle.sin_cos();
+            let (sine, cosine) = (separate_sine(angle), separate_cosine(angle));
             let terms = [
                 sine * lon[0],
                 sine * lon[1],
@@ -460,7 +476,7 @@ fn iau2000a_epochs<const EPOCHS: usize>(
         .zip(&IAU2000_NUT_OBL)
     {
         for (sums, &angle) in planetary_sums.iter_mut().zip(angles) {
-            let (sine, cosine) = angle.sin_cos();
+            let (sine, cosine) = (separate_sine(angle), separate_cosine(angle));
             // Only an overflowed angle has no sine.
             check_finite(sine)?;
             let terms = [
@@ -1247,8 +1263,8 @@ mod exact_nutation_cache_tests {
         let mut sarg = Vec::with_capacity(arg.len());
         let mut carg = Vec::with_capacity(arg.len());
         for &a in arg.iter() {
-            sarg.push(scalar_sin(a));
-            carg.push(scalar_cos(a));
+            sarg.push(separate_sine(a));
+            carg.push(separate_cosine(a));
         }
         let mut dpsi = strided_col_dot(&IAU2000_LUNISOLAR_LON, 0, &sarg)?
             + strided_col_dot(&IAU2000_LUNISOLAR_LON, 1, &sarg)? * t
@@ -1267,8 +1283,8 @@ mod exact_nutation_cache_tests {
         let mut sparg = Vec::with_capacity(parg_vec.len());
         let mut carpg = Vec::with_capacity(parg_vec.len());
         for &a in parg_vec.iter() {
-            sparg.push(scalar_sin(a));
-            carpg.push(scalar_cos(a));
+            sparg.push(separate_sine(a));
+            carpg.push(separate_cosine(a));
         }
         dpsi += strided_col_dot(&IAU2000_NUT_LON, 0, &sparg)?
             + strided_col_dot(&IAU2000_NUT_LON, 1, &carpg)?;

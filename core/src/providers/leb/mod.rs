@@ -889,6 +889,7 @@ pub use reader::unshuffle_bytes;
 pub use reader::verify_container;
 mod decode;
 mod decode_permits;
+mod limits;
 pub use decode::check_asset;
 pub use decode::check_single_tier;
 pub use decode::check_tier_subset;

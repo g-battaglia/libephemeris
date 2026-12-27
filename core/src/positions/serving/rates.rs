@@ -32,9 +32,10 @@ pub(super) struct RateObservation<'a> {
 /// Differentiate the solved propagation and enabled apparent corrections.
 ///
 /// Acceleration has already passed the caller's lazy analytic-kinematics gate.
-/// The expanded Word states below carry the relative motion, so no separately
-/// rounded relative velocity is read. The original emission Jacobian is used
-/// without another propagation solve.
+/// The expanded Word states below carry the relative motion. The separately
+/// rounded relative velocity is still requested before them, because a replaced
+/// provider can refuse it. The original emission Jacobian is used without
+/// another propagation solve.
 pub(super) fn analytic_apparent_motion<S: ApparentRateReads + ?Sized>(
     source: &S,
     rate_observation: &RateObservation<'_>,
@@ -58,6 +59,9 @@ pub(super) fn analytic_apparent_motion<S: ApparentRateReads + ?Sized>(
         None => TwoPartEpoch::split(jd_tt)?,
     };
     let emission = observation.add_offset(-lt.light_time_days())?;
+    if let Some(observer) = observer_body {
+        source.eval_relative_velocity_two_part(body_id, emission, observer, observation)?;
+    }
     let expand = |pair: [f64; 2]| Word {
         hi: pair[0],
         lo: pair[1],

@@ -137,10 +137,8 @@ enum SessionResources {
 // Keep this emission in the configuration module so logger targets and
 // module-path filters retain their existing meaning.
 fn warn_optional_leb_open(path: &std::path::Path, error: &Error) {
-    let (path, error) = (path.to_path_buf(), error.to_string());
-    deferred_warnings::emit_or_defer(move || {
-        log::warn!("Failed to open optional LEB {}: {error}", path.display());
-    });
+    let message = format!("Failed to open optional LEB {}: {error}", path.display());
+    deferred_warnings::warn_or_defer(message, |message| log::warn!("{message}"));
 }
 
 impl Runtime {

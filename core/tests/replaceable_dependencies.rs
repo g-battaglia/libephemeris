@@ -13,6 +13,7 @@ use libephemeris_core::{
     positions::*,
     time::DeltaTModel,
     trace,
+    types::TwoPartEpoch,
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -22,12 +23,14 @@ use std::sync::{
 };
 
 fn leb_path() -> PathBuf {
-    std::env::var_os("LIBEPHEMERIS_TEST_LEB2")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".libephemeris/leb/base_core.leb2")
-        })
+    if let Some(file) = std::env::var_os("LIBEPHEMERIS_TEST_LEB2") {
+        return file.into();
+    }
+    let root = std::env::var_os("LIBEPHEMERIS_TEST_DATA_DIR").map_or_else(
+        || PathBuf::from(std::env::var_os("HOME").unwrap()).join(".libephemeris"),
+        PathBuf::from,
+    );
+    root.join("leb/base_core.leb2")
 }
 
 fn sealed_runtime() -> Runtime {
@@ -299,5 +302,255 @@ fn frames_above_the_positional_limits_are_reported_before_a_read() {
     owned.eval_body_any(MERCURY, 1.25).unwrap();
     for path in [fixtures.join("wide_rows.leb2"), leb_path()] {
         assert!(indexed(&path).frames_fit_limits().unwrap());
+    }
+}
+
+/// Little-endian LEB1 image, or LEB2 v1 when `frame` holds the compressed body,
+/// of zero coefficients for Mercury in two one-day segments.
+fn mercury_image(degree: u32, frame: Option<&[u8]>) -> Vec<u8> {
+    let decoded = 2 * u64::from(degree + 1) * 3 * 8;
+    let (magic, entry_bytes) = match frame {
+        Some(_) => (b"LEB2", 68_u64),
+        None => (b"LEB1", 52),
+    };
+    let blocks = 64 + 24 + entry_bytes;
+    let mut image = magic.to_vec();
+    let words = |values: &[u32]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let days = |values: &[f64]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let sizes = |values: &[u64]| {
+        values
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>()
+    };
+    let sections = if frame.is_some() { 2_u64 } else { 1 };
+    let blocks = blocks + (sections - 1) * 24;
+    image.extend(words(&[1, sections as u32, 1]));
+    image.extend(days(&[0.0, 2.0, 0.0]));
+    image.extend(words(&[u32::from(frame.is_some())]));
+    image.resize(64, 0);
+    image.extend(words(&[0, 0]));
+    image.extend(sizes(&[64 + sections * 24, entry_bytes]));
+    if let Some(frame) = frame {
+        image.extend(words(&[6, 0]));
+        image.extend(sizes(&[blocks, frame.len() as u64]));
+    }
+    image.extend(words(&[MERCURY as u32, 0, 2]));
+    image.extend(days(&[0.0, 2.0, 1.0]));
+    image.extend(words(&[degree, 3]));
+    match frame {
+        Some(frame) => {
+            image.extend(sizes(&[blocks, frame.len() as u64, decoded]));
+            image.extend(frame);
+        }
+        None => {
+            image.extend(sizes(&[blocks]));
+            image.resize(image.len() + decoded as usize, 0);
+        }
+    }
+    image
+}
+
+/// One zstd frame of `decoded` zero bytes that advertises a window of
+/// `1 << window_log` bytes, with or without its content size.
+fn zero_frame(decoded: u32, window_log: u8, declares_size: bool) -> Vec<u8> {
+    let mut frame = vec![0x28, 0xb5, 0x2f, 0xfd];
+    frame.push(if declares_size { 0x80 } else { 0 });
+    frame.push((window_log - 10) << 3);
+    if declares_size {
+        frame.extend(decoded.to_le_bytes());
+    }
+    let last_run_block = 1 | 1 << 1 | decoded << 3;
+    frame.extend(&last_run_block.to_le_bytes()[..3]);
+    frame.push(0);
+    frame
+}
+
+#[test]
+fn an_accepted_image_serves_every_positional_read() {
+    let directory = std::env::temp_dir().join(format!("leb-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let limits = IndexedLimits::default();
+    let small = IndexedLimits {
+        frame_bytes: 700,
+        ..limits
+    };
+    let decoded = 2 * 16 * 3 * 8;
+    let cases = [
+        // Name, image, limits, fits, and whether each read then succeeds.
+        ("row", mercury_image(15, None), limits, true, true),
+        (
+            "wide-row",
+            mercury_image(400_000, None),
+            limits,
+            false,
+            false,
+        ),
+        (
+            "small-frame",
+            mercury_image(15, Some(&zero_frame(decoded, 10, true))),
+            small,
+            false,
+            false,
+        ),
+        (
+            "frame",
+            mercury_image(15, Some(&zero_frame(decoded, 23, true))),
+            limits,
+            true,
+            true,
+        ),
+        (
+            "window",
+            mercury_image(15, Some(&zero_frame(decoded, 24, true))),
+            limits,
+            false,
+            false,
+        ),
+        (
+            "unsized",
+            mercury_image(15, Some(&zero_frame(decoded, 23, false))),
+            limits,
+            false,
+            true,
+        ),
+    ];
+    for (name, image, limits, fits, served) in cases {
+        let path = directory.join(name);
+        std::fs::write(&path, image).unwrap();
+        let indexed = LebFile::open_indexed(&path, limits).unwrap();
+        assert_eq!(indexed.frames_fit_limits().unwrap(), fits, "{name}");
+        assert_eq!(
+            indexed.eval_body_any(MERCURY, 1.25).is_ok(),
+            served,
+            "{name}"
+        );
+        let owned = LebFile::open(&path).unwrap();
+        assert!(owned.frames_fit_limits().unwrap(), "{name}");
+        assert_eq!(
+            owned.eval_body_any(MERCURY, 1.25).unwrap(),
+            (vec![0.0; 3], vec![0.0; 3])
+        );
+    }
+    std::fs::remove_dir_all(directory).unwrap();
+}
+
+#[test]
+fn accepted_directories_fit_together() {
+    let bodies = FileIndex::read_from_file(&mut std::fs::File::open(leb_path()).unwrap()).unwrap();
+    let mut accepted = 0;
+    for metadata_bytes in (4_000..60_000).step_by(1_000) {
+        let limits = IndexedLimits {
+            metadata_bytes,
+            ..IndexedLimits::default()
+        };
+        let Ok(image) = LebFile::open_indexed(&leb_path(), limits) else {
+            continue;
+        };
+        if !image.frames_fit_limits().unwrap() {
+            continue;
+        }
+        accepted += 1;
+        for body in bodies.bodies() {
+            image.eval_body_any(body.body_id(), 2_451_545.0).unwrap();
+        }
+    }
+    assert!((1..56).contains(&accepted), "{accepted}");
+}
+
+/// Real stored states, with a relative velocity that the caller supplies.
+struct SuppliedVelocity<'a> {
+    stored: SingleLeb<'a>,
+    refuses: bool,
+    requests: Cell<u32>,
+}
+
+impl StateProvider for SuppliedVelocity<'_> {
+    fn provider_name(&self) -> &'static str {
+        "stored states with a supplied relative velocity"
+    }
+    fn has_body(&self, body: i32) -> bool {
+        self.stored.has_body(body)
+    }
+    fn body_coverage(&self, body: i32) -> Option<(f64, f64)> {
+        self.stored.body_coverage(body)
+    }
+    fn serving_coord_type(&self, body: i32) -> Option<u32> {
+        self.stored.serving_coord_type(body)
+    }
+    fn eval_raw(&self, body: i32, jd: f64) -> Result<(Vec<f64>, Vec<f64>), Error> {
+        self.stored.eval_raw(body, jd)
+    }
+    fn eval_raw_two_part(
+        &self,
+        body: i32,
+        epoch: TwoPartEpoch,
+    ) -> Result<(Vec<f64>, Vec<f64>), Error> {
+        self.stored.eval_raw_two_part(body, epoch)
+    }
+    fn serving_entry_snapshot(&self, body: i32) -> Result<EntrySnapshot, Error> {
+        self.stored.serving_entry_snapshot(body)
+    }
+    fn has_analytic_kinematics(&self) -> bool {
+        self.stored.has_analytic_kinematics()
+    }
+    fn geometric_acceleration_tt(&self, body: i32, jd: f64) -> Result<Option<[f64; 3]>, Error> {
+        self.stored.geometric_acceleration_tt(body, jd)
+    }
+    fn geometric_state_word_parts_two_part(
+        &self,
+        body: i32,
+        epoch: TwoPartEpoch,
+    ) -> Result<([[f64; 2]; 3], [[f64; 2]; 3]), Error> {
+        self.stored.geometric_state_word_parts_two_part(body, epoch)
+    }
+    fn eval_relative_velocity_two_part(
+        &self,
+        _target: i32,
+        _target_epoch: TwoPartEpoch,
+        _center: i32,
+        _center_epoch: TwoPartEpoch,
+    ) -> Result<Option<[f64; 3]>, Error> {
+        self.requests.set(self.requests.get() + 1);
+        if self.refuses {
+            Err(Error::MathDomain { value: 61.0 })
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[test]
+fn a_supplied_relative_velocity_is_requested_and_can_refuse() {
+    let file = LebFile::open(&leb_path()).unwrap();
+    for refuses in [false, true] {
+        let provider = SuppliedVelocity {
+            stored: SingleLeb::from_file(&file).unwrap(),
+            refuses,
+            requests: Cell::new(0),
+        };
+        let serving = SealedServing::new(&provider, &erfa::nut06a);
+        for (flags, requests) in [
+            (FLG_SWIEPH, 0),
+            (FLG_SWIEPH | FLG_SPEED, 1),
+            (FLG_SWIEPH | FLG_SPEED | FLG_J2000, 1),
+            // Seen from the Sun or the barycenter no light deflection applies.
+            (FLG_SWIEPH | FLG_BARYCTR, 0),
+        ] {
+            provider.requests.set(0);
+            let served = serving_compute_tt(&serving, 2_451_545.0, MERCURY, flags);
+            assert_eq!(provider.requests.get(), requests, "{flags}");
+            assert_eq!(served.is_err(), refuses && requests > 0, "{flags}");
+        }
     }
 }

@@ -3,14 +3,25 @@
 //! A host logger can call back into the same runtime, or wait for a lock held
 //! by another calling thread (the Python interpreter lock). Emitting a warning
 //! while the configuration lock is held can therefore deadlock the process.
+//!
+//! A logger that acquires the same data again meets the same failure. Its
+//! warning is already being delivered, so it is not delivered again from inside
+//! that delivery: the recursion would never end.
 
 use std::cell::RefCell;
 
-type Emission = Box<dyn FnOnce()>;
+/// One rendered warning, and the function that logs it under the target and
+/// module path of its own module.
+struct Warning {
+    message: String,
+    log: fn(&str),
+}
 
 thread_local! {
+    /// Messages that this thread is delivering to the logger, outermost first.
+    static DELIVERING: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// `None` outside a scope: warnings are then emitted immediately.
-    static PENDING: RefCell<Option<Vec<Emission>>> = const { RefCell::new(None) };
+    static PENDING: RefCell<Option<Vec<Warning>>> = const { RefCell::new(None) };
 }
 
 /// Hold back this thread's acquisition warnings until the scope ends.
@@ -39,67 +50,114 @@ impl Drop for DeferredWarnings {
             return;
         }
         // Close the scope before emitting: a logger may acquire data itself.
-        let emissions = PENDING.take().unwrap_or_default();
+        let warnings = PENDING.take().unwrap_or_default();
         if std::thread::panicking() {
             return;
         }
-        for emit in emissions {
-            emit();
+        for warning in warnings {
+            warning.deliver();
         }
     }
 }
 
-/// Run `emit` now, or when the active scope ends. Order is preserved.
-/// The closure keeps the caller's own logger target and module path.
-pub(crate) fn emit_or_defer(emit: impl FnOnce() + 'static) {
+impl Warning {
+    /// Log the message, unless this thread is already delivering the same one.
+    fn deliver(self) {
+        /// Ends the delivery, also when the logger panics.
+        struct Delivery;
+        impl Drop for Delivery {
+            fn drop(&mut self) {
+                DELIVERING.with_borrow_mut(|messages| messages.pop());
+            }
+        }
+        let repeated = DELIVERING.with_borrow_mut(|messages| {
+            let repeated = messages.contains(&self.message);
+            if !repeated {
+                messages.push(self.message.clone());
+            }
+            repeated
+        });
+        if !repeated {
+            let _delivery = Delivery;
+            (self.log)(&self.message);
+        }
+    }
+}
+
+/// Log `message` now, or when the active scope ends. Order is preserved.
+pub(crate) fn warn_or_defer(message: String, log: fn(&str)) {
+    let warning = Warning { message, log };
     let immediate = PENDING.with_borrow_mut(|pending| match pending {
-        Some(emissions) => {
-            emissions.push(Box::new(emit));
+        Some(warnings) => {
+            warnings.push(warning);
             None
         }
-        None => Some(emit),
+        None => Some(warning),
     });
-    if let Some(emit) = immediate {
-        emit();
+    if let Some(warning) = immediate {
+        warning.deliver();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
+
+    thread_local! {
+        static LOGGED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record(message: &str) {
+        LOGGED.with_borrow_mut(|logged| logged.push(message.into()));
+    }
 
     #[test]
     fn warnings_wait_for_the_outermost_scope_and_keep_their_order() {
-        let emitted = Rc::new(RefCell::new(Vec::new()));
-        let warn = |number: i32| {
-            let emitted = Rc::clone(&emitted);
-            emit_or_defer(move || emitted.borrow_mut().push(number));
-        };
-        warn(1);
-        assert_eq!(*emitted.borrow(), [1]);
+        let warn = |message: &str| warn_or_defer(message.into(), record);
+        warn("first");
+        assert_eq!(LOGGED.take(), ["first"]);
         {
             let _outer = DeferredWarnings::begin();
-            warn(2);
+            warn("second");
             {
                 let _inner = DeferredWarnings::begin();
-                warn(3);
+                warn("third");
             }
-            assert_eq!(*emitted.borrow(), [1]);
+            assert!(LOGGED.take().is_empty());
         }
-        assert_eq!(*emitted.borrow(), [1, 2, 3]);
+        assert_eq!(LOGGED.take(), ["second", "third"]);
     }
 
     #[test]
     fn locks_declared_after_the_scope_are_free_during_emission() {
-        let lock = Rc::new(std::sync::Mutex::new(()));
-        let was_free = Rc::new(std::cell::Cell::new(false));
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         {
             let _warnings = DeferredWarnings::begin();
-            let _guard = lock.lock().unwrap();
-            let (lock, was_free) = (Rc::clone(&lock), Rc::clone(&was_free));
-            emit_or_defer(move || was_free.set(lock.try_lock().is_ok()));
+            let _guard = LOCK.lock().unwrap();
+            warn_or_defer("lock".into(), |_| {
+                record(if LOCK.try_lock().is_ok() {
+                    "free"
+                } else {
+                    "held"
+                });
+            });
         }
-        assert!(was_free.get());
+        assert_eq!(LOGGED.take(), ["free"]);
+    }
+
+    #[test]
+    fn a_logger_that_fails_again_receives_each_distinct_warning_once() {
+        fn acquire_again(message: &str) {
+            record(message);
+            let _scope = DeferredWarnings::begin();
+            for message in ["broken file", "other file"] {
+                warn_or_defer(message.into(), acquire_again);
+            }
+        }
+        warn_or_defer("broken file".into(), acquire_again);
+        assert_eq!(LOGGED.take(), ["broken file", "other file"]);
+        // The delivery has ended: a later failure is reported again.
+        warn_or_defer("broken file".into(), record);
+        assert_eq!(LOGGED.take(), ["broken file"]);
     }
 }

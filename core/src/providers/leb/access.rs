@@ -62,6 +62,19 @@ impl IndexedLimits {
     }
 }
 
+impl IndexedLimits {
+    /// Working bytes reserved to decode one frame.
+    pub(super) fn decode_bytes(&self, frame: u64, compressed: u64) -> Result<usize> {
+        frame
+            .checked_mul(4)
+            .and_then(|count| count.checked_add(compressed))
+            .and_then(|count| count.checked_add(1u64 << self.window_log_max))
+            .and_then(|count| count.checked_add(1))
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| corrupt("decode reservation", 0))
+    }
+}
+
 /// Storage policy for future LEB file acquisitions. Existing explicitly
 /// attached images and already acquired Session snapshots are never reopened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,22 +369,6 @@ impl<'a> LebSource<'a> {
         Ok(header)
     }
 
-    /// Whether the limits admit one decoded frame and its compressed range.
-    pub(super) fn admits_frame(self, frame: u64, compressed: u64) -> bool {
-        let Self::Positional(file) = self else {
-            return true;
-        };
-        let limits = &file.limits;
-        let decoding = frame
-            .checked_mul(4)
-            .and_then(|bytes| bytes.checked_add(compressed))
-            .and_then(|bytes| bytes.checked_add(1u64 << limits.window_log_max))
-            .and_then(|bytes| bytes.checked_add(1));
-        frame <= limits.frame_bytes as u64
-            && compressed <= limits.compressed_bytes as u64
-            && decoding.is_some_and(|bytes| bytes <= limits.working_bytes as u64)
-    }
-
     pub(super) fn check_frame(self, bytes: u64) -> Result<()> {
         if let Self::Positional(file) = self {
             let bytes = usize::try_from(bytes).map_err(|_| corrupt("decoded frame size", 0))?;
@@ -391,13 +388,7 @@ impl<'a> LebSource<'a> {
         let Self::Positional(file) = self else {
             return Ok(None);
         };
-        let bytes = frame
-            .checked_mul(4)
-            .and_then(|count| count.checked_add(compressed))
-            .and_then(|count| count.checked_add(1u64 << file.limits.window_log_max))
-            .and_then(|count| count.checked_add(1))
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or_else(|| corrupt("decode reservation", 0))?;
+        let bytes = file.limits.decode_bytes(frame, compressed)?;
         Ok(Some(file.resources.working.reserve(bytes)?))
     }
 
