@@ -9,7 +9,8 @@ use libephemeris_core::{
     erfa,
     errors::Error,
     events::*,
-    leb::{CompositeIndex, FileIndex, IndexedLimits, LebFile, LebReadPolicy},
+    iers::{IersAcquisitionRequest, ResolvedIersAcquisition},
+    leb::{CompositeIndex, FileIndex, IndexedLimits, LebFile, LebReadPolicy, SECTION_NUTATION},
     positions::*,
     time::DeltaTModel,
     trace,
@@ -376,6 +377,78 @@ fn zero_frame(decoded: u32, window_log: u8, declares_size: bool) -> Vec<u8> {
     frame
 }
 
+/// The complete frame of [`mercury_image`] of degree 15, then an empty frame.
+fn with_empty_frame(window_log: u8) -> Vec<u8> {
+    let mut frames = zero_frame(2 * 16 * 3 * 8, 10, true);
+    frames.extend(zero_frame(0, window_log, false));
+    frames
+}
+
+/// `image` with a nutation table of zeros over the same two days.
+fn with_nutation(mut image: Vec<u8>) -> Vec<u8> {
+    const SECTION_BYTES: u64 = 24;
+    const DIRECTORY_END: usize = 64 + 2 * SECTION_BYTES as usize;
+    image[8..12].copy_from_slice(&3_u32.to_le_bytes());
+    // Both section offsets and the frame offset follow the larger directory.
+    for at in [72, 96, 156] {
+        let offset = u64::from_le_bytes(image[at..at + 8].try_into().unwrap());
+        image[at..at + 8].copy_from_slice(&(offset + SECTION_BYTES).to_le_bytes());
+    }
+    let table = image.len() as u64 + SECTION_BYTES;
+    let section = [u64::from(SECTION_NUTATION), table, 72].map(u64::to_le_bytes);
+    image.splice(DIRECTORY_END..DIRECTORY_END, section.concat());
+    image.extend([0.0_f64, 2.0, 1.0].map(f64::to_le_bytes).concat());
+    image.extend([0_u32, 2, 2, 0].map(u32::to_le_bytes).concat());
+    image.resize(image.len() + 32, 0);
+    image
+}
+
+#[test]
+fn a_nutation_header_above_the_limits_is_reported() {
+    let path = std::env::temp_dir().join(format!("leb-nutation-{}", std::process::id()));
+    let frame = zero_frame(2 * 16 * 3 * 8, 10, true);
+    std::fs::write(&path, with_nutation(mercury_image(15, Some(&frame)))).unwrap();
+    for (compressed_bytes, fits) in [(39, false), (40, true)] {
+        let limits = IndexedLimits {
+            compressed_bytes,
+            ..Default::default()
+        };
+        let file = LebFile::open_indexed(&path, limits).unwrap();
+        assert_eq!(file.frames_fit_limits().unwrap(), fits);
+        file.eval_body_any(MERCURY, 1.25).unwrap();
+        assert_eq!(file.eval_nutation(1.25).is_ok(), fits);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// The coefficients cancel in the split evaluation and overflow in the scalar one.
+#[test]
+fn extreme_coefficients_report_the_scalar_overflow() {
+    const FIRST_COEFFICIENT: usize = 64 + 24 + 52;
+    let mut image = mercury_image(4, None);
+    for axis in 0..3 {
+        for (order, value) in [(0, -f64::MAX / 4.0), (4, f64::MAX / 4.0)] {
+            let at = FIRST_COEFFICIENT + (axis * 5 + order) * 8;
+            image[at..at + 8].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    let path = std::env::temp_dir().join(format!("leb-extreme-{}", std::process::id()));
+    std::fs::write(&path, image).unwrap();
+    let epoch = TwoPartEpoch::split(0.5).unwrap();
+    for file in [
+        LebFile::open(&path).unwrap(),
+        LebFile::open_indexed(&path, IndexedLimits::default()).unwrap(),
+    ] {
+        let provider = CompositeIndex::from_files([&file]).unwrap();
+        let state = provider.geometric_state_word_parts_two_part(MERCURY, epoch);
+        assert!(
+            matches!(state, Err(Error::NonFiniteArgument { value }) if value.is_infinite()),
+            "{state:?}"
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn an_accepted_image_serves_every_positional_read() {
     let directory = std::env::temp_dir().join(format!("leb-limits-{}", std::process::id()));
@@ -420,6 +493,21 @@ fn an_accepted_image_serves_every_positional_read() {
         (
             "unsized",
             mercury_image(15, Some(&zero_frame(decoded, 23, false))),
+            limits,
+            false,
+            true,
+        ),
+        // Later frames add no output, but each one has its own window.
+        (
+            "wide-second-frame",
+            mercury_image(15, Some(&with_empty_frame(24))),
+            limits,
+            false,
+            false,
+        ),
+        (
+            "narrow-second-frame",
+            mercury_image(15, Some(&with_empty_frame(10))),
             limits,
             false,
             true,
@@ -634,4 +722,86 @@ fn observation_covers_tracing_and_sinks() {
     assert!(observed && !trace::records_operations());
     trace::start_tracing();
     assert!(trace::records_operations());
+}
+
+fn heliacal_rising(runtime: &Runtime, name: &str) -> Result<[f64; 3], Error> {
+    let (site, atmosphere) = ([12.5, 41.9, 30.0], [1013.25, 15.0, 40.0, 0.0]);
+    let session = runtime.session()?;
+    session.native_heliacal_ut(J2000, site, atmosphere, &[], name, 1, 2)
+}
+
+const J2000: f64 = 2_451_545.0;
+
+/// The complete sequences for a planet and a star, counted on the original search.
+const HELIACAL_OPERATIONS: [(&str, usize); 2] = [("Venus", 54_124), ("Sirius", 27_293)];
+
+#[test]
+fn a_recorded_heliacal_search_performs_every_operation() {
+    let runtime = sealed_runtime();
+    for (name, operations) in HELIACAL_OPERATIONS {
+        let plain = heliacal_rising(&runtime, name).unwrap();
+        let (recorded, events) = trace::capture_events(|| heliacal_rising(&runtime, name));
+        assert_eq!(recorded.unwrap(), plain, "{name}");
+        assert_eq!(events.len(), operations, "{name}");
+    }
+}
+
+#[test]
+fn a_recorded_solar_eclipse_search_performs_every_operation() {
+    let runtime = sealed_runtime();
+    let session = runtime.session().unwrap();
+    let global = || session.sol_eclipse_when_glob(J2000, FLG_SWIEPH, 0, true);
+    let (recorded, events) = trace::capture_events(global);
+    assert_eq!(recorded.unwrap(), global().unwrap());
+    assert_eq!(events.len(), 572);
+    let local = || session.sol_eclipse_when_loc(J2000, [12.5, 41.9, 30.0], FLG_SWIEPH, true);
+    let (recorded, events) = trace::capture_events(local);
+    assert_eq!(recorded.unwrap(), local().unwrap());
+    assert_eq!(events.len(), 7_006);
+}
+
+#[test]
+fn a_refused_operation_ends_the_heliacal_search() {
+    let runtime = sealed_runtime();
+    for (name, _) in HELIACAL_OPERATIONS {
+        let calls = AtomicUsize::new(0);
+        let sink = move |_: &trace::TraceEvent, _: Option<&Error>| {
+            if calls.fetch_add(1, Ordering::Relaxed) < 20_000 {
+                Ok(())
+            } else {
+                Err(refusal(123.0))
+            }
+        };
+        let (outcome, _) = trace::capture_events_with_fallible_sink(
+            || heliacal_rising(&runtime, name),
+            Arc::new(sink),
+        );
+        assert!(
+            matches!(outcome, Err(Error::NonFiniteArgument { value: 123.0 })),
+            "{name}: {outcome:?}"
+        );
+    }
+}
+
+/// The resolver may succeed at any later attempt, so each read asks again.
+#[test]
+fn a_heliacal_search_repeats_every_attempt_to_acquire_the_clock() {
+    static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+    fn unavailable(_: &IersAcquisitionRequest) -> Result<ResolvedIersAcquisition, Error> {
+        ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        Err(Error::ConfigurationMissing {
+            missing_config: "test_iers_directory",
+            suggestion: "Supply a directory.",
+        })
+    }
+    let mut context = EphemerisContext::new().with_mode(ProviderMode::SealedLeb);
+    context.set_leb_file(Some(leb_path()));
+    context.set_iers_boundary_resolver(Some(unavailable));
+    let runtime = Runtime::from_context(context);
+    runtime.set_iers_delta_t_enabled(Some(true));
+    for (name, attempts) in [("Venus", 74_279), ("Sirius", 39_702)] {
+        ATTEMPTS.store(0, Ordering::Relaxed);
+        heliacal_rising(&runtime, name).unwrap();
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), attempts, "{name}");
+    }
 }

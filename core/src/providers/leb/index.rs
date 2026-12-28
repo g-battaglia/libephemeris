@@ -1765,9 +1765,9 @@ impl FileIndex {
                                 _allocation: allocation,
                             })));
                         }
-                        reader::compact_frame(&shuffled, seg_count)?
-                            .holding(decode_lease)
-                            .map(CachedStorage::frame)
+                        let compact = reader::compact_frame(&shuffled, seg_count)?;
+                        drop(shuffled);
+                        compact.holding(decode_lease).map(CachedStorage::frame)
                     };
                     match memo.frame_or_rows(
                         self,

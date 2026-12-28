@@ -32,8 +32,9 @@ impl Session {
 
     /// Maximum (UT1 JD) and type bits of the eclipse that
     /// [`Self::sol_eclipse_when_glob`] finds, with the same words and errors.
-    /// The contacts it would discard are solved only where that search needs
-    /// them to decide its outcome, beside an end of the served coverage.
+    /// The contacts it would discard are left out only where they provably
+    /// cannot fail: away from the ends of the coverage, from stored files that
+    /// serve every read. Native JPL kernels always run the complete search.
     pub fn sol_eclipse_maximum_when_glob(
         &self,
         jd_ut: f64,

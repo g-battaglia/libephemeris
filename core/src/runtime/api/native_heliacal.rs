@@ -39,8 +39,10 @@ struct StoredSearch<'a> {
     model: Box<dyn HeliacalOpticalModel>,
     /// UT days between two instants at which every kind of read succeeded.
     served: Option<[f64; 2]>,
-    /// Whether the files serve every read between two served instants.
-    files_are_complete: bool,
+    /// Whether reads may be kept and reused; see [`Session::reads_have_no_effect`].
+    may_reuse: bool,
+    /// Whether reads between two served instants may also be left out.
+    may_omit: bool,
     /// Latest places by body and UT bits.
     places: RefCell<Recent<(i32, u64), [f64; 6], 4>>,
     /// Latest photometry of the searched body by UT bits.
@@ -113,6 +115,19 @@ fn approximate_sun_altitude(ut: f64, site: [f64; 3]) -> Option<f64> {
 }
 
 impl Session {
+    /// Whether leaving out or reusing a read cannot be noticed.
+    ///
+    /// A recorded search keeps its complete sequence, because an observer may
+    /// refuse any operation. So does a clock that acquires its rows on demand:
+    /// each read may try the acquisition again.
+    fn reads_have_no_effect(&self) -> bool {
+        !crate::trace::records_operations()
+            && self
+                .ctx
+                .delta_t_config(self.delta_t_model(), self.ctx.effective_iers_delta_t())
+                .repeats_exactly()
+    }
+
     /// [`approximate_sun_altitude`] where the configured clock agrees with it.
     ///
     /// The estimate places the Sun at the UT epoch, so it holds only while
@@ -462,6 +477,7 @@ impl Session {
         // same. Real reads at both ends show that those samples are served.
         let half_window = native_heliacal::WINDOW_HALF_DAYS;
         let daylight_known = flags & crate::constants::HELFLAG_VISLIM_DARK == 0
+            && self.reads_have_no_effect()
             && crate::events::files_serve_every_read(self.ctx.leb_files(), body, WINDOW_READS)
             && margin(hit - half_window).is_ok()
             && margin(hit + half_window).is_ok();
@@ -925,6 +941,7 @@ impl<'a> StoredSearch<'a> {
         body: i32,
         flags: i32,
     ) -> Result<Self, Error> {
+        let may_reuse = session.reads_have_no_effect();
         Ok(Self {
             session,
             body,
@@ -934,17 +951,22 @@ impl<'a> StoredSearch<'a> {
             catalog: catalog(body)?,
             model: optical_model(jd, site, atmo, optics)?,
             served: None,
-            files_are_complete: crate::events::files_serve_every_read(
-                session.ctx.leb_files(),
-                body,
-                SEARCH_READS,
-            ),
+            may_reuse,
+            may_omit: may_reuse
+                && crate::events::files_serve_every_read(
+                    session.ctx.leb_files(),
+                    body,
+                    SEARCH_READS,
+                ),
             places: RefCell::new(Recent::new()),
             photometry: RefCell::new(Recent::new()),
         })
     }
     /// One scalar reader place, kept while the same instant is examined.
     fn position(&self, jd: f64, body: i32) -> Result<[f64; 6], Error> {
+        if !self.may_reuse {
+            return self.session.heliacal_stored_place(jd, self.site, body, 0);
+        }
         let key = (body, jd.to_bits());
         if let Some(position) = self.places.borrow().get(key) {
             return Ok(position);
@@ -955,10 +977,13 @@ impl<'a> StoredSearch<'a> {
     }
     /// Public photometry of the searched body, kept in the same way.
     fn photometry(&self, jd: f64) -> Result<[f64; 20], Error> {
+        let flags = heliacal::heliacal_eph_flags(self.flags);
+        if !self.may_reuse {
+            return self.session.heliacal_public_pheno(jd, self.body, flags);
+        }
         if let Some(words) = self.photometry.borrow().get(jd.to_bits()) {
             return Ok(words);
         }
-        let flags = heliacal::heliacal_eph_flags(self.flags);
         let words = self.session.heliacal_public_pheno(jd, self.body, flags)?;
         self.photometry.borrow_mut().insert(jd.to_bits(), words);
         Ok(words)
@@ -1170,7 +1195,7 @@ impl HeliacalAcquisition for StoredSearch<'_> {
     /// Complete files serve a body over one interval, so reads between two served
     /// instants cannot fail and finite geometry gives a finite margin.
     fn serves_whole_batch(&mut self, days: &[f64], morning: bool) -> Result<bool, Error> {
-        if !self.files_are_complete {
+        if !self.may_omit {
             return Ok(false);
         }
         let first = days.iter().copied().fold(f64::INFINITY, f64::min) - 3.0;

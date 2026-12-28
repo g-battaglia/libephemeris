@@ -20,6 +20,14 @@
 - Leave out the reads of an eclipse, occultation or heliacal search only when the
   files serve every read. A damaged, unpublished or tightly limited file runs the
   complete search, so an unreadable frame is reported as before.
+- Keep every read of a heliacal or solar eclipse search while calls are being
+  recorded or IERS rows are acquired on demand, so an observer or a resolver
+  receives them all.
+- Let `frames_fit_limits()` refuse a blob made of several zstd frames, whose later
+  windows its first header does not show, and a nutation, Delta-T or star record
+  larger than one permitted read.
+- Report the overflow of extreme stored coefficients as before, and build again
+  with the declared Rust 1.86.
 - Add `config::inspect_available_data()`, which looks at the selected data without
   reporting an unreadable optional LEB; every calculation still reports it.
 - Do not deliver a data warning again from inside its own delivery, so a logger

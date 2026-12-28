@@ -229,6 +229,7 @@ impl<'a> ImageEvaluation<'a> {
             Option<crate::positions::CartesianWordParts>,
             &FileIndex,
             Option<&[f64]>,
+            bool,
         ) -> Result<R>,
     ) -> Result<R> {
         self.index.with_native_word_parts_two_part_source(

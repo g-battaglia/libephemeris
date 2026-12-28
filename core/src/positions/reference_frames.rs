@@ -513,9 +513,10 @@ fn iau2000a_epochs<const EPOCHS: usize>(
 pub(crate) fn prepare_iau2000a<const EPOCHS: usize>(jd_tt: [f64; EPOCHS]) {
     let missing =
         |jd: &f64| jd.is_finite() && crate::pure_cache::reference_nutation(jd.to_bits()).is_none();
-    if jd_tt.iter().all(missing)
-        && let Ok(angles) = iau2000a_epochs(jd_tt)
-    {
+    if !jd_tt.iter().all(missing) {
+        return;
+    }
+    if let Ok(angles) = iau2000a_epochs(jd_tt) {
         for (jd, angles) in jd_tt.into_iter().zip(angles) {
             crate::pure_cache::retain_reference_nutation(jd.to_bits(), angles);
         }

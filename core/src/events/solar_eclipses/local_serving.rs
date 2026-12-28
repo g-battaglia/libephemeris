@@ -406,7 +406,12 @@ where
     /// words behind [`super::classify_solar_eclipse`]).
     fn where_gate(&self, jd_ut: f64) -> Result<(i32, f64)> {
         let geom = self.where_geometry_at_ut(jd_ut)?;
-        let magnitude = self.where_magnitude_at_ut(jd_ut, &geom)?;
+        let magnitude = if self.requests_can_be_omitted() {
+            self.where_magnitude_at_ut(jd_ut, &geom)?
+        } else {
+            // The magnitude has its own acquisition of the same geometry.
+            self.where_magnitude_at_ut(jd_ut, &self.where_geometry_at_ut(jd_ut)?)?
+        };
         Ok((geom.retc(), magnitude))
     }
 

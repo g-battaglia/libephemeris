@@ -3,8 +3,12 @@
 use super::access::{LebSource, PositionalFile, check_zstd_window, limit};
 use super::*;
 
-/// Longest zstd frame header: magic, descriptors, dictionary and content size.
-const ZSTD_HEADER_BYTES: u64 = 18;
+/// Header of one zstd block.
+const BLOCK_HEADER_BYTES: usize = 3;
+
+/// Longest zstd frame header (magic, descriptors, dictionary and content size)
+/// with the header of the first block.
+const ZSTD_START_BYTES: usize = 18 + BLOCK_HEADER_BYTES;
 
 /// Whether each read the evaluators can request from `file` fits its limits.
 /// A directory too large to parse reports its own `ResourceLimit`.
@@ -15,7 +19,6 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
         let fits = match index.header.format {
             LebFormat::Leb1 => row_fits(file, entry.degree, entry.components),
             LebFormat::Leb2V1 => frame_fits(
-                source,
                 file,
                 entry.data_offset,
                 entry.compressed_size().unwrap_or(0),
@@ -30,7 +33,6 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
                 let mut fits = true;
                 for chunk in chunks.iter() {
                     fits &= frame_fits(
-                        source,
                         file,
                         chunk.blob_offset(),
                         chunk.compressed_size(),
@@ -44,12 +46,23 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
             return Ok(false);
         }
     }
-    // An absent or malformed table fails the same way with every reader.
-    if let Ok((_, nutation)) = index.nutation_table(source) {
-        if !row_fits(file, nutation.degree, nutation.components) {
+    match index.nutation_table(source) {
+        Ok((_, nutation)) if !row_fits(file, nutation.degree, nutation.components) => {
+            return Ok(false);
+        }
+        Err(error @ Error::ResourceLimit { .. }) => return Err(error),
+        // An absent or malformed table fails the same way with every reader.
+        _ => {}
+    }
+    for (section, record) in [
+        (SECTION_DELTA_T, DELTA_T_ENTRY_SIZE),
+        (SECTION_STARS, STAR_ENTRY_SIZE),
+    ] {
+        if index.section(section).is_some() && record > file.limits.compressed_bytes {
             return Ok(false);
         }
     }
+    file.validate_identity()?;
     // Every directory stays once read, while the last one is still parsed.
     let metadata = file
         .resources
@@ -74,13 +87,7 @@ fn row_fits(file: &PositionalFile, degree: u32, components: u32) -> bool {
 }
 
 /// Compressed frame, with the reservations of its decode and its own header.
-fn frame_fits(
-    source: LebSource<'_>,
-    file: &PositionalFile,
-    offset: u64,
-    compressed: u64,
-    decoded: u64,
-) -> Result<bool> {
+fn frame_fits(file: &PositionalFile, offset: u64, compressed: u64, decoded: u64) -> Result<bool> {
     let limits = &file.limits;
     if decoded > limits.frame_bytes as u64 || compressed > limits.compressed_bytes as u64 {
         return Ok(false);
@@ -90,15 +97,70 @@ fn frame_fits(
         limits.decode_bytes(decoded, compressed)?,
         limits.working_bytes,
     )?;
-    let header = source.blob(
-        offset,
-        compressed.min(ZSTD_HEADER_BYTES),
-        "LEB2 frame header",
-    )?;
-    check_zstd_window(&header, limits.window_log_max)?;
+    let mut start = [0; ZSTD_START_BYTES];
+    let start = &mut start[..compressed.min(ZSTD_START_BYTES as u64) as usize];
+    read(file, offset, start)?;
+    check_zstd_window(start, limits.window_log_max)?;
     // Without a declared size the header does not prove the decoder's window.
-    Ok(matches!(
-        zstd::zstd_safe::get_frame_content_size(&header),
+    let declared = matches!(
+        zstd::zstd_safe::get_frame_content_size(start),
         Ok(Some(size)) if size == decoded
-    ))
+    );
+    Ok(declared && one_frame_fills(file, offset, compressed, start)?)
+}
+
+/// Whether the zstd frame at `offset` ends exactly after `compressed` bytes.
+///
+/// A blob may hold further frames, each with its own window, that add no
+/// output. The walk needs only the three-byte header of each block (RFC 8878);
+/// `start` holds the frame header and usually the first of them.
+fn one_frame_fills(
+    file: &PositionalFile,
+    offset: u64,
+    compressed: u64,
+    start: &[u8],
+) -> Result<bool> {
+    const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
+    const RUN_BLOCK: u32 = 1;
+    let Some((magic, &[descriptor, ..])) = start.split_first_chunk::<4>() else {
+        return Ok(false);
+    };
+    if *magic != MAGIC {
+        return Ok(false);
+    }
+    let one_segment = descriptor & 0x20 != 0;
+    let window = u64::from(!one_segment);
+    let dictionary = [0, 1, 2, 4][usize::from(descriptor & 3)];
+    let content_size = match descriptor >> 6 {
+        0 => u64::from(one_segment),
+        power => 1 << power,
+    };
+    let checksum = if descriptor & 4 != 0 { 4 } else { 0 };
+    let mut at = 5 + window + dictionary + content_size;
+    loop {
+        let after_header = at + BLOCK_HEADER_BYTES as u64;
+        if after_header > compressed {
+            return Ok(false);
+        }
+        let mut header = [0; BLOCK_HEADER_BYTES];
+        match start.get(at as usize..after_header as usize) {
+            Some(known) => header.copy_from_slice(known),
+            None => read(file, offset + at, &mut header)?,
+        }
+        let word = u32::from_le_bytes([header[0], header[1], header[2], 0]);
+        let (is_last, kind, size) = (word & 1 != 0, word >> 1 & 3, word >> 3);
+        at = after_header + u64::from(if kind == RUN_BLOCK { 1 } else { size });
+        if is_last {
+            return Ok(at + checksum == compressed);
+        }
+    }
+}
+
+/// One small read, whose file identity [`reads_fit`] validates at the end.
+fn read(file: &PositionalFile, offset: u64, output: &mut [u8]) -> Result<()> {
+    let offset = usize::try_from(offset).map_err(|_| Error::LebCorrupt {
+        what: "LEB2 frame header".into(),
+        offset: usize::MAX,
+    })?;
+    file.read_unvalidated(offset, output)
 }

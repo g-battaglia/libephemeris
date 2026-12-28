@@ -703,7 +703,7 @@ mod tests {
                                     body,
                                     epoch,
                                     &cache,
-                                    |raw, selected, row| {
+                                    |raw, selected, row, _| {
                                         assert!(std::ptr::eq(selected, &index));
                                         let coefficients = row.expect("native contiguous LEB2 row");
                                         // This reacquires the coefficient lock. The
@@ -762,7 +762,7 @@ mod tests {
                         1,
                         epoch,
                         cache,
-                        |raw, selected, row| {
+                        |raw, selected, row, _| {
                             assert!(row.is_none());
                             // Positional Word ownership has ended before the scalar
                             // acquisition: no extra live working reservation survives.
@@ -800,7 +800,7 @@ mod tests {
                         1,
                         epoch,
                         &cache,
-                        |_, _, _| {
+                        |_, _, _, _| {
                             called.set(true);
                             Ok(())
                         },
@@ -828,7 +828,7 @@ mod tests {
                 .eval_raw_word_parts_two_part_source(truncated, 1, end, &cache)
                 .unwrap_err();
             let actual = index
-                .with_native_word_parts_two_part_source(truncated, 1, end, &cache, |_, _, _| {
+                .with_native_word_parts_two_part_source(truncated, 1, end, &cache, |_, _, _, _| {
                     called.set(true);
                     Ok(())
                 })
@@ -846,7 +846,7 @@ mod tests {
                     1,
                     epoch,
                     &cache,
-                    |raw, _, row| {
+                    |raw, _, row, _| {
                         assert!(raw.is_none() && row.is_none());
                         Ok(())
                     },
@@ -1641,6 +1641,7 @@ impl FileIndex {
     /// Pair components are `[high, residual]`; units are ICRS AU and AU/TT-day.
     /// Record ownership uses the existing selector. Its central midpoint is
     /// unchanged; the two-part epoch is not collapsed during normalization.
+    #[cfg(test)]
     pub(crate) fn eval_raw_word_parts_two_part_source(
         &self,
         source: LebSource<'_>,
@@ -1656,6 +1657,8 @@ impl FileIndex {
     /// their original completed acquisition before native state construction.
     /// No cache lock is held: `consume` borrows the first decoded owner without
     /// another Arc clone. Its row cannot escape this synchronous call.
+    /// The last argument tells whether the scalar evaluation of the same row
+    /// certainly succeeds; it is known for every kind of source.
     pub(crate) fn with_native_word_parts_two_part_source<R>(
         &self,
         source: LebSource<'_>,
@@ -1666,21 +1669,49 @@ impl FileIndex {
             Option<crate::positions::CartesianWordParts>,
             &FileIndex,
             Option<&[f64]>,
+            bool,
         ) -> Result<R>,
     ) -> Result<R> {
         if self.header().format() == LebFormat::Leb1
             || !matches!(source, LebSource::Slice(_))
             || cache.word_image_identity().is_none()
         {
-            return consume(
-                self.eval_raw_word_parts_two_part_source(source, body, epoch, cache)?,
-                self,
-                None,
-            );
+            let (raw, scalar_succeeds) = self.with_raw_word_parts_two_part_source(
+                source,
+                body,
+                epoch,
+                cache,
+                |raw, row| Ok((raw, self.scalar_state_cannot_overflow(body, row)?)),
+            )?;
+            return consume(raw, self, None, scalar_succeeds);
         }
         self.with_raw_word_parts_two_part_source(source, body, epoch, cache, |raw, row| {
-            consume(raw, self, row)
+            consume(
+                raw,
+                self,
+                row,
+                self.scalar_state_cannot_overflow(body, row)?,
+            )
         })
+    }
+
+    /// Whether no step of the scalar recurrence can leave the finite range.
+    ///
+    /// Both recurrences grow by less than the fourth power of a degree below
+    /// 2^32, so these generous bounds still leave twenty decades. Extreme words
+    /// may cancel in the split evaluation and yet overflow in the scalar one.
+    fn scalar_state_cannot_overflow(&self, body: i32, row: Option<&[f64]>) -> Result<bool> {
+        const LARGEST_COEFFICIENT: f64 = 1.0e200;
+        const SHORTEST_INTERVAL_DAYS: f64 = 1.0e-48;
+        let Some(coefficients) = row else {
+            return Ok(false);
+        };
+        Ok(
+            self.find_body(body)?.interval_days() >= SHORTEST_INTERVAL_DAYS
+                && coefficients
+                    .iter()
+                    .all(|coefficient| coefficient.abs() <= LARGEST_COEFFICIENT),
+        )
     }
 
     fn with_raw_word_parts_two_part_source<R>(
@@ -1806,6 +1837,7 @@ impl CompositeIndex<'_> {
             Option<crate::positions::CartesianWordParts>,
             &FileIndex,
             Option<&[f64]>,
+            bool,
         ) -> Result<R>,
     ) -> Result<R> {
         let Some(image) = self.serving_index(body) else {
@@ -1828,6 +1860,7 @@ impl TieredIndex<'_> {
             Option<crate::positions::CartesianWordParts>,
             &FileIndex,
             Option<&[f64]>,
+            bool,
         ) -> Result<R>,
     ) -> Result<R> {
         let candidates = self

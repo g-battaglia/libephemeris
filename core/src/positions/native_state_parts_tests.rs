@@ -125,7 +125,8 @@ fn words() -> CartesianWordParts {
 fn unmoved_word_state_equals_the_scalar_round_trip_without_reading_it() {
     for inline in [true, false] {
         let provider = StoredProvider::new(inline);
-        let result = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap();
+        let result =
+            native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap();
         let raw = ([1.0, 2.0, -0.0], [0.25, -0.5, 0.0]);
         let expected = shift_state_word_parts(words(), raw, raw);
         assert_eq!(
@@ -175,11 +176,15 @@ fn zero_increment_matches_every_finite_scalar_round_trip() {
 }
 
 #[test]
-fn nonfinite_words_keep_the_complete_scalar_route() {
+fn unproved_or_nonfinite_words_keep_the_complete_scalar_route() {
+    let provider = StoredProvider::new(true);
+    native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), false).unwrap();
+    assert_eq!(provider.reads.get(), 1);
+
     let provider = StoredProvider::new(true);
     let mut raw = words();
     raw.1[2][1] = f64::INFINITY;
-    native_state_word_parts(&provider, MERCURY, epoch(), Some(raw)).unwrap();
+    native_state_word_parts(&provider, MERCURY, epoch(), Some(raw), true).unwrap();
     assert_eq!(provider.reads.get(), 1);
 }
 
@@ -187,7 +192,7 @@ fn nonfinite_words_keep_the_complete_scalar_route() {
 fn native_word_state_keeps_the_actual_center_increment() {
     let mut provider = StoredProvider::new(true);
     provider.system_center = true;
-    let result = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap();
+    let result = native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap();
     let raw = ([1.0, 2.0, -0.0], [0.25, -0.5, 0.0]);
     let composed = ([1.25, 1.5, 0.75], raw.1);
     let expected = shift_state_word_parts(words(), raw, composed);
@@ -232,7 +237,7 @@ fn caller_word_failure_precedes_the_ordinary_scalar_prelude() {
     }
     let provider = StoredProvider::new(true);
     let calculate =
-        || native_state_word_parts(&provider, MERCURY, epoch(), unavailable(&provider)?);
+        || native_state_word_parts(&provider, MERCURY, epoch(), unavailable(&provider)?, true);
     assert!(matches!(
         calculate(),
         Err(Error::MathDomain { value }) if value.to_bits() == 29.0_f64.to_bits()
@@ -247,14 +252,16 @@ fn native_word_state_preserves_offset_raw_and_shape_failure_order() {
     provider.system_center = true;
     provider.reject_offsets = true;
     provider.reject_raw = true;
-    let error = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap_err();
+    let error =
+        native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap_err();
     assert!(matches!(error, Error::MathDomain { value } if value.to_bits() == 17.0_f64.to_bits()));
     assert_eq!(*provider.events.borrow(), ["offsets"]);
     assert_eq!(provider.reads.get(), 0);
 
     provider.reject_offsets = false;
     provider.events.borrow_mut().clear();
-    let error = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap_err();
+    let error =
+        native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap_err();
     assert!(matches!(error, Error::NonFiniteArgument { value } if value.is_nan()));
     assert_eq!(
         *provider.events.borrow(),
@@ -265,7 +272,8 @@ fn native_word_state_preserves_offset_raw_and_shape_failure_order() {
     provider.reject_raw = false;
     provider.malformed = true;
     provider.events.borrow_mut().clear();
-    let error = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap_err();
+    let error =
+        native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap_err();
     assert!(matches!(error, Error::LebCorrupt { .. }));
     assert_eq!(
         *provider.events.borrow(),
@@ -277,7 +285,7 @@ fn native_word_state_preserves_offset_raw_and_shape_failure_order() {
 #[test]
 fn unavailable_word_channel_keeps_the_original_split_constructor() {
     let provider = StoredProvider::new(true);
-    let result = native_state_word_parts(&provider, MERCURY, epoch(), None).unwrap();
+    let result = native_state_word_parts(&provider, MERCURY, epoch(), None, true).unwrap();
     assert_eq!(
         result.0.map(|pair| pair.map(f64::to_bits)),
         [[1.0_f64, 0.0], [2.0, 0.0], [-0.0, 0.0]].map(|pair| pair.map(f64::to_bits))
@@ -377,18 +385,20 @@ fn opaque_word_state_keeps_both_virtual_overrides_and_second_call_failure() {
 fn deferred_native_scalar_read_keeps_prelude_and_failure_order() {
     let mut provider = StoredProvider::new(true);
     provider.system_center = true;
-    let actual = native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), || {
-        provider.events.borrow_mut().push("borrowed");
-        provider.raw().map(Some)
-    })
-    .unwrap();
+    let actual =
+        native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), true, || {
+            provider.events.borrow_mut().push("borrowed");
+            provider.raw().map(Some)
+        })
+        .unwrap();
     assert_eq!(
         *provider.events.borrow(),
         ["offsets", "entry", "borrowed", "tier"]
     );
     assert_eq!(provider.reads.get(), 1);
     provider.events.borrow_mut().clear();
-    let expected = native_state_word_parts(&provider, MERCURY, epoch(), Some(words())).unwrap();
+    let expected =
+        native_state_word_parts(&provider, MERCURY, epoch(), Some(words()), true).unwrap();
     assert_eq!(
         actual.0.map(|v| v.map(f64::to_bits)),
         expected.0.map(|v| v.map(f64::to_bits))
@@ -401,7 +411,7 @@ fn deferred_native_scalar_read_keeps_prelude_and_failure_order() {
     provider.reject_offsets = true;
     provider.events.borrow_mut().clear();
     assert!(matches!(
-        native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), || panic!(
+        native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), true, || panic!(
             "offset refusal precedes row evaluation"
         )),
         Err(Error::MathDomain { value: 17.0 })
@@ -410,17 +420,18 @@ fn deferred_native_scalar_read_keeps_prelude_and_failure_order() {
     provider.reject_offsets = false;
     provider.events.borrow_mut().clear();
     let expected = f64::from_bits(0xfff8_0000_0000_4321);
-    let error = native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), || {
-        provider.events.borrow_mut().push("borrowed");
-        Err(Error::NonFiniteArgument { value: expected })
-    })
-    .unwrap_err();
+    let error =
+        native_state_word_parts_from(&provider, MERCURY, epoch(), Some(words()), true, || {
+            provider.events.borrow_mut().push("borrowed");
+            Err(Error::NonFiniteArgument { value: expected })
+        })
+        .unwrap_err();
     assert!(
         matches!(error, Error::NonFiniteArgument { value } if value.to_bits() == expected.to_bits())
     );
     assert_eq!(*provider.events.borrow(), ["offsets", "entry", "borrowed"]);
     provider.events.borrow_mut().clear();
-    native_state_word_parts_from(&provider, MERCURY, epoch(), None, || {
+    native_state_word_parts_from(&provider, MERCURY, epoch(), None, true, || {
         panic!("unsupported Word route stays virtual")
     })
     .unwrap();

@@ -2009,8 +2009,9 @@ fn native_state_word_parts<P: NativeWordStateProvider>(
     body: i32,
     epoch: TwoPartEpoch,
     raw: Option<CartesianWordParts>,
+    scalar_succeeds: bool,
 ) -> Result<CartesianWordParts> {
-    native_state_word_parts_from(provider, body, epoch, raw, || {
+    native_state_word_parts_from(provider, body, epoch, raw, scalar_succeeds, || {
         provider.eval_raw_inline_two_part(body, epoch)
     })
 }
@@ -2027,11 +2028,14 @@ fn word_parts_are_finite(words: &CartesianWordParts) -> bool {
 /// The reader is called only after Word/offset/entry admission, and is never
 /// exposed to opaque providers. These three native constructors do not acquire
 /// another resource in their offset prelude; an override must revise this path.
+/// `scalar_succeeds` states that the scalar evaluation would return a finite
+/// state, so it may be left out where its value cancels.
 fn native_state_word_parts_from<P: NativeWordStateProvider>(
     provider: &P,
     body: i32,
     epoch: TwoPartEpoch,
     raw: Option<CartesianWordParts>,
+    scalar_succeeds: bool,
     read_inline: impl FnOnce() -> Result<Option<crate::leb::CartesianState>>,
 ) -> Result<CartesianWordParts> {
     let Some(raw) = raw else {
@@ -2044,7 +2048,10 @@ fn native_state_word_parts_from<P: NativeWordStateProvider>(
     let jd_tt = epoch.value();
     let offsets = provider.body_center_offsets(body, jd_tt)?;
     let entry = provider.serving_entry_snapshot_at(body, jd_tt)?;
-    if entry.coord_type == crate::leb::COORD_ICRS_BARY && word_parts_are_finite(&raw) {
+    if scalar_succeeds
+        && entry.coord_type == crate::leb::COORD_ICRS_BARY
+        && word_parts_are_finite(&raw)
+    {
         // This channel is stored on the body itself, so composition returns
         // the scalar state unchanged and its increment is exactly +0.0. Apply
         // that same increment (it normalizes the words and the sign of zero)

@@ -229,14 +229,21 @@ impl PositionalFile {
         Ok(())
     }
 
-    pub(super) fn read_exact(&self, offset: usize, mut output: &mut [u8]) -> Result<()> {
+    pub(super) fn read_exact(&self, offset: usize, output: &mut [u8]) -> Result<()> {
+        self.validate_identity()?;
+        self.read_unvalidated(offset, output)?;
+        self.validate_identity()
+    }
+
+    /// [`Self::read_exact`] for one of many small reads, whose caller validates
+    /// the identity of the file once after the last one.
+    pub(super) fn read_unvalidated(&self, offset: usize, mut output: &mut [u8]) -> Result<()> {
         if offset
             .checked_add(output.len())
             .is_none_or(|end| end > self.len())
         {
             return Err(corrupt("positional range", offset));
         }
-        self.validate_identity()?;
         let mut at = offset as u64;
         while !output.is_empty() {
             #[cfg(unix)]
@@ -264,7 +271,7 @@ impl PositionalFile {
                 Err(error) => return Err(io_error(&self.path, error)),
             }
         }
-        self.validate_identity()
+        Ok(())
     }
 
     pub(super) fn read_index(&mut self) -> Result<FileIndex> {

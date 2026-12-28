@@ -478,14 +478,18 @@ impl StateProvider for SingleLeb<'_> {
         body: i32,
         epoch: TwoPartEpoch,
     ) -> Result<CartesianWordParts> {
-        self.image
-            .evaluation()
-            .with_native_words(body, epoch, |raw, index, row| match row {
-                Some(coefficients) => native_state_word_parts_from(self, body, epoch, raw, || {
-                    index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
-                }),
-                None => native_state_word_parts(self, body, epoch, raw),
-            })
+        self.image.evaluation().with_native_words(
+            body,
+            epoch,
+            |raw, index, row, finite| match row {
+                Some(coefficients) => {
+                    native_state_word_parts_from(self, body, epoch, raw, finite, || {
+                        index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
+                    })
+                }
+                None => native_state_word_parts(self, body, epoch, raw, finite),
+            },
+        )
     }
 
     fn geometric_acceleration_tt(&self, body: i32, jd: f64) -> Result<Option<[f64; 3]>> {
@@ -596,11 +600,13 @@ impl StateProvider for CompositeIndex<'_> {
         body: i32,
         epoch: TwoPartEpoch,
     ) -> Result<CartesianWordParts> {
-        self.with_native_word_parts_two_part(body, epoch, |raw, index, row| match row {
-            Some(coefficients) => native_state_word_parts_from(self, body, epoch, raw, || {
-                index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
-            }),
-            None => native_state_word_parts(self, body, epoch, raw),
+        self.with_native_word_parts_two_part(body, epoch, |raw, index, row, finite| match row {
+            Some(coefficients) => {
+                native_state_word_parts_from(self, body, epoch, raw, finite, || {
+                    index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
+                })
+            }
+            None => native_state_word_parts(self, body, epoch, raw, finite),
         })
     }
 
@@ -718,11 +724,13 @@ impl StateProvider for TieredIndex<'_> {
         body: i32,
         epoch: TwoPartEpoch,
     ) -> Result<CartesianWordParts> {
-        self.with_native_word_parts_two_part(body, epoch, |raw, index, row| match row {
-            Some(coefficients) => native_state_word_parts_from(self, body, epoch, raw, || {
-                index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
-            }),
-            None => native_state_word_parts(self, body, epoch, raw),
+        self.with_native_word_parts_two_part(body, epoch, |raw, index, row, finite| match row {
+            Some(coefficients) => {
+                native_state_word_parts_from(self, body, epoch, raw, finite, || {
+                    index.eval_borrowed_state_inline_two_part(body, epoch, coefficients)
+                })
+            }
+            None => native_state_word_parts(self, body, epoch, raw, finite),
         })
     }
 
@@ -4103,8 +4111,10 @@ fn true_ecliptic_vector_at(tt: f64, tdb: f64, relative: [f64; 3]) -> Result<[f64
 fn true_ecliptic_frame_at(tt: f64, tdb: f64) -> Result<[[f64; 3]; 3]> {
     let key = [tt.to_bits(), tdb.to_bits()];
     let reusable = tt.is_finite() && tdb.is_finite();
-    if reusable && let Some(frame) = crate::pure_cache::ecliptic_of_date(key) {
-        return Ok(frame);
+    if reusable {
+        if let Some(frame) = crate::pure_cache::ecliptic_of_date(key) {
+            return Ok(frame);
+        }
     }
     let frame = evaluate_true_ecliptic_frame(tt, tdb)?;
     if reusable {
