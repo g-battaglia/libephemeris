@@ -14,9 +14,12 @@
   or a session with a single-use Delta T keeps its complete call sequence.
 - Add `LebFile::frames_fit_limits()`, which reports whether an indexed file can
   serve all of its stored rows, frames and directories within its limits.
-- Add `LebFile::is_published_data()` and `known_published_data()`, which tell
-  whether an image is one of the published LEB2 files, and
+- Add `LebFile::serves_every_read()`, which tells whether no read of an image can
+  fail: a published LEB2 file with limits at least as wide as the defaults. Add
   `trace::records_operations()`, which tells whether calls are being recorded.
+- Leave out the reads of an eclipse, occultation or heliacal search only when the
+  files serve every read. A damaged, unpublished or tightly limited file runs the
+  complete search, so an unreadable frame is reported as before.
 - Add `config::inspect_available_data()`, which looks at the selected data without
   reporting an unreadable optional LEB; every calculation still reports it.
 - Do not deliver a data warning again from inside its own delivery, so a logger

@@ -39,6 +39,8 @@ struct StoredSearch<'a> {
     model: Box<dyn HeliacalOpticalModel>,
     /// UT days between two instants at which every kind of read succeeded.
     served: Option<[f64; 2]>,
+    /// Whether the files serve every read between two served instants.
+    files_are_complete: bool,
     /// Latest places by body and UT bits.
     places: RefCell<Recent<(i32, u64), [f64; 6], 4>>,
     /// Latest photometry of the searched body by UT bits.
@@ -77,6 +79,12 @@ const NOT_VISIBLE_MARGIN: f64 = -99.0;
 
 /// Error allowed for [`approximate_sun_altitude`], ten times its real one.
 const SUN_ALTITUDE_ERROR_DEG: f64 = 0.25;
+
+/// Fewer reads than the shortest complete visibility search.
+const SEARCH_READS: usize = 500;
+
+/// Fewer reads than one complete visibility window.
+const WINDOW_READS: usize = 300;
 
 /// Solar altitude without refraction from the mean orbit, in degrees.
 ///
@@ -454,6 +462,7 @@ impl Session {
         // same. Real reads at both ends show that those samples are served.
         let half_window = native_heliacal::WINDOW_HALF_DAYS;
         let daylight_known = flags & crate::constants::HELFLAG_VISLIM_DARK == 0
+            && crate::events::files_serve_every_read(self.ctx.leb_files(), body, WINDOW_READS)
             && margin(hit - half_window).is_ok()
             && margin(hit + half_window).is_ok();
         native_heliacal::visibility_window(hit, |t| {
@@ -925,6 +934,11 @@ impl<'a> StoredSearch<'a> {
             catalog: catalog(body)?,
             model: optical_model(jd, site, atmo, optics)?,
             served: None,
+            files_are_complete: crate::events::files_serve_every_read(
+                session.ctx.leb_files(),
+                body,
+                SEARCH_READS,
+            ),
             places: RefCell::new(Recent::new()),
             photometry: RefCell::new(Recent::new()),
         })
@@ -1153,9 +1167,12 @@ impl HeliacalAcquisition for StoredSearch<'_> {
     }
     /// Read everything a sample may need before the first and after the last day.
     ///
-    /// A stored body is served over one interval, so reads between two served
+    /// Complete files serve a body over one interval, so reads between two served
     /// instants cannot fail and finite geometry gives a finite margin.
     fn serves_whole_batch(&mut self, days: &[f64], morning: bool) -> Result<bool, Error> {
+        if !self.files_are_complete {
+            return Ok(false);
+        }
         let first = days.iter().copied().fold(f64::INFINITY, f64::min) - 3.0;
         let last = days.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 4.0;
         if self

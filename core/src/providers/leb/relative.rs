@@ -867,6 +867,7 @@ mod tests {
                 index,
                 cache: Arc::new(LebChunkCache::with_image_byte_budget(0)),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         };
         for format in [LebFormat::Leb2V1, LebFormat::Leb2V2] {

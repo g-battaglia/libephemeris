@@ -9,7 +9,7 @@ use libephemeris_core::{
     erfa,
     errors::Error,
     events::*,
-    leb::{CompositeIndex, FileIndex, IndexedLimits, LebFile},
+    leb::{CompositeIndex, FileIndex, IndexedLimits, LebFile, LebReadPolicy},
     positions::*,
     time::DeltaTModel,
     trace,
@@ -556,18 +556,75 @@ fn a_supplied_relative_velocity_is_requested_and_can_refuse() {
 }
 
 #[test]
-fn only_published_bytes_are_recognized() {
+fn only_published_files_within_their_limits_serve_every_read() {
+    let open = |limits| LebFile::open_indexed(&leb_path(), limits).unwrap();
+    let default = IndexedLimits::default();
     #[cfg(feature = "bundled-data")]
     {
         let bundled = libephemeris_core::leb::bundled_base_core().unwrap();
-        assert_eq!(bundled.known_published_data(), Some(true));
+        assert!(bundled.serves_every_read(0));
     }
-    let indexed = LebFile::open_indexed(&leb_path(), IndexedLimits::default()).unwrap();
-    assert_eq!(indexed.known_published_data(), None);
-    assert!(indexed.is_published_data().unwrap());
-    assert_eq!(indexed.known_published_data(), Some(true));
+    // The file is hashed once its callers asked for more work than that.
+    let indexed = open(default);
+    let enough = indexed.len() / (32 * 1024);
+    assert!(!indexed.serves_every_read(enough - 1));
+    assert!(indexed.serves_every_read(1));
+    assert!(indexed.serves_every_read(0));
     let other = LebFile::from_bytes("base_core.leb2".into(), mercury_image(15, None)).unwrap();
-    assert!(!other.is_published_data().unwrap());
+    assert!(!other.serves_every_read(usize::MAX));
+    // The size of the cache cannot refuse a read, every other limit can.
+    let limited = |change: fn(&mut IndexedLimits)| {
+        let mut limits = default;
+        change(&mut limits);
+        open(limits).serves_every_read(usize::MAX)
+    };
+    assert!(limited(|limits| limits.cache_bytes = 0));
+    assert!(limited(|limits| limits.compressed_bytes *= 2));
+    assert!(!limited(|limits| limits.metadata_bytes -= 1));
+    assert!(!limited(|limits| limits.working_bytes -= 1));
+    assert!(!limited(|limits| limits.compressed_bytes = 64_900));
+    assert!(!limited(|limits| limits.frame_bytes -= 1));
+    assert!(!limited(|limits| limits.window_log_max -= 1));
+}
+
+/// This search needs a frame that the limit refuses. Leaving out its reads would
+/// report the end of the data instead.
+#[test]
+fn an_eclipse_search_reports_a_frame_above_the_limits() {
+    let limited = |limits| {
+        let mut context = EphemerisContext::new().with_mode(ProviderMode::SealedLeb);
+        context.set_leb_file(Some(leb_path()));
+        context
+            .set_leb_read_policy(Some(LebReadPolicy::Indexed(limits)))
+            .unwrap();
+        let session = Runtime::from_context(context).session().unwrap();
+        session
+            .lun_eclipse_when_loc(2_506_331.5, [12.5, 41.9, 50.0], 0, false)
+            .unwrap_err()
+    };
+    let default = IndexedLimits::default();
+    let complete = limited(default);
+    assert!(
+        matches!(
+            complete.primary_error(),
+            Error::EclipseSearchExhausted { .. }
+        ),
+        "{complete:?}"
+    );
+    let refused = limited(IndexedLimits {
+        compressed_bytes: 64_900,
+        ..default
+    });
+    assert!(
+        matches!(
+            refused.primary_error(),
+            Error::ResourceLimit {
+                required: 85_694,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
 }
 
 #[test]

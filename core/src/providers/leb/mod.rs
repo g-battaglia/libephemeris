@@ -785,6 +785,8 @@ struct LebImage {
     index: FileIndex,
     cache: Arc<LebChunkCache>,
     sha256: std::sync::OnceLock<String>,
+    /// Reads that callers of [`LebFile::serves_every_read`] would like to omit.
+    requested_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for LebImage {

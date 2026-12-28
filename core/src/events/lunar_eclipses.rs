@@ -1425,7 +1425,7 @@ where
             deltat_at,
             calc_flags,
             reads_only_maximum: false,
-            native_clock: false,
+            native_sources: false,
             places: PlaceMemo::default(),
         })
     }
@@ -1437,17 +1437,23 @@ where
         self
     }
 
-    /// Declare the clock that `deltat_at` reads, so a search may omit the
-    /// requests whose values it does not use.
-    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
-        self.native_clock = clock.repeats_exactly();
+    /// Declare the clock that `deltat_at` reads and the files behind the
+    /// positions, so a search may omit the requests whose values it does not use.
+    pub(crate) fn with_native_sources(
+        mut self,
+        clock: &crate::time::DeltaTConfig<'_>,
+        files: &[crate::leb::LebFile],
+        complete_reads: usize,
+    ) -> Self {
+        self.native_sources = clock.repeats_exactly()
+            && crate::events::files_serve_every_read(files, crate::constants::MOON, complete_reads);
         self
     }
 
-    /// Whether positions, nutation and clock are all native, so an omitted
-    /// request could neither fail differently nor be observed.
+    /// Whether positions, nutation and clock are all native and certain to be
+    /// served, so an omitted request could neither fail nor be observed.
     fn requests_can_be_omitted(&self) -> bool {
-        self.native_clock && self.serving.repeated_requests_are_identical()
+        self.native_sources && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.
@@ -1926,22 +1932,28 @@ where
             lon_deg_east,
             lat_deg,
             alt_m,
-            native_clock: false,
+            native_sources: false,
             places: PlaceMemo::default(),
         })
     }
 
-    /// Declare the clock that `deltat_at` reads, so a search may omit the
-    /// requests whose values it does not use.
-    pub(crate) fn with_native_clock(mut self, clock: &crate::time::DeltaTConfig<'_>) -> Self {
-        self.native_clock = clock.repeats_exactly();
+    /// Declare the clock that `deltat_at` reads and the files behind the
+    /// positions, so a search may omit the requests whose values it does not use.
+    pub(crate) fn with_native_sources(
+        mut self,
+        clock: &crate::time::DeltaTConfig<'_>,
+        files: &[crate::leb::LebFile],
+        complete_reads: usize,
+    ) -> Self {
+        self.native_sources = clock.repeats_exactly()
+            && crate::events::files_serve_every_read(files, crate::constants::MOON, complete_reads);
         self
     }
 
-    /// Whether positions, nutation and clock are all native, so an omitted
-    /// request could neither fail differently nor be observed.
+    /// Whether positions, nutation and clock are all native and certain to be
+    /// served, so an omitted request could neither fail nor be observed.
     fn requests_can_be_omitted(&self) -> bool {
-        self.native_clock && self.serving.repeated_requests_are_identical()
+        self.native_sources && self.serving.repeated_requests_are_identical()
     }
 
     /// Bound sealed serving pair.

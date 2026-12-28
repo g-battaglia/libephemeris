@@ -2533,7 +2533,7 @@ mod tests {
 
     #[test]
     fn retained_rotation_keeps_every_word_and_polar_motion_stays_separate() {
-        let (tt, ut) = (8766.246_364_593_5, 8766.245_565_874);
+        let (tt, ut) = (8_766.246_364_593_5, 8_766.245_565_874);
         let direct = c2t06a_uncached(tt, ut, 0.0, 0.0);
         let bits = |matrix: [[f64; 3]; 3]| matrix.map(|row| row.map(f64::to_bits));
         for _ in 0..2 {

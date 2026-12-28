@@ -95,7 +95,11 @@ impl Session {
                     flags,
                     body,
                 )?
-                .with_native_clock(stack.delta_cfg);
+                .with_native_sources(
+                    stack.delta_cfg,
+                    self.ctx.leb_files(),
+                    crate::events::EVENT_READS,
+                );
                 bound.lun_occult_where_at_ut(stack.nutation_at, jd)
             })?
         } else {

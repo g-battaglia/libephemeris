@@ -797,6 +797,32 @@ pub const GOLDEN_SECTION_ITERATIONS: usize = 60;
 pub const SOLAR_MAXIMUM_SEARCH_RANGE_DAYS: f64 = 0.125;
 /// Solar gamma-minimum convergence, days.
 pub const SOLAR_MAXIMUM_TOLERANCE_DAYS: f64 = 1e-8;
+/// Whether files certainly serve every read of an event of `body`, which may
+/// then leave out the reads whose values it does not need.
+///
+/// Every file holding the Sun, the Moon, a planet or `body` must qualify; the
+/// other ones are never read. See [`crate::leb::LebFile::serves_every_read`].
+pub(crate) fn files_serve_every_read(
+    files: &[crate::leb::LebFile],
+    body: i32,
+    requested_reads: usize,
+) -> bool {
+    use crate::constants::{EARTH, PLUTO, SUN};
+    files.iter().all(|file| {
+        file.index().is_ok_and(|index| {
+            let is_read = (SUN..=PLUTO)
+                .chain([EARTH, body])
+                .any(|id| index.has_body(id));
+            !is_read || file.serves_every_read(requested_reads)
+        })
+    })
+}
+/// Reads that omission certainly saves in one eclipse or occultation request.
+/// A file is hashed after the time already saved exceeds that of its hash, so
+/// the few requests of a short process are never slower.
+pub(crate) const EVENT_READS: usize = 15;
+/// The same for a local search, which tries many eclipses.
+pub(crate) const LOCAL_SEARCH_READS: usize = 500;
 /// Generic golden-section convergence quoted for `_golden_min`
 pub const GOLDEN_MIN_TOLERANCE_DAYS: f64 = 1e-7;
 /// Lunar selenocentric-depth search half-window, days.
@@ -1472,8 +1498,8 @@ where
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     body: OccultBodyLeg,
-    /// The bound clock is native and repeats exactly.
-    native_clock: bool,
+    /// The bound clock repeats exactly and the bound files serve every read.
+    native_sources: bool,
     places: PlaceMemo,
 }
 
@@ -2153,8 +2179,8 @@ pub struct SealedSolarGlobalServing<'a, P> {
     offset_lo_deg: f64,
     offset_hi_deg: f64,
     reads_only_maximum: bool,
-    /// The bound clock is native and repeats exactly.
-    native_clock: bool,
+    /// The bound clock repeats exactly and the bound files serve every read.
+    native_sources: bool,
     places: PlaceMemo,
 }
 
@@ -2178,8 +2204,8 @@ pub struct SealedLunarGlobalServing<'a, P> {
     deltat_at: &'a dyn Fn(f64) -> Result<f64>,
     calc_flags: i32,
     reads_only_maximum: bool,
-    /// The bound clock is native and repeats exactly.
-    native_clock: bool,
+    /// The bound clock repeats exactly and the bound files serve every read.
+    native_sources: bool,
     places: PlaceMemo,
 }
 
@@ -2206,8 +2232,8 @@ pub struct SealedSolarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
-    /// The bound clock is native and repeats exactly.
-    native_clock: bool,
+    /// The bound clock repeats exactly and the bound files serve every read.
+    native_sources: bool,
     /// Set while the local search reads only the maximum of a global candidate.
     reads_only_maximum: std::cell::Cell<bool>,
     places: PlaceMemo,
@@ -2236,8 +2262,8 @@ pub struct SealedLunarLocalServing<'a, P> {
     lon_deg_east: f64,
     lat_deg: f64,
     alt_m: f64,
-    /// The bound clock is native and repeats exactly.
-    native_clock: bool,
+    /// The bound clock repeats exactly and the bound files serve every read.
+    native_sources: bool,
     places: PlaceMemo,
 }
 

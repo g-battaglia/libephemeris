@@ -67,7 +67,11 @@ impl Session {
             return self.with_serving_stack(|stack| {
                 let dt = |ut| crate::time::deltat_with_config(ut, stack.delta_cfg);
                 let bound = solar::SealedSolarGlobalServing::try_new(stack.serving, &dt, flags)?
-                    .with_native_clock(stack.delta_cfg);
+                    .with_native_sources(
+                        stack.delta_cfg,
+                        self.ctx.leb_files(),
+                        crate::events::EVENT_READS,
+                    );
                 match (slot, before) {
                     (0, true) => solar::sol_contact_c1_sealed(&bound, jd_max),
                     (0, false) => solar::sol_contact_c4_sealed(&bound, jd_max),

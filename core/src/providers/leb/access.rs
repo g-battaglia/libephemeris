@@ -60,6 +60,18 @@ impl IndexedLimits {
             .and_then(|bytes| bytes.checked_add(self.cache_bytes))
             .is_some_and(|bytes| bytes <= self.working_bytes)
     }
+
+    /// Whether each read of a published file fits: the defaults admit them all.
+    /// The cache only decides what is kept, so any size of it qualifies.
+    pub(super) fn admit_published_files(&self) -> bool {
+        let default = Self::default();
+        self.metadata_bytes >= default.metadata_bytes
+            && self.working_bytes >= default.working_bytes
+            && self.compressed_bytes >= default.compressed_bytes
+            && self.frame_bytes >= default.frame_bytes
+            && self.window_log_max >= default.window_log_max
+            && self.fits_retained_and_decoding()
+    }
 }
 
 impl IndexedLimits {

@@ -1981,6 +1981,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2017,6 +2018,7 @@ impl LebFile {
                 index,
                 cache,
                 sha256: std::sync::OnceLock::from(expected.to_owned()),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2037,6 +2039,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::from(storage::medium_snapshot_digest().to_owned()),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2057,6 +2060,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2079,6 +2083,7 @@ impl LebFile {
                 index,
                 cache: Arc::new(LebChunkCache::with_contiguous_window_byte_budget(max_bytes)),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2122,31 +2127,43 @@ impl LebFile {
             .as_str())
     }
 
-    /// Whether this image is, byte for byte, one of the published LEB2 files.
+    /// Whether every read inside the coverage of a body is certain to succeed.
     ///
-    /// Published files are complete: inside the coverage of a body every read
-    /// succeeds. The first call of an image hashes it completely, as
-    /// [`Self::sha256`] does; [`Self::known_published_data`] never does.
+    /// A caller may then leave out a read whose value it does not need. This
+    /// holds for an image that is, byte for byte, a published LEB2 file and
+    /// whose reader has limits at least as wide as the defaults, which admit
+    /// all of those files. Any other image may hold a frame that cannot be
+    /// decoded, or that its limits refuse.
     ///
-    /// # Errors
-    ///
-    /// The failures of [`Self::sha256`].
-    pub fn is_published_data(&self) -> Result<bool> {
-        if let Some(published) = self.known_published_data() {
-            return Ok(published);
+    /// `requested_reads` is the number of reads of the complete calculation.
+    /// An image that was not hashed yet is hashed only once its callers asked
+    /// for more work than that; until then the answer is `false`. The bundled
+    /// image and hashed ones answer at once, and a failed hash is a `false`.
+    pub fn serves_every_read(&self, requested_reads: usize) -> bool {
+        /// File bytes that are hashed in less time than one complete read.
+        const HASHED_BYTES_PER_READ: usize = 32 * 1024;
+        let Some(image) = &self.image else {
+            return false;
+        };
+        let admitted = match image.bytes.source() {
+            LebSource::Slice(_) => true,
+            LebSource::Positional(file) => file.limits.admit_published_files(),
+        };
+        if !admitted || self.format().ok() != Some(LebFormat::Leb2V2) {
+            return false;
         }
-        self.sha256().map(crate::download::is_published_leb_digest)
-    }
-
-    /// [`Self::is_published_data`] when the digest is already known, without
-    /// reading the file. The bundled image is always known, and so is a LEB1
-    /// file, because only LEB2 files are published.
-    pub fn known_published_data(&self) -> Option<bool> {
-        if self.format().is_ok_and(|format| format == LebFormat::Leb1) {
-            return Some(false);
+        if image.sha256.get().is_none() {
+            let enough = image.bytes.source().len() / HASHED_BYTES_PER_READ;
+            let requested = requested_reads.min(enough);
+            let before = image
+                .requested_reads
+                .fetch_add(requested, std::sync::atomic::Ordering::Relaxed);
+            if before.saturating_add(requested) < enough {
+                return false;
+            }
         }
-        let digest = self.image.as_ref()?.sha256.get()?;
-        Some(crate::download::is_published_leb_digest(digest))
+        self.sha256()
+            .is_ok_and(crate::download::is_published_leb_digest)
     }
 
     /// Borrow the cache paired with this immutable image. Kept crate-local so
@@ -2254,6 +2271,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2314,6 +2332,7 @@ impl LebFile {
                 index,
                 cache,
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
