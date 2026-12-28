@@ -693,6 +693,7 @@ fn bounded_mul_add(a: f64, b: f64, c: f64) -> f64 {
 /// quarter-turn count stays far below 2^20 and both partial products are exact.
 /// Polynomials are the fdlibm kernels on a quarter turn around zero
 /// (Sun Microsystems, 1993). No branch or call prevents vectorisation.
+#[allow(clippy::excessive_precision)] // The published digits of the kernels.
 #[inline(always)]
 fn bounded_sincos(argument: f64) -> (f64, f64) {
     /// Adding this leaves the nearest integer in the low bits of the word.
@@ -774,6 +775,7 @@ fn bounded_sincos_block<const EPOCHS: usize>(
 /// rounding to binary32 is far inside the unused part of [`TERM_MARGIN`].
 /// `amplitudes` give the sum of a row's absolute coefficients at the domain end.
 const fn lunisolar_margins() -> [[f32; 2]; NUT_LS_ROWS.len()] {
+    #[allow(clippy::large_const_arrays)] // Read by constant evaluation only.
     const ROWS: [([i8; 5], [f64; 6]); NUT_LS_ROWS.len()] = NUT_LS_ROWS;
     let mut margins = [[0.0; 2]; NUT_LS_ROWS.len()];
     let mut index = 0;
@@ -790,6 +792,7 @@ const fn lunisolar_margins() -> [[f32; 2]; NUT_LS_ROWS.len()] {
 
 /// [`lunisolar_margins`] of the planetary rows, which have no secular part.
 const fn planetary_margins() -> [[f32; 2]; NUT_PL_ROWS.len()] {
+    #[allow(clippy::large_const_arrays)] // Read by constant evaluation only.
     const ROWS: [([i8; 13], [f64; 4]); NUT_PL_ROWS.len()] = NUT_PL_ROWS;
     let mut margins = [[0.0; 2]; NUT_PL_ROWS.len()];
     let mut index = 0;

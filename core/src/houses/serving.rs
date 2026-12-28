@@ -432,6 +432,7 @@ pub(crate) fn houses_jd_via_model_clock(
 }
 
 /// Shared geometry after the selected epoch/clock admission policy.
+#[allow(clippy::too_many_arguments)]
 fn houses_jd_with_epoch_policy(
     tjdut: f64,
     lat_deg: f64,
