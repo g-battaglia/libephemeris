@@ -396,6 +396,19 @@ impl<'a> LebSource<'a> {
         Ok(())
     }
 
+    /// Whether the working budget refused this decode only because other words
+    /// were live. Every other limit refuses the same decode again.
+    pub(super) fn refused_for_live_words(self, error: &Error, frame: u64, compressed: u64) -> bool {
+        let Self::Positional(file) = self else {
+            return false;
+        };
+        matches!(error, Error::ResourceLimit { resource, .. } if *resource == resources::WORKING)
+            && file
+                .limits
+                .decode_bytes(frame, compressed)
+                .is_ok_and(|bytes| bytes <= file.limits.working_bytes)
+    }
+
     /// Reserve scratch before reading compressed bytes. Four frame capacities
     /// cover decoded/shuffled/reordered/word buffers; the gate permits one
     /// decoder window per shared store. Only final word capacity remains leased.

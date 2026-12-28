@@ -424,3 +424,30 @@ fn frames_need_a_second_use_and_replace_only_frames_idle_for_longer() {
     inner.next_access();
     assert!(inner.admits_frame((1, 4), 48));
 }
+
+/// Readers queued in one allocation domain must not use up the decode permits.
+#[test]
+fn a_busy_domain_does_not_stop_an_independent_image() {
+    let path = std::env::temp_dir().join(format!("leb-two-domains-{}", std::process::id()));
+    std::fs::write(&path, image(4, 3, 3, &[0; 4 * 4 * 3])).unwrap();
+    let open = || LebFile::open_indexed(&path, IndexedLimits::default()).unwrap();
+    let (busy, independent) = (open(), open());
+    std::fs::remove_file(&path).unwrap();
+    let access::LebSource::Positional(positional) = busy.source().unwrap() else {
+        unreachable!("opened by blocks")
+    };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let gate = positional.resources.decode_gate.lock().unwrap();
+        // More readers than permits, all missing the same empty cache.
+        for _ in 0..8 {
+            scope.spawn(|| busy.eval_body_any(0, 0.5).unwrap());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        scope.spawn(|| sender.send(independent.eval_body_any(0, 0.5).is_ok()));
+        let served = receiver.recv_timeout(std::time::Duration::from_secs(20));
+        // Release the queue before a failure could leave the scope waiting.
+        drop(gate);
+        assert_eq!(served, Ok(true));
+    });
+}

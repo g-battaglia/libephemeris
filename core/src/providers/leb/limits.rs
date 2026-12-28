@@ -17,7 +17,7 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
     let (mut directories, mut largest_encoded) = (0_usize, 0_usize);
     for entry in &index.bodies {
         let fits = match index.header.format {
-            LebFormat::Leb1 => row_fits(file, entry.degree, entry.components),
+            LebFormat::Leb1 => row_fits(file, entry.degree, entry.components)?,
             LebFormat::Leb2V1 => frame_fits(
                 file,
                 entry.data_offset,
@@ -47,8 +47,10 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
         }
     }
     match index.nutation_table(source) {
-        Ok((_, nutation)) if !row_fits(file, nutation.degree, nutation.components) => {
-            return Ok(false);
+        Ok((_, nutation)) => {
+            if !row_fits(file, nutation.degree, nutation.components)? {
+                return Ok(false);
+            }
         }
         Err(error @ Error::ResourceLimit { .. }) => return Err(error),
         // An absent or malformed table fails the same way with every reader.
@@ -74,16 +76,29 @@ pub(super) fn reads_fit(index: &FileIndex, file: &PositionalFile) -> Result<bool
 }
 
 /// Uncompressed row: one range, copied once into coefficient words.
-fn row_fits(file: &PositionalFile, degree: u32, components: u32) -> bool {
+fn row_fits(file: &PositionalFile, degree: u32, components: u32) -> Result<bool> {
     let bytes = (u64::from(degree) + 1)
         .checked_mul(u64::from(components))
-        .and_then(|words| words.checked_mul(8));
-    bytes.is_some_and(|bytes| {
-        bytes <= file.limits.frame_bytes.min(file.limits.compressed_bytes) as u64
-            && bytes
-                .checked_mul(2)
-                .is_some_and(|working| working <= file.limits.working_bytes as u64)
-    })
+        .and_then(|words| words.checked_mul(8))
+        .and_then(|bytes| usize::try_from(bytes).ok());
+    let Some(bytes) = bytes else {
+        return Ok(false);
+    };
+    if bytes > file.limits.frame_bytes.min(file.limits.compressed_bytes) {
+        return Ok(false);
+    }
+    workspace_fits(file, bytes.saturating_mul(2))?;
+    Ok(true)
+}
+
+/// A reservation for one decode, next to all the words that the cache may
+/// retain: they stay live, and use the same budget, until they are evicted.
+fn workspace_fits(file: &PositionalFile, bytes: usize) -> Result<()> {
+    limit(
+        "LEB decode workspace",
+        bytes.saturating_add(file.limits.cache_bytes),
+        file.limits.working_bytes,
+    )
 }
 
 /// Compressed frame, with the reservations of its decode and its own header.
@@ -92,11 +107,7 @@ fn frame_fits(file: &PositionalFile, offset: u64, compressed: u64, decoded: u64)
     if decoded > limits.frame_bytes as u64 || compressed > limits.compressed_bytes as u64 {
         return Ok(false);
     }
-    limit(
-        "LEB decode workspace",
-        limits.decode_bytes(decoded, compressed)?,
-        limits.working_bytes,
-    )?;
+    workspace_fits(file, limits.decode_bytes(decoded, compressed)?)?;
     let mut start = [0; ZSTD_START_BYTES];
     let start = &mut start[..compressed.min(ZSTD_START_BYTES as u64) as usize];
     read(file, offset, start)?;

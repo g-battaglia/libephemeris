@@ -128,6 +128,16 @@ impl Session {
                 .repeats_exactly()
     }
 
+    /// Whether positions come only from LEB files that serve every read.
+    ///
+    /// An SPK kernel may have a gap between two instants that it serves, also
+    /// when it only corrects the centre of a planet in `Auto` mode.
+    fn stored_files_serve_every_read(&self, body: i32, requested_reads: usize) -> bool {
+        self.heliacal_uses_stored()
+            && self.ctx.spk_registry().is_empty()
+            && crate::events::files_serve_every_read(self.ctx.leb_files(), body, requested_reads)
+    }
+
     /// [`approximate_sun_altitude`] where the configured clock agrees with it.
     ///
     /// The estimate places the Sun at the UT epoch, so it holds only while
@@ -478,7 +488,7 @@ impl Session {
         let half_window = native_heliacal::WINDOW_HALF_DAYS;
         let daylight_known = flags & crate::constants::HELFLAG_VISLIM_DARK == 0
             && self.reads_have_no_effect()
-            && crate::events::files_serve_every_read(self.ctx.leb_files(), body, WINDOW_READS)
+            && self.stored_files_serve_every_read(body, WINDOW_READS)
             && margin(hit - half_window).is_ok()
             && margin(hit + half_window).is_ok();
         native_heliacal::visibility_window(hit, |t| {
@@ -952,12 +962,7 @@ impl<'a> StoredSearch<'a> {
             model: optical_model(jd, site, atmo, optics)?,
             served: None,
             may_reuse,
-            may_omit: may_reuse
-                && crate::events::files_serve_every_read(
-                    session.ctx.leb_files(),
-                    body,
-                    SEARCH_READS,
-                ),
+            may_omit: may_reuse && session.stored_files_serve_every_read(body, SEARCH_READS),
             places: RefCell::new(Recent::new()),
             photometry: RefCell::new(Recent::new()),
         })
@@ -1917,6 +1922,39 @@ mod tests {
         assert!(stays_on_wrong_side(MOON, 90.0, true));
         assert!(!stays_on_wrong_side(MOON, 90.0, false));
         assert!(stays_on_wrong_side(crate::constants::VENUS, 30.0, true));
+    }
+    #[test]
+    #[cfg(feature = "bundled-data")]
+    fn only_certified_files_without_kernels_let_a_search_leave_out_reads() {
+        use crate::context::EphemerisContext;
+        let answer = |context: EphemerisContext| {
+            crate::config::Runtime::from_context(context)
+                .session()
+                .unwrap()
+                .stored_files_serve_every_read(crate::constants::VENUS, usize::MAX)
+        };
+        let with_file = |mode: ProviderMode| {
+            let mut context = EphemerisContext::new().with_mode(mode);
+            context.attach_leb_file(crate::leb::bundled_base_core().unwrap());
+            context
+        };
+        assert!(answer(with_file(ProviderMode::SealedLeb)));
+        assert!(answer(with_file(ProviderMode::Auto)));
+        // Positions of these come from kernels, which may have a gap.
+        assert!(!answer(with_file(ProviderMode::NativeJpl)));
+        let mut corrected = with_file(ProviderMode::Auto);
+        corrected
+            .spk_registry_mut()
+            .register_image("kernel", crate::spk::moon_test_kernel_bytes())
+            .unwrap();
+        assert!(!answer(corrected));
+        // No file at all proves nothing.
+        let files: [crate::leb::LebFile; 0] = [];
+        assert!(!crate::events::files_serve_every_read(
+            &files,
+            crate::constants::VENUS,
+            usize::MAX
+        ));
     }
     #[test]
     fn approximate_sun_is_close_and_limited_to_its_era() {

@@ -1682,6 +1682,8 @@ pub struct SealedServing<'a, P> {
     nutation_at: &'a dyn Fn(f64) -> Result<(f64, f64)>,
     // Only a feed bound to this producer may use its stored nutation derivative.
     stored_nutation_feed: bool,
+    // Named only by the native stacks, for callers that may leave out reads.
+    stored_files: Option<serving::StoredFiles<'a>>,
     // Keep opaque anchors, legacy providers and differentiable series distinct.
     rate_policy: serving::RatePolicy,
     // Private native Session capability, never enabled by public constructors.

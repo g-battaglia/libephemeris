@@ -282,6 +282,12 @@ impl ChunkCacheInner {
     }
 }
 
+/// Resources of an indexed image, with its gate held for one decode.
+type DecodeDomain<'a> = (
+    &'a Arc<IndexedResources>,
+    MutexGuard<'a, Vec<std::sync::Weak<LebChunkCache>>>,
+);
+
 impl LebChunkCache {
     /// Register a positional cache with the other images sharing its byte budget.
     pub(super) fn with_indexed_resources(resources: Arc<IndexedResources>) -> Arc<Self> {
@@ -422,6 +428,9 @@ impl LebChunkCache {
         if let Some(found) = retained() {
             return Ok(found);
         }
+        // Wait for the domain first: a permit held in that queue would keep an
+        // independent image from decoding.
+        let domain = self.lock_domain();
         let _permit = decode_permits::acquire();
         // The thread waited for may have decoded this very chunk.
         if let Some(found) = retained() {
@@ -438,8 +447,20 @@ impl LebChunkCache {
             starts[0]
         };
         let key = first.map_or(frame, rows);
-        let storage = self.get_or_decode_storage(key, Some(index), || decode(first))?;
+        let storage = self.decode_and_retain(key, Some(index), domain, || decode(first))?;
         Ok((storage, first.unwrap_or(0)))
+    }
+
+    /// Admit one decode at a time in the allocation domain of an indexed image.
+    /// Raw slice caches have none and keep their independent parallel decodes.
+    fn lock_domain(&self) -> Option<DecodeDomain<'_>> {
+        self.resources.as_ref().map(|resources| {
+            let peers = resources
+                .decode_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (resources, peers)
+        })
     }
 
     pub(super) fn word_image_identity(&self) -> Option<std::num::NonZeroU64> {
@@ -634,22 +655,26 @@ impl LebChunkCache {
                 return Ok(hit);
             }
         }
-        // No coefficient-table lock is held while waiting or decoding. Raw
-        // slice caches retain their independent parallel decode behavior.
-        let domain = self.resources.as_ref().map(|resources| {
-            let peers = resources
-                .decode_gate
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            (resources, peers)
-        });
-        if self.resources.is_some() {
+        // No coefficient-table lock is held while waiting or decoding.
+        let domain = self.lock_domain();
+        if domain.is_some() {
             if let Some(hit) = self.hit(&key) {
                 if index.is_some() || matches!(hit, CachedStorage::Dense(_)) {
                     return Ok(hit);
                 }
             }
         }
+        self.decode_and_retain(key, index, domain, decode)
+    }
+
+    /// Decode a missed key inside its admitted `domain`, then publish it.
+    fn decode_and_retain(
+        &self,
+        key: CacheKey,
+        index: Option<&FileIndex>,
+        domain: Option<DecodeDomain<'_>>,
+        decode: impl FnOnce() -> Result<CachedStorage>,
+    ) -> Result<CachedStorage> {
         {
             let mut inner = self.lock_inner();
             inner.misses = inner.misses.saturating_add(1);
@@ -1802,8 +1827,17 @@ impl FileIndex {
                             row_memo::keep(row_key, row);
                             return consume(row);
                         }
-                        // Retention is optional: give it up before refusing.
-                        Err(Error::ResourceLimit { .. }) => memo.clear(),
+                        // Retention is optional: give it up before refusing a
+                        // decode that fits once the retained words are gone.
+                        Err(error)
+                            if bytes.refused_for_live_words(
+                                &error,
+                                chunk.uncompressed_size,
+                                chunk.compressed_size(),
+                            ) =>
+                        {
+                            memo.clear();
+                        }
                         Err(error) => return Err(error),
                     }
                 }

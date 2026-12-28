@@ -801,21 +801,25 @@ pub const SOLAR_MAXIMUM_TOLERANCE_DAYS: f64 = 1e-8;
 /// then leave out the reads whose values it does not need.
 ///
 /// Every file holding the Sun, the Moon, a planet or `body` must qualify; the
-/// other ones are never read. See [`crate::leb::LebFile::serves_every_read`].
+/// other ones are never read. Without any such file the positions come from
+/// another source, which this does not judge.
+/// See [`crate::leb::LebFile::serves_every_read`].
 pub(crate) fn files_serve_every_read(
     files: &[crate::leb::LebFile],
     body: i32,
     requested_reads: usize,
 ) -> bool {
     use crate::constants::{EARTH, PLUTO, SUN};
+    let mut serves_earth = false;
     files.iter().all(|file| {
         file.index().is_ok_and(|index| {
+            serves_earth |= index.has_body(EARTH);
             let is_read = (SUN..=PLUTO)
                 .chain([EARTH, body])
                 .any(|id| index.has_body(id));
             !is_read || file.serves_every_read(requested_reads)
         })
-    })
+    }) && serves_earth
 }
 /// Reads that omission certainly saves in one eclipse or occultation request.
 /// A file is hashed after the time already saved exceeds that of its hash, so

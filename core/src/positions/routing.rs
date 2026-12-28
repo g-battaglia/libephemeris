@@ -885,7 +885,7 @@ pub fn with_sealed_serving_stack<'c, R>(
     }
     let composite = ctx.leb_composite(TierPolicy::AttachOrder, skip_closed)?;
     let nutation_at = |jd: f64| composite.eval_nutation(jd);
-    let serving = SealedServing::new_stored(composite, &nutation_at);
+    let serving = SealedServing::new_stored(composite, &nutation_at).over_files(ctx.leb_files());
     let delta_cfg = ctx.delta_t_config(delta_t_model, iers_enabled);
     let stack = SealedServingStack {
         mode,
@@ -1067,7 +1067,7 @@ pub fn with_shared_calc_outputs_at_entry<R>(
     }
     let composite = ctx.leb_composite(req.tier_policy, req.skip_closed)?;
     let nutation_at = |jd: f64| composite.eval_nutation(jd);
-    let serving = SealedServing::new_stored(composite, &nutation_at);
+    let serving = SealedServing::new_stored(composite, &nutation_at).over_files(ctx.leb_files());
     let delta_cfg = ctx.delta_t_config(req.delta_t_model, req.iers_enabled);
     let observer = req.observer.or_else(|| ctx.observer());
     let site = observer.map(|obs| (obs.lon_deg(), obs.lat_deg(), obs.height_m()));

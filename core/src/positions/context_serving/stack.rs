@@ -38,7 +38,7 @@ pub fn with_sealed_serving_stack<'c, R>(
     }
     let provider = ctx.leb_provider(skip_closed)?;
     let nutation_at = |jd| provider.nutation_at(jd);
-    let serving = SealedServing::new_stored(provider, &nutation_at);
+    let serving = SealedServing::new_stored(provider, &nutation_at).over_files(ctx.leb_files());
     let delta_cfg = ctx.delta_t_config(model, iers);
     f(&ServingStack {
         mode,

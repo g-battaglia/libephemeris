@@ -2961,6 +2961,59 @@ pub fn serving_channel_gate<P: StateProvider>(provider: &P, body_id: i32) -> Res
     }
 }
 
+/// The files behind a stored serving, with the answers already obtained.
+pub(super) struct StoredFiles<'a> {
+    files: &'a [crate::leb::LebFile],
+    /// Whether every read of the Sun, the Moon and the planets succeeds.
+    planets: std::cell::Cell<Option<bool>>,
+    /// The same with one further body.
+    with_body: std::cell::Cell<Option<(i32, bool)>>,
+}
+
+impl<'a> StoredFiles<'a> {
+    fn new(files: &'a [crate::leb::LebFile]) -> Self {
+        Self {
+            files,
+            planets: Default::default(),
+            with_body: Default::default(),
+        }
+    }
+
+    fn serve_every_read(&self, body_id: i32, (start, end): (f64, f64)) -> bool {
+        use crate::constants::PLUTO;
+        /// Reads saved by one event search without rates.
+        const RATE_READS: usize = 100;
+        // One file must cover the whole span: two may leave a gap between them.
+        let nutation_is_continuous = self.files.iter().any(|file| {
+            file.index().is_ok_and(|index| {
+                let header = index.header();
+                index.section(crate::leb::SECTION_NUTATION).is_some()
+                    && header.jd_start() <= start
+                    && end <= header.jd_end()
+            })
+        });
+        if !nutation_is_continuous {
+            return false;
+        }
+        let ask = || crate::events::files_serve_every_read(self.files, body_id, RATE_READS);
+        if (SUN..=PLUTO).contains(&body_id) || body_id == EARTH {
+            return self.planets.get().unwrap_or_else(|| {
+                let answer = ask();
+                self.planets.set(Some(answer));
+                answer
+            });
+        }
+        match self.with_body.get() {
+            Some((known, answer)) if known == body_id => answer,
+            _ => {
+                let answer = ask();
+                self.with_body.set(Some((body_id, answer)));
+                answer
+            }
+        }
+    }
+}
+
 /// Select which rays may use the provider's derivative instead of nearby places.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RatePolicy {
@@ -3007,6 +3060,10 @@ impl<'a, P> SealedServing<'a, P> {
             nutation_at: self.nutation_at,
             stored_nutation_feed: self.stored_nutation_feed,
             reuse_immutable_central: self.reuse_immutable_central,
+            stored_files: self
+                .stored_files
+                .as_ref()
+                .map(|stored| StoredFiles::new(stored.files)),
             rate_policy: RatePolicy::Sampled,
             owned_apparent_id: None,
             output_motion: OutputMotionCapture::default(),
@@ -3021,6 +3078,7 @@ impl<'a, P> SealedServing<'a, P> {
             nutation_at,
             reuse_immutable_central: false,
             stored_nutation_feed: false,
+            stored_files: None,
             output_motion: OutputMotionCapture::default(),
             rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
@@ -3039,10 +3097,18 @@ impl<'a, P> SealedServing<'a, P> {
             nutation_at,
             reuse_immutable_central: true,
             stored_nutation_feed: true,
+            stored_files: None,
             output_motion: OutputMotionCapture::default(),
             rate_policy: RatePolicy::Apparent,
             owned_apparent_id: None,
         }
+    }
+
+    /// Name every file behind the provider and its nutation, so that a caller
+    /// may leave out rate samples that certainly succeed.
+    pub(crate) fn over_files(mut self, files: &'a [crate::leb::LebFile]) -> Self {
+        self.stored_files = Some(StoredFiles::new(files));
+        self
     }
 
     /// Whether an equal request returns equal words with nothing else to
@@ -3052,9 +3118,15 @@ impl<'a, P> SealedServing<'a, P> {
         self.reuse_immutable_central && !crate::trace::is_observed() && !crate::trace::is_active()
     }
 
-    /// Whether nutation is available at one TT epoch.
-    pub(crate) fn serves_nutation_at(&self, jd_tt: f64) -> bool {
-        (self.nutation_at)(jd_tt).is_ok()
+    /// Whether no read of the planets, `body_id` or nutation between two TT
+    /// epochs can fail, or be noticed by an observer, inside the coverage of
+    /// the bodies.
+    pub(crate) fn reads_cannot_fail(&self, body_id: i32, span: (f64, f64)) -> bool {
+        self.repeated_requests_are_identical()
+            && self
+                .stored_files
+                .as_ref()
+                .is_some_and(|files| files.serve_every_read(body_id, span))
     }
 
     /// Lend a producer token only at the native immutable Owned Session entry.
@@ -3068,6 +3140,10 @@ impl<'a, P> SealedServing<'a, P> {
             nutation_at: self.nutation_at,
             reuse_immutable_central: self.reuse_immutable_central,
             stored_nutation_feed: self.stored_nutation_feed,
+            stored_files: self
+                .stored_files
+                .as_ref()
+                .map(|stored| StoredFiles::new(stored.files)),
             output_motion: OutputMotionCapture::default(),
             rate_policy: self.rate_policy,
             owned_apparent_id: token,
@@ -3949,9 +4025,13 @@ pub(crate) fn contacts_well_covered<P: StateProvider>(
     [body_id, MOON]
         .into_iter()
         .all(|body| apparent_place_well_covered(serving, jd_max_tt, body, CONTACT_MARGIN_DAYS))
-        && [-CONTACT_MARGIN_DAYS, CONTACT_MARGIN_DAYS]
-            .into_iter()
-            .all(|offset| (serving.nutation_at)(jd_max_tt + offset).is_ok())
+        && serving.reads_cannot_fail(
+            body_id,
+            (
+                jd_max_tt - CONTACT_MARGIN_DAYS,
+                jd_max_tt + CONTACT_MARGIN_DAYS,
+            ),
+        )
 }
 
 /// Whether one stored polynomial of each body serves the geocentric Moon and
@@ -3985,12 +4065,11 @@ pub(crate) fn has_no_joint_near<P: StateProvider>(
 /// Flags for a topocentric place whose caller reads only its position.
 ///
 /// The position is complete before any rate is differentiated, so `FLG_SPEED`
-/// is dropped. Rate sampling can still change the outcome beside a coverage
-/// end: a sample outside the image moves the whole request, position included,
-/// to the vector fallback. There, and wherever coverage is unknown, the
-/// complete `FLG_SPEED` request is kept so served words stay the same.
-/// A nutation feed supplied by the caller can refuse any sample, so it keeps
-/// the complete request as well.
+/// is dropped where every rate sample certainly succeeds. A failed sample ends
+/// the request, and one outside the image moves the whole request, position
+/// included, to the vector fallback. So the complete `FLG_SPEED` request is
+/// kept beside a coverage end, over files that are not known to serve every
+/// read, and with a nutation feed or a provider supplied by the caller.
 pub(crate) fn position_only_flags<P: StateProvider>(
     serving: &SealedServing<'_, P>,
     jd_tt: f64,
@@ -3999,11 +4078,9 @@ pub(crate) fn position_only_flags<P: StateProvider>(
 ) -> i32 {
     // Wider than every rate sample plus the light time of any served body.
     const COVERAGE_MARGIN_DAYS: f64 = 1.0;
-    if serving.repeated_requests_are_identical()
+    let span = (jd_tt - COVERAGE_MARGIN_DAYS, jd_tt + COVERAGE_MARGIN_DAYS);
+    if serving.reads_cannot_fail(body_id, span)
         && apparent_place_well_covered(serving, jd_tt, body_id, COVERAGE_MARGIN_DAYS)
-        && [-COVERAGE_MARGIN_DAYS, COVERAGE_MARGIN_DAYS]
-            .into_iter()
-            .all(|offset| serving.serves_nutation_at(jd_tt + offset))
     {
         calc_flags & !FLG_SPEED
     } else {

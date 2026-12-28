@@ -20,6 +20,13 @@
 - Leave out the reads of an eclipse, occultation or heliacal search only when the
   files serve every read. A damaged, unpublished or tightly limited file runs the
   complete search, so an unreadable frame is reported as before.
+- Apply the same rule to the rate samples of topocentric, rise/set, occultation
+  and local eclipse positions: a gap between the nutation of two files is reported
+  as before. A heliacal search over JPL kernels, or without files, is complete too.
+- Let `frames_fit_limits()` count the rows and frames that stay retained while the
+  next one is read, so an accepted file never exhausts its working budget.
+- Do not let readers of one busy allocation domain use up the decode permits of
+  independent files, and keep the retained data after a request above a fixed limit.
 - Keep every read of a heliacal or solar eclipse search while calls are being
   recorded or IERS rows are acquired on demand, so an observer or a resolver
   receives them all.

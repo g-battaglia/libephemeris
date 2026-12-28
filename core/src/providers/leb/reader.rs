@@ -2300,8 +2300,10 @@ impl LebFile {
     /// own, without a request for these limits, can check once after opening and
     /// choose another reader. The check covers the compressed and decoded size
     /// of each frame, its advertised zstd window, uncompressed rows and all the
-    /// directories retained together. It assumes one decode at a time and no
-    /// later image in the same allocation domain. After other reads the answer
+    /// directories retained together. Every decode must fit next to a full
+    /// coefficient cache, because retained words use the working budget too. It
+    /// assumes one decode at a time and no later image in the same allocation
+    /// domain. After other reads the answer
     /// can only be more cautious.
     ///
     /// Only directories and frame headers are read, without retaining them. A

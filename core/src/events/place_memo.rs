@@ -31,8 +31,6 @@ type Place = (PositionResult, i32);
 pub(super) struct PlaceMemo {
     places: RefCell<Vec<(PlaceRequest, Place)>>,
     oldest: Cell<usize>,
-    /// TT days between two epochs that both serve nutation.
-    nutation_served: Cell<Option<(f64, f64)>>,
 }
 
 impl PlaceMemo {
@@ -61,8 +59,8 @@ impl PlaceMemo {
 
     /// [`Self::geocentric`] for a caller that reads only the position words.
     ///
-    /// The position is complete before any rate is differentiated. Where a
-    /// rate sample could fail, and so end the search, the rate is still asked.
+    /// See [`crate::positions::position_only_flags`]: where a rate sample could
+    /// fail, and so end the search, the rate is still asked.
     pub(super) fn geocentric_position<P: StateProvider>(
         &self,
         serving: &SealedServing<'_, P>,
@@ -70,11 +68,7 @@ impl PlaceMemo {
         body_id: i32,
         calc_flags: i32,
     ) -> Result<Place> {
-        let calc_flags = if self.rate_samples_cannot_fail(serving, jd_tt) {
-            crate::positions::position_only_flags(serving, jd_tt, body_id, calc_flags)
-        } else {
-            calc_flags | crate::constants::FLG_SPEED
-        };
+        let calc_flags = crate::positions::position_only_flags(serving, jd_tt, body_id, calc_flags);
         self.geocentric(serving, jd_tt, body_id, calc_flags)
     }
 
@@ -87,9 +81,6 @@ impl PlaceMemo {
         calc_flags: i32,
     ) -> Option<SunMoonState> {
         use crate::constants::{FLG_SPEED, MOON, SUN};
-        if !self.rate_samples_cannot_fail(serving, jd_tt) {
-            return None;
-        }
         let position = |body: i32| {
             let flags = crate::positions::position_only_flags(serving, jd_tt, body, calc_flags);
             if flags & FLG_SPEED != 0 {
@@ -100,34 +91,6 @@ impl PlaceMemo {
         let (sun, _) = position(SUN)?;
         let (moon, _) = position(MOON)?;
         SunMoonState::try_new(sun[0], sun[1], sun[2], 0.0, moon[0], moon[1], moon[2], 0.0).ok()
-    }
-
-    /// Whether the immutable serving has nutation throughout one day
-    /// around `jd_tt`.
-    /// Stored nutation is one contiguous span, so two served epochs vouch for
-    /// everything between them and one probe covers a whole lunation.
-    fn rate_samples_cannot_fail<P: StateProvider>(
-        &self,
-        serving: &SealedServing<'_, P>,
-        jd_tt: f64,
-    ) -> bool {
-        const MARGIN_DAYS: f64 = 1.0;
-        if !serving.repeated_requests_are_identical() {
-            return false;
-        }
-        let covers =
-            |(start, end): (f64, f64)| jd_tt - MARGIN_DAYS >= start && jd_tt + MARGIN_DAYS <= end;
-        if self.nutation_served.get().is_some_and(covers) {
-            return true;
-        }
-        [40.0, MARGIN_DAYS].into_iter().any(|reach| {
-            let span = (jd_tt - reach, jd_tt + reach);
-            let served = serving.serves_nutation_at(span.0) && serving.serves_nutation_at(span.1);
-            if served {
-                self.nutation_served.set(Some(span));
-            }
-            served
-        })
     }
 
     /// [`crate::positions::serving_compute_xyz_tt`], computed once per request.

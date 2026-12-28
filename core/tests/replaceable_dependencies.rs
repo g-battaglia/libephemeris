@@ -5,13 +5,17 @@
 use libephemeris_core::{
     config::Runtime,
     constants::*,
-    context::{EphemerisContext, ProviderMode},
+    context::{EphemerisContext, ProviderMode, Tier},
     erfa,
     errors::Error,
-    events::*,
+    events::{self, *},
     iers::{IersAcquisitionRequest, ResolvedIersAcquisition},
-    leb::{CompositeIndex, FileIndex, IndexedLimits, LebFile, LebReadPolicy, SECTION_NUTATION},
-    positions::*,
+    leb::{
+        CompositeIndex, FileIndex, IndexedLimits, LebFile, LebReadPolicy, SECTION_NUTATION,
+        decode_chunk_index,
+    },
+    positions::{context_serving::with_sealed_serving_stack, *},
+    stars::SealedStarServing,
     time::DeltaTModel,
     trace,
     types::TwoPartEpoch,
@@ -804,4 +808,145 @@ fn a_heliacal_search_repeats_every_attempt_to_acquire_the_clock() {
         heliacal_rising(&runtime, name).unwrap();
         assert_eq!(ATTEMPTS.load(Ordering::Relaxed), attempts, "{name}");
     }
+}
+
+/// Two images whose stored nutation leaves a gap between them, both ends served.
+fn context_with_nutation_gap(gap: [f64; 2]) -> EphemerisContext {
+    let image = std::fs::read(leb_path()).unwrap();
+    let mut context = EphemerisContext::new()
+        .with_mode(ProviderMode::SealedLeb)
+        .with_tier(Tier::Medium)
+        .with_user_delta_t(Some(0.0));
+    // The last day of the first header, then the first day of the second one.
+    for (label, offset, day) in [
+        ("base_core.leb2", 24, gap[0]),
+        ("medium_core.leb2", 16, gap[1]),
+    ] {
+        let mut bytes = image.clone();
+        bytes[offset..offset + 8].copy_from_slice(&day.to_le_bytes());
+        context.attach_leb_file(LebFile::from_bytes(label.into(), bytes).unwrap());
+    }
+    context
+}
+
+/// A rate sample in the gap fails although every position outside it is served.
+#[test]
+fn a_gap_between_two_nutation_tables_is_reported() {
+    let clock = |_| Ok(0.0);
+    let flags = FLG_SWIEPH | FLG_NOABERR;
+    let is_gap = |error: &Error| matches!(error, Error::LebCorrupt { what, .. } if what.contains("nutation"));
+
+    let context = context_with_nutation_gap([2_460_405.0000001, 2_460_405.5]);
+    let occultation =
+        with_sealed_serving_stack(&context, DeltaTModel::Smh2016, false, false, |stack| {
+            let (selection, _) =
+                libephemeris_core::houses::sidereal_selection_for_context(&context);
+            let provider = stack.serving.provider();
+            let stars = SealedStarServing::new(provider, stack.nutation_at, &clock, selection);
+            let bound = events::SealedOccultGlobalServing::try_new_planet(
+                stack.serving,
+                &stars,
+                &clock,
+                flags,
+                MERCURY,
+            )?;
+            let start = 2_460_405.0;
+            events::lun_occult_when_glob_via(
+                &bound,
+                start,
+                Some(MERCURY),
+                0,
+                false,
+                "Mercury",
+                false,
+                true,
+            )
+        });
+    assert!(is_gap(&occultation.unwrap_err()));
+
+    let mut failures = 0;
+    for step in 0..40 {
+        let start = 2_460_405.0 + f64::from(step) * 0.026;
+        let context = context_with_nutation_gap([start, start + 0.005]);
+        let request = events::RiseSetRequest {
+            jd_start_ut: 2_460_404.9,
+            lon_deg_east: 12.5,
+            lat_deg: 41.9,
+            height_m: 50.0,
+            atpress_mbar: 1013.25,
+            attemp_c: 15.0,
+            horhgt_deg: 0.0,
+            rsmi: 1,
+        };
+        let rise =
+            with_sealed_serving_stack(&context, DeltaTModel::Smh2016, false, false, |stack| {
+                let serving =
+                    events::SealedTransitServing::try_new(stack.serving, &clock, SUN, flags)?;
+                events::rise_set_ut_serving(&serving, &request)
+            });
+        failures += usize::from(rise.is_err_and(|error| is_gap(&error)));
+    }
+    // As many as when every position asks for its rates.
+    assert_eq!(failures, 25);
+}
+
+/// Retained rows stay in the working budget while the next one is read.
+#[test]
+fn an_accepted_image_leaves_room_for_the_retained_rows() {
+    const ROW_BYTES: usize = 16 * 3 * 8;
+    let path = std::env::temp_dir().join(format!("leb-retained-{}", std::process::id()));
+    std::fs::write(&path, mercury_image(15, None)).unwrap();
+    for (rows_of_work, rows_of_cache, fits) in
+        [(2, 1, false), (3, 1, true), (2, 0, true), (4, 2, true)]
+    {
+        let limits = IndexedLimits {
+            working_bytes: rows_of_work * ROW_BYTES,
+            cache_bytes: rows_of_cache * ROW_BYTES,
+            ..Default::default()
+        };
+        let file = LebFile::open_indexed(&path, limits).unwrap();
+        assert_eq!(file.frames_fit_limits().unwrap(), fits);
+        let served = [0.25, 1.25, 0.25, 1.25, 1.25]
+            .into_iter()
+            .all(|jd| file.eval_body_any(MERCURY, jd).is_ok());
+        assert_eq!(served, fits, "{rows_of_work} {rows_of_cache}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+/// A frame above a fixed limit fails the same way with an empty cache.
+#[test]
+fn a_frame_that_can_never_fit_leaves_the_cache_alone() {
+    let largest_frame = |body: i32| {
+        let bytes = std::fs::read(leb_path()).unwrap();
+        let index = FileIndex::decode(&bytes).unwrap();
+        let entry = index.bodies().iter().find(|entry| entry.body_id() == body);
+        let (_, chunks) = decode_chunk_index(&bytes, entry.unwrap().data_offset(), body).unwrap();
+        chunks
+            .iter()
+            .map(|chunk| chunk.uncompressed_size())
+            .max()
+            .unwrap() as usize
+    };
+    let (small, large) = (largest_frame(SATURN), largest_frame(MOON));
+    assert!(small < large);
+    let limits = IndexedLimits {
+        frame_bytes: small,
+        ..Default::default()
+    };
+    let file = LebFile::open_indexed(&leb_path(), limits).unwrap();
+    let day = 2_451_545.0;
+    file.eval_body_any(SATURN, day).unwrap();
+    let (_, misses, entries) = file.chunk_cache_stats().unwrap();
+    assert!(entries > 0);
+    let refused = file.eval_body_any(MOON, day).unwrap_err();
+    assert!(
+        matches!(refused, Error::ResourceLimit { required, limit, .. } if required > limit && limit == small),
+        "{refused:?}"
+    );
+    let (_, after_refusal, retained) = file.chunk_cache_stats().unwrap();
+    assert_eq!(retained, entries);
+    file.eval_body_any(SATURN, day).unwrap();
+    assert_eq!(file.chunk_cache_stats().unwrap().1, after_refusal);
+    assert!(after_refusal > misses);
 }
