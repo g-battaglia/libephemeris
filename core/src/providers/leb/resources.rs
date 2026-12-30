@@ -7,6 +7,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// Name of the budget shared by live words and decode workspace.
+pub(super) const WORKING: &str = "LEB live coefficients and decode workspace";
+
 #[derive(Debug)]
 pub(super) struct ByteBudget {
     resource: &'static str,
@@ -71,10 +74,7 @@ impl IndexedResources {
             limits,
             metadata: ByteBudget::new("LEB index metadata", limits.metadata_bytes),
             retained: ByteBudget::new("LEB retained coefficients", limits.cache_bytes),
-            working: ByteBudget::new(
-                "LEB live coefficients and decode workspace",
-                limits.working_bytes,
-            ),
+            working: ByteBudget::new(WORKING, limits.working_bytes),
             decode_gate: Mutex::new(Vec::new()),
         })
     }

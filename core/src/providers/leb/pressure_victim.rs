@@ -1,14 +1,19 @@
 //! Optional lossless compaction of the first byte-pressure LRU victim only.
 
 use super::*;
+use crate::leb::compact_frame::CompactFrame;
 use crate::leb::packing::PackedWords;
 
-const INLINE_ROW_WORDS: usize = 64;
+pub(super) const INLINE_ROW_WORDS: usize = 64;
 
 #[derive(Debug, Clone)]
 pub(super) enum CachedStorage {
     Dense(Arc<TrackedVec<f64>>),
     Packed(Arc<PackedBody>),
+    /// A complete validated frame without its repeated bytes.
+    Frame(Arc<CompactFrame>),
+    /// A few dense rows of one frame.
+    Rows(Arc<TrackedVec<f64>>),
 }
 
 #[derive(Debug)]
@@ -20,12 +25,21 @@ pub(super) struct PackedBody {
 impl CachedStorage {
     pub(super) fn byte_capacity(&self) -> usize {
         match self {
-            Self::Dense(words) => words.capacity() * std::mem::size_of::<f64>(),
+            Self::Dense(words) | Self::Rows(words) => words.capacity() * std::mem::size_of::<f64>(),
             Self::Packed(words) => words.charged_bytes,
+            Self::Frame(frame) => frame.heap_bytes(),
         }
     }
 
-    fn with_segment<R>(
+    pub(super) fn dense(words: TrackedVec<f64>) -> Self {
+        Self::Dense(Arc::new(words))
+    }
+
+    pub(super) fn frame(frame: CompactFrame) -> Self {
+        Self::Frame(Arc::new(frame))
+    }
+
+    pub(super) fn with_segment<R>(
         &self,
         entry: &BodyEntry,
         local_idx: usize,
@@ -34,7 +48,7 @@ impl CachedStorage {
         consume: impl FnOnce(&[f64]) -> Result<R>,
     ) -> Result<R> {
         match self {
-            Self::Dense(words) => consume(slice_one_segment_in(
+            Self::Dense(words) | Self::Rows(words) => consume(slice_one_segment_in(
                 words,
                 entry,
                 local_idx,
@@ -58,6 +72,24 @@ impl CachedStorage {
                     })?;
                 owner.words.decode_row(local_idx, selected)?;
                 consume(selected)
+            }
+            Self::Frame(frame) => {
+                let width = segment_word_range(
+                    frame.word_count(),
+                    entry,
+                    local_idx,
+                    buffer_segments,
+                    body_id,
+                )?
+                .len();
+                let mut inline = [0.0; INLINE_ROW_WORDS];
+                // Frames are retained for inline rows only.
+                let row = inline.get_mut(..width).ok_or_else(|| Error::LebCorrupt {
+                    what: format!("LEB2 coefficient blob (body {body_id})"),
+                    offset: 0,
+                })?;
+                frame.assemble_row(local_idx, row);
+                consume(row)
             }
         }
     }
@@ -96,6 +128,7 @@ impl LebChunkCache {
         decode: impl FnOnce() -> Result<TrackedVec<f64>>,
         consume: impl FnOnce(&[f64]) -> Result<R>,
     ) -> Result<R> {
+        let decode = || decode().map(CachedStorage::dense);
         self.get_or_decode_storage(CacheKey::Body(key.0, key.1), Some(index), decode)?
             .with_segment(entry, local_idx, buffer_segments, key.0, consume)
     }

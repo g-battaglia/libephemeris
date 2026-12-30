@@ -8,7 +8,8 @@ use super::{
     BESSELIAN_CONTACT_MAX_WINDOW_DAYS, BESSELIAN_CONTACT_STEP_DAYS, CONTACT_BISECT_TOLERANCE_DAYS,
     DETAILS_CONTACT_ITERATIONS, DetailsContactBlock, EclipseHowDetailsEphemeris, Error,
     GOLDEN_SECTION_ITERATIONS, LOCAL_CONTACT_BISECT_ITERATIONS, LOCAL_CONTACT_SEP_TOLERANCE_DEG,
-    LOCAL_CONTACT_VALID_TOLERANCE_DEG, MemoTriple, Result, eclipse_leaf_reraises,
+    LOCAL_CONTACT_VALID_TOLERANCE_DEG, MemoTriple, Result, SmoothResidual, SmoothRoot,
+    eclipse_leaf_reraises,
 };
 
 /// Validate a contact time: returns `0.0` for non-positive times or times
@@ -32,6 +33,17 @@ pub fn bisect_sign_change(
     lo: f64,
     hi: f64,
 ) -> Result<f64> {
+    bisect_sign_change_near_root(residual, lo, hi, None)
+}
+
+/// [`bisect_sign_change`], evaluating only the midpoints next to the root when
+/// `smooth` declares the residual smooth. See [`SmoothRoot`].
+pub(in crate::events) fn bisect_sign_change_near_root(
+    residual: &mut impl FnMut(f64) -> Result<f64>,
+    lo: f64,
+    hi: f64,
+    smooth: Option<SmoothResidual<'_>>,
+) -> Result<f64> {
     let f_lo = residual(lo)?;
     let f_hi = residual(hi)?;
     if f_lo == 0.0 {
@@ -43,13 +55,22 @@ pub fn bisect_sign_change(
     if (f_lo > 0.0) == (f_hi > 0.0) {
         return Ok(0.0);
     }
-    let (mut lo, mut hi, mut f_lo) = (lo, hi, f_lo);
+    let root = SmoothRoot::locate(
+        &mut |jd| residual(jd).map(Some),
+        (lo, f_lo),
+        (hi, f_hi),
+        smooth,
+    );
+    let (mut lo, mut hi) = (lo, hi);
+    let start_is_positive = f_lo > 0.0;
     for _ in 0..GOLDEN_SECTION_ITERATIONS {
         let mid = 0.5 * (lo + hi);
-        let f_mid = residual(mid)?;
-        if (f_mid > 0.0) == (f_lo > 0.0) {
+        let has_sign_of_start = match root.and_then(|root| root.has_sign_of_start(mid)) {
+            Some(known) => known,
+            None => (residual(mid)? > 0.0) == start_is_positive,
+        };
+        if has_sign_of_start {
             lo = mid;
-            f_lo = f_mid;
         } else {
             hi = mid;
         }
@@ -81,13 +102,15 @@ pub(in crate::events) fn contact_provider_value(
 
 /// Contact-solve core over optional residual reads (shared structure
 /// with [`super::solve_besselian_contact`]): `None` is the degraded-sentinel
-/// path. A `None` at the initial read or within bisection returns `0.0`;
+/// path. `smooth` lets the bisection skip midpoints whose sign is
+/// already known, see [`SmoothRoot`]. A `None` at the initial read or within bisection returns `0.0`;
 /// bracket expansion skips that sample. Uncaught errors propagate.
 pub(in crate::events) fn solve_contact_opt(
     read: &mut impl FnMut(f64) -> Result<Option<f64>>,
     jd_max: f64,
     search_before: bool,
     max_window_days: f64,
+    smooth: Option<SmoothResidual<'_>>,
 ) -> Result<f64> {
     let f_max = match read(jd_max)? {
         Some(value) => value,
@@ -137,16 +160,19 @@ pub(in crate::events) fn solve_contact_opt(
     if (f_lo > 0.0) == (f_hi > 0.0) {
         return Ok(0.0);
     }
-    let mut f_lo = f_lo;
+    let root = SmoothRoot::locate(read, (lo, f_lo), (hi, f_hi), smooth);
+    let start_is_positive = f_lo > 0.0;
     for _ in 0..GOLDEN_SECTION_ITERATIONS {
         let mid = 0.5 * (lo + hi);
-        let f_mid = match read(mid)? {
-            Some(value) => value,
-            None => return Ok(0.0),
+        let has_sign_of_start = match root.and_then(|root| root.has_sign_of_start(mid)) {
+            Some(known) => known,
+            None => match read(mid)? {
+                Some(value) => (value > 0.0) == start_is_positive,
+                None => return Ok(0.0),
+            },
         };
-        if (f_mid > 0.0) == (f_lo > 0.0) {
+        if has_sign_of_start {
             lo = mid;
-            f_lo = f_mid;
         } else {
             hi = mid;
         }
@@ -214,7 +240,13 @@ pub fn solar_contact_c1_via(
         memo: Vec::new(),
     };
     let mut read = |jd: f64| memo.slot(0, jd);
-    solve_contact_opt(&mut read, jd_max, true, BESSELIAN_CONTACT_MAX_WINDOW_DAYS)
+    solve_contact_opt(
+        &mut read,
+        jd_max,
+        true,
+        BESSELIAN_CONTACT_MAX_WINDOW_DAYS,
+        None,
+    )
 }
 
 /// Global first umbral/antumbral tangency before maximum, in UT1 Julian days.
@@ -232,7 +264,13 @@ pub fn solar_contact_c2_via(
         memo: Vec::new(),
     };
     let mut read = |jd: f64| memo.slot(1, jd);
-    solve_contact_opt(&mut read, jd_max, true, BESSELIAN_CONTACT_MAX_WINDOW_DAYS)
+    solve_contact_opt(
+        &mut read,
+        jd_max,
+        true,
+        BESSELIAN_CONTACT_MAX_WINDOW_DAYS,
+        None,
+    )
 }
 
 /// Global last umbral/antumbral tangency after maximum, in UT1 Julian days.
@@ -249,7 +287,13 @@ pub fn solar_contact_c3_via(
         memo: Vec::new(),
     };
     let mut read = |jd: f64| memo.slot(1, jd);
-    solve_contact_opt(&mut read, jd_max, false, BESSELIAN_CONTACT_MAX_WINDOW_DAYS)
+    solve_contact_opt(
+        &mut read,
+        jd_max,
+        false,
+        BESSELIAN_CONTACT_MAX_WINDOW_DAYS,
+        None,
+    )
 }
 
 /// Global last penumbral tangency after maximum, in UT1 Julian days.
@@ -266,7 +310,13 @@ pub fn solar_contact_c4_via(
         memo: Vec::new(),
     };
     let mut read = |jd: f64| memo.slot(0, jd);
-    solve_contact_opt(&mut read, jd_max, false, BESSELIAN_CONTACT_MAX_WINDOW_DAYS)
+    solve_contact_opt(
+        &mut read,
+        jd_max,
+        false,
+        BESSELIAN_CONTACT_MAX_WINDOW_DAYS,
+        None,
+    )
 }
 
 /// One legacy local contact solve:

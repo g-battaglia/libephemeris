@@ -71,6 +71,7 @@ use crate::types::{NormalizedTime, TwoPartEpoch};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod compact_frame;
 mod convert;
 pub(crate) use convert::validate_leb2_conversion_target;
 pub use convert::{Leb2ConversionReport, Leb2ConvertOptions, convert_leb1_to_leb2};
@@ -784,6 +785,8 @@ struct LebImage {
     index: FileIndex,
     cache: Arc<LebChunkCache>,
     sha256: std::sync::OnceLock<String>,
+    /// Reads that callers of [`LebFile::serves_every_read`] would like to omit.
+    requested_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for LebImage {
@@ -835,6 +838,7 @@ mod access;
 mod access_api;
 mod packing;
 mod resources;
+mod row_memo;
 pub(crate) use access::LebSource;
 pub use access::{IndexedLimits, LebReadPolicy};
 pub(crate) use resources::IndexedResources;
@@ -886,6 +890,8 @@ pub use reader::system_barycenter_name;
 pub use reader::unshuffle_bytes;
 pub use reader::verify_container;
 mod decode;
+mod decode_permits;
+mod limits;
 pub use decode::check_asset;
 pub use decode::check_single_tier;
 pub use decode::check_tier_subset;

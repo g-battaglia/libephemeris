@@ -158,10 +158,12 @@ pub(in crate::positions) fn pctr_state_with_owned_support(
 
 /// Session-only composition: caller-supplied model callbacks and all other
 /// body/flag/provider cases retain the original generic entry and acquisitions.
+/// `producer` lets curated bodies share the Earth served by one native Session.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn model_position_with_owned_support(
     models: Option<&positions::AnalyticalModelCallback<'_>>,
     provider: &BoundProvider<'_>,
+    producer: Option<std::num::NonZeroU64>,
     request_ut1: f64,
     tt: f64,
     body: i32,
@@ -172,6 +174,20 @@ pub(crate) fn model_position_with_owned_support(
     sidereal_mode: i32,
 ) -> Result<(PositionResult, i32)> {
     use crate::constants::{FLG_BARYCTR, FLG_HELCTR, FLG_SPEED};
+    if crate::minor_bodies::minor_body_elements(body).is_some()
+        && request_ut1.is_finite()
+        && tt.is_finite()
+    {
+        return model_serving::curated_position(
+            provider,
+            producer,
+            request_ut1,
+            tt,
+            body,
+            flags,
+            ayanamsha_at,
+        );
+    }
     let eligible = models.is_none()
         && matches!(provider, BoundProvider::WithCenters(_, _))
         && model_serving::is_builtin_predicted_rate_body(body)

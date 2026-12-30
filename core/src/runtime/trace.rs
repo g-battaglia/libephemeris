@@ -93,6 +93,11 @@ std::thread_local! {
     static OBSERVERS: RefCell<Vec<ObserverFrame>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Whether an invocation observer is collecting this thread's operations.
+pub(crate) fn is_observed() -> bool {
+    OBSERVERS.with(|cell| !cell.borrow().is_empty())
+}
+
 /// One observer stack frame. User work runs with no RefCell borrow held.
 /// Unwinding removes this frame and leaves an enclosing observer intact.
 struct ObserverGuard {
@@ -352,6 +357,14 @@ pub fn reset_tracing(token: u64) -> bool {
 /// Whether a trace session is active on this thread.
 pub fn is_active() -> bool {
     TRACE.with(|cell| cell.borrow().active)
+}
+
+/// Whether anything on this thread records native operations: legacy tracing or
+/// an invocation observer. A caller that omits reads it does not need must keep
+/// them while this is `true`, because each one is then observable.
+#[must_use]
+pub fn records_operations() -> bool {
+    is_active() || is_observed()
 }
 
 /// Snapshot the `{body_id: source}` entries collected so far. Empty when inactive.

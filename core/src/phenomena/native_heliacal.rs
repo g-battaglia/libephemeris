@@ -36,12 +36,23 @@ mod observation {
 /// Shared epoch resolution for search refinement and public window boundaries.
 const TIME_TOLERANCE_DAYS: f64 = 1e-6;
 
+/// Half width of the scanned visibility window in UT days.
+pub(crate) const WINDOW_HALF_DAYS: f64 = 0.12;
+
 /// One owned search's acquisition interface. A batch is evaluated completely
 /// before its streak decisions; a failed acquisition remains an error, never
 /// an invisible-day or exhausted-search substitute. All epochs are UT days.
 pub trait HeliacalAcquisition {
     /// Ordered civil-day twilight detections: first visibility epoch or zero.
     fn twilight_batch(&mut self, days: &[f64], morning: bool) -> Result<Vec<(bool, f64)>>;
+    /// Whether every read of this batch is certain to succeed.
+    ///
+    /// The search then asks for one day at a time and stops at its decision,
+    /// because the later verdicts could change neither the result nor an error.
+    /// Defaults to `false`, which acquires every batch completely.
+    fn serves_whole_batch(&mut self, _days: &[f64], _morning: bool) -> Result<bool> {
+        Ok(false)
+    }
     /// Geocentric solar elongation in degrees at the unrounded requested day.
     fn elongation(&mut self, jd: f64) -> Result<f64>;
     /// Full Moon-inclusive visibility predicate at a refinement epoch.
@@ -134,6 +145,36 @@ fn batch(
     Ok(values)
 }
 
+/// Verdicts of one batch, complete from the start or acquired day by day.
+struct Verdicts<'a> {
+    days: &'a [f64],
+    morning: bool,
+    /// Absent when single days are acquired on demand.
+    complete: Option<Vec<(bool, f64)>>,
+}
+
+impl<'a> Verdicts<'a> {
+    fn new(feed: &mut impl HeliacalAcquisition, days: &'a [f64], morning: bool) -> Result<Self> {
+        let complete = if feed.serves_whole_batch(days, morning)? {
+            None
+        } else {
+            Some(batch(feed, days, morning)?)
+        };
+        Ok(Self {
+            days,
+            morning,
+            complete,
+        })
+    }
+
+    fn day(&self, feed: &mut impl HeliacalAcquisition, index: usize) -> Result<(bool, f64)> {
+        match &self.complete {
+            Some(values) => Ok(values[index]),
+            None => Ok(batch(feed, &self.days[index..=index], self.morning)?[0]),
+        }
+    }
+}
+
 /// Six-day lookback in descending epoch order. All twilight samples precede
 /// the elongation reads; the streak ends at the first visible lookback day.
 fn lookback(
@@ -142,9 +183,10 @@ fn lookback(
     morning: bool,
 ) -> Result<(usize, f64, bool)> {
     let days: Vec<_> = (1..=6).map(|i| start - i as f64).collect();
-    let values = batch(feed, &days, morning)?;
+    let values = Verdicts::new(feed, &days, morning)?;
     let (mut count, mut minimum, mut seen) = (0, 999.0, false);
-    for (jd, (visible, _)) in days.into_iter().zip(values) {
+    for (index, &jd) in days.iter().enumerate() {
+        let (visible, _) = values.day(feed, index)?;
         if visible {
             seen = true;
             #[cfg(test)]
@@ -184,8 +226,9 @@ fn first(
     );
     if morning && !seen && minimum > 10.0 {
         let days: Vec<_> = (7..31).map(|i| start - i as f64).collect();
-        let values = batch(feed, &days, true)?;
-        for (jd, (visible, _)) in days.into_iter().zip(values) {
+        let values = Verdicts::new(feed, &days, true)?;
+        for (index, &jd) in days.iter().enumerate() {
+            let (visible, _) = values.day(feed, index)?;
             if visible {
                 seen = true;
                 #[cfg(test)]
@@ -208,8 +251,9 @@ fn first(
         let days: Vec<_> = (begin..(begin + HELIACAL_SEARCH_BATCH_DAYS).min(HELIACAL_MAX_DAYS))
             .map(|i| start + i as f64)
             .collect();
-        let values = batch(feed, &days, morning)?;
-        for (jd, (visible, hit)) in days.into_iter().zip(values) {
+        let values = Verdicts::new(feed, &days, morning)?;
+        for (index, &jd) in days.iter().enumerate() {
+            let (visible, hit) = values.day(feed, index)?;
             if !visible {
                 count += 1;
                 let elongation = feed.elongation(jd)?;
@@ -293,7 +337,9 @@ fn walk(
                             ..(begin + HELIACAL_SEARCH_BATCH_DAYS).min(HELIACAL_MAX_DAYS))
                             .map(|i| start + i as f64)
                             .collect();
-                        for (visible, hit) in batch(feed, &days, false)? {
+                        let values = Verdicts::new(feed, &days, false)?;
+                        for index in 0..days.len() {
+                            let (visible, hit) = values.day(feed, index)?;
                             if visible {
                                 #[cfg(test)]
                                 observation::record(
@@ -316,8 +362,9 @@ fn walk(
                     ..(begin + HELIACAL_SEARCH_BATCH_DAYS).min(HELIACAL_MAX_DAYS))
                     .map(|i| start + i as f64)
                     .collect();
-                let values = batch(feed, &days, morning)?;
-                for (jd, (visible, hit)) in days.into_iter().zip(values) {
+                let values = Verdicts::new(feed, &days, morning)?;
+                for (index, &jd) in days.iter().enumerate() {
+                    let (visible, hit) = values.day(feed, index)?;
                     if visible {
                         last = hit;
                         seen = true;
@@ -580,6 +627,55 @@ mod tests {
             Err(Error::InvalidEclipseSearch { .. })
         ));
     }
+    /// Visible on the chosen days after 100, with elongation growing from zero.
+    struct Apparition {
+        served: bool,
+        visible: std::ops::Range<f64>,
+        acquired: usize,
+    }
+    impl HeliacalAcquisition for Apparition {
+        fn twilight_batch(&mut self, days: &[f64], _: bool) -> Result<Vec<(bool, f64)>> {
+            self.acquired += days.len();
+            let verdict = |jd: &f64| {
+                let visible = self.visible.contains(jd);
+                (visible, if visible { jd + 0.25 } else { 0.0 })
+            };
+            Ok(days.iter().map(verdict).collect())
+        }
+        fn serves_whole_batch(&mut self, _: &[f64], _: bool) -> Result<bool> {
+            Ok(self.served)
+        }
+        fn elongation(&mut self, jd: f64) -> Result<f64> {
+            Ok((jd - 100.0).abs())
+        }
+        fn visible(&mut self, jd: f64) -> Result<bool> {
+            Ok(jd.fract() > 0.27)
+        }
+    }
+    #[test]
+    fn served_batches_decide_alike_with_fewer_days() {
+        for event in [
+            HeliacalEvent::Rising,
+            HeliacalEvent::Setting,
+            HeliacalEvent::EveningFirst,
+            HeliacalEvent::MorningLast,
+        ] {
+            for visible in [107.0..150.0, 40.0..103.0, 90.0..320.0, 0.0..1.0] {
+                let [complete, daily] = [false, true].map(|served| {
+                    let mut feed = Apparition {
+                        served,
+                        visible: visible.clone(),
+                        acquired: 0,
+                    };
+                    let hit = search(&mut feed, 100.0, event, false, 0).unwrap();
+                    (hit.to_bits(), feed.acquired)
+                });
+                assert_eq!(complete.0, daily.0);
+                assert!(daily.1 <= complete.1);
+            }
+        }
+    }
+
     struct Marked {
         batches: Vec<Vec<f64>>,
         reads: Vec<f64>,

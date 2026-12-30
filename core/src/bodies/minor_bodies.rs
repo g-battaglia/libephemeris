@@ -801,10 +801,59 @@ pub fn planet_elements_at_time(jd_tt: f64) -> [(f64, f64, f64, f64, f64, f64, f6
 /// 200 below; `0.0` outside `(0,1)`; trapezoid endpoints weighted 1.0,
 /// interior 2.0, prefactor `2/pi`. Method: Murray & Dermott §6.4;
 /// Brouwer & Clemence Ch. XI.
+///
+/// Orbital elements and planetary axes are fixed, so every date asks for the
+/// same few coefficients. Each thread keeps recent results of the quadrature.
 pub fn laplace_coefficient(alpha: f64, s: f64, j: i32) -> f64 {
     if alpha >= 1.0 || alpha <= 0.0 {
         return 0.0;
     }
+    let Some(key) = laplace_key(alpha, s, j) else {
+        return laplace_quadrature(alpha, s, j);
+    };
+    let slot = laplace_slot(key);
+    LAPLACE_COEFFICIENTS.with_borrow_mut(|retained| {
+        if retained.is_empty() {
+            *retained = vec![(0, 0.0); LAPLACE_SLOTS];
+        }
+        let (retained_key, value) = &mut retained[slot];
+        if *retained_key != key {
+            *value = laplace_quadrature(alpha, s, j);
+            *retained_key = key;
+        }
+        *value
+    })
+}
+
+/// The bits of `alpha`, with the coefficient in the two highest ones: they are
+/// zero for every `alpha` inside `(0,1)`. The model reads three coefficients;
+/// any other order, or a NaN, has no key. Zero marks an empty slot.
+fn laplace_key(alpha: f64, s: f64, j: i32) -> Option<u64> {
+    let coefficient = match (s, j) {
+        (1.5, 1) => 0,
+        (1.5, 2) => 1,
+        (0.5, 1) => 2,
+        _ => return None,
+    };
+    (alpha > 0.0 && alpha < 1.0).then(|| alpha.to_bits() | (coefficient << 62))
+}
+
+/// Power of two; 4 KiB per thread that uses the model.
+const LAPLACE_SLOTS: usize = 256;
+
+thread_local! {
+    static LAPLACE_COEFFICIENTS: std::cell::RefCell<Vec<(u64, f64)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Direct-mapped position of one key; a collision only repeats a quadrature.
+fn laplace_slot(key: u64) -> usize {
+    let mixed = (key ^ (key >> 62)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (mixed >> (64 - LAPLACE_SLOTS.trailing_zeros())) as usize
+}
+
+/// The quadrature itself, for `alpha` inside `(0,1)`.
+fn laplace_quadrature(alpha: f64, s: f64, j: i32) -> f64 {
     let n_steps = if alpha > 0.7 { 500 } else { 200 };
     let dpsi = std::f64::consts::PI / (n_steps as f64);
     let mut result = 0.0;
@@ -1316,41 +1365,176 @@ pub fn ordered_minor_body_elements() -> Vec<(i32, OrbitalElements)> {
 /// epochs. Each result owns its elements with the same units and epoch basis
 /// as [`minor_body_elements`]. No model evaluation or source acquisition runs.
 pub fn ordered_minor_body_multi_elements() -> Vec<(i32, OrbitalElements)> {
-    MINOR_BODY_MULTI_TABLE
+    EPOCH_NODES
         .iter()
-        .map(|row| (row.body_id, elements_from_row(row)))
+        .flat_map(|group| group.nodes.iter().map(|node| group.row(node)))
+        .map(|row| (row.body_id, elements_from_row(&row)))
         .collect()
 }
 
 /// Base + multi-epoch nodes for a body in ascending epoch order: the curated base entry is woven in unless a
 /// table node already sits at its epoch. `None` without a multi-epoch
-/// table. Recomputed per call (tens of rows); the model caches the
-/// immutable merge, which is observationally identical. The curated
-/// epoch is the closest present-decade fit: dropping it loses ~300
-/// arcsec near the present, and cross-fading avoids steps at node
+/// table. The curated epoch is the closest present-decade fit: dropping it
+/// loses ~300 arcsec near the present, and cross-fading avoids steps at node
 /// switches.
 pub fn merged_epoch_nodes(body_id: i32) -> Option<Vec<OrbitalElements>> {
-    let base = minor_body_elements(body_id)?;
-    let mut nodes: Vec<OrbitalElements> = MINOR_BODY_MULTI_TABLE
-        .iter()
-        .filter(|row| row.body_id == body_id)
-        .map(elements_from_row)
-        .collect();
-    if nodes.is_empty() {
-        return None;
+    merged_epoch_rows(body_id).map(|rows| rows.iter().map(|row| elements_from_row(&row)).collect())
+}
+
+/// Consecutive rows of each body in [`MINOR_BODY_MULTI_TABLE`].
+const NODES_PER_BODY: usize = 81;
+
+/// The numbers of one multi-epoch row, in the units of [`MinorBodyRow`].
+#[derive(Clone, Copy)]
+struct EpochNode {
+    epoch: f64,
+    a: f64,
+    e: f64,
+    i_deg: f64,
+    omega_deg: f64,
+    node_deg: f64,
+    m0_deg: f64,
+    n_deg_day: f64,
+}
+
+/// All nodes of one body, in ascending epoch order.
+#[derive(Clone, Copy)]
+struct BodyNodes {
+    body_id: i32,
+    name: &'static str,
+    nodes: &'static [EpochNode; NODES_PER_BODY],
+}
+
+impl BodyNodes {
+    fn row(&self, node: &EpochNode) -> MinorBodyRow {
+        MinorBodyRow {
+            body_id: self.body_id,
+            name: self.name,
+            epoch: node.epoch,
+            a: node.a,
+            e: node.e,
+            i_deg: node.i_deg,
+            omega_deg: node.omega_deg,
+            node_deg: node.node_deg,
+            m0_deg: node.m0_deg,
+            n_deg_day: node.n_deg_day,
+        }
     }
-    if nodes
-        .iter()
-        .all(|e| (base.epoch - e.epoch).abs() > EPOCH_MERGE_TOL_DAYS)
-    {
-        nodes.push(base);
+}
+
+const NODE_BODIES: usize = MINOR_BODY_MULTI_TABLE.len() / NODES_PER_BODY;
+
+/// [`MINOR_BODY_MULTI_TABLE`] without its 2,916 name pointers. A table with
+/// pointers is relocated into private memory when the program is loaded; plain
+/// numbers stay in the shared pages of the executable.
+static NODE_NUMBERS: [[EpochNode; NODES_PER_BODY]; NODE_BODIES] = {
+    let rows = MINOR_BODY_MULTI_TABLE;
+    assert!(rows.len() % NODES_PER_BODY == 0);
+    let mut numbers = [[EpochNode {
+        epoch: 0.0,
+        a: 0.0,
+        e: 0.0,
+        i_deg: 0.0,
+        omega_deg: 0.0,
+        node_deg: 0.0,
+        m0_deg: 0.0,
+        n_deg_day: 0.0,
+    }; NODES_PER_BODY]; NODE_BODIES];
+    let mut index = 0;
+    while index < rows.len() {
+        let row = rows[index];
+        numbers[index / NODES_PER_BODY][index % NODES_PER_BODY] = EpochNode {
+            epoch: row.epoch,
+            a: row.a,
+            e: row.e,
+            i_deg: row.i_deg,
+            omega_deg: row.omega_deg,
+            node_deg: row.node_deg,
+            m0_deg: row.m0_deg,
+            n_deg_day: row.n_deg_day,
+        };
+        index += 1;
     }
-    nodes.sort_by(|a, b| {
-        a.epoch
-            .partial_cmp(&b.epoch)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    Some(nodes)
+    numbers
+};
+
+/// The bodies of [`NODE_NUMBERS`]. The build fails unless the table holds one
+/// complete group per body, with one name and ascending epochs, so a lookup
+/// borrows its group and needs no index of the rows.
+static EPOCH_NODES: [BodyNodes; NODE_BODIES] = {
+    let rows = MINOR_BODY_MULTI_TABLE;
+    let mut bodies = [BodyNodes {
+        body_id: 0,
+        name: "",
+        nodes: &NODE_NUMBERS[0],
+    }; NODE_BODIES];
+    let mut index = 0;
+    while index < rows.len() {
+        let (row, group) = (&rows[index], index / NODES_PER_BODY);
+        if index % NODES_PER_BODY == 0 {
+            let mut earlier = 0;
+            while earlier < group {
+                assert!(bodies[earlier].body_id != row.body_id);
+                earlier += 1;
+            }
+            bodies[group] = BodyNodes {
+                body_id: row.body_id,
+                name: row.name,
+                nodes: &NODE_NUMBERS[group],
+            };
+        } else {
+            assert!(row.body_id == bodies[group].body_id);
+            assert!(rows[index - 1].epoch < row.epoch);
+            let (name, first) = (row.name.as_bytes(), bodies[group].name.as_bytes());
+            assert!(name.len() == first.len());
+            let mut byte = 0;
+            while byte < name.len() {
+                assert!(name[byte] == first[byte]);
+                byte += 1;
+            }
+        }
+        index += 1;
+    }
+    bodies
+};
+
+/// The table rows behind [`merged_epoch_nodes`], in epoch order.
+struct MergedRows {
+    body: &'static BodyNodes,
+    /// Position and row of the curated entry, unless a node replaces it.
+    base: Option<(usize, &'static MinorBodyRow)>,
+}
+
+impl MergedRows {
+    fn len(&self) -> usize {
+        NODES_PER_BODY + usize::from(self.base.is_some())
+    }
+
+    fn row(&self, index: usize) -> MinorBodyRow {
+        match self.base {
+            Some((position, base)) if index == position => *base,
+            Some((position, _)) if index > position => self.body.row(&self.body.nodes[index - 1]),
+            _ => self.body.row(&self.body.nodes[index]),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = MinorBodyRow> + '_ {
+        (0..self.len()).map(|index| self.row(index))
+    }
+}
+
+fn merged_epoch_rows(body_id: i32) -> Option<MergedRows> {
+    let body = EPOCH_NODES.iter().find(|body| body.body_id == body_id)?;
+    let base = MINOR_BODY_TABLE.iter().find(|row| row.body_id == body_id)?;
+    let distinct = body
+        .nodes
+        .iter()
+        .all(|node| (base.epoch - node.epoch).abs() > EPOCH_MERGE_TOL_DAYS);
+    let position = body.nodes.partition_point(|node| node.epoch < base.epoch);
+    Some(MergedRows {
+        body,
+        base: distinct.then_some((position, base)),
+    })
 }
 
 /// Nearest element epoch plus a cross-fade partner near midpoints
@@ -1365,8 +1549,8 @@ pub fn epoch_elements_blend(
     if !jd_tt.is_finite() {
         return Err(Error::NonFiniteArgument { value: jd_tt });
     }
-    let base = minor_body_elements(body_id).ok_or(Error::UnknownBody { body_id })?;
-    let Some(entries) = merged_epoch_nodes(body_id) else {
+    let Some(entries) = merged_epoch_rows(body_id) else {
+        let base = minor_body_elements(body_id).ok_or(Error::UnknownBody { body_id })?;
         return Ok((base, None, 0.0));
     };
     let mut nearest_idx = 0;
@@ -1378,24 +1562,28 @@ pub fn epoch_elements_blend(
             nearest_idx = idx;
         }
     }
-    let nearest = &entries[nearest_idx];
+    let nearest = entries.row(nearest_idx);
     let other = if jd_tt >= nearest.epoch && nearest_idx + 1 < entries.len() {
-        Some(&entries[nearest_idx + 1])
+        Some(entries.row(nearest_idx + 1))
     } else if jd_tt < nearest.epoch && nearest_idx > 0 {
-        Some(&entries[nearest_idx - 1])
+        Some(entries.row(nearest_idx - 1))
     } else {
         None
     };
     let Some(other) = other else {
-        return Ok((entries[nearest_idx].clone(), None, 0.0));
+        return Ok((elements_from_row(&nearest), None, 0.0));
     };
     let midpoint = (nearest.epoch + other.epoch) / 2.0;
     let dist = (jd_tt - midpoint).abs();
     if dist >= EPOCH_BLEND_HALF_DAYS {
-        return Ok((entries[nearest_idx].clone(), None, 0.0));
+        return Ok((elements_from_row(&nearest), None, 0.0));
     }
     let weight = 0.5 * (1.0 - dist / EPOCH_BLEND_HALF_DAYS);
-    Ok((entries[nearest_idx].clone(), Some(other.clone()), weight))
+    Ok((
+        elements_from_row(&nearest),
+        Some(elements_from_row(&other)),
+        weight,
+    ))
 }
 
 /// Best elements for a body at the target time: the blend primary. The
@@ -2654,6 +2842,20 @@ mod tests {
         );
     }
 
+    /// The pointer-free copy returns every word and name of the source table.
+    #[test]
+    fn epoch_nodes_equal_the_source_rows() {
+        let ordered = ordered_minor_body_multi_elements();
+        assert_eq!(ordered.len(), MINOR_BODY_MULTI_TABLE.len());
+        for ((body_id, elements), row) in ordered.iter().zip(MINOR_BODY_MULTI_TABLE) {
+            assert_eq!(*body_id, row.body_id);
+            assert_eq!(
+                format!("{elements:?}"),
+                format!("{:?}", elements_from_row(row))
+            );
+        }
+    }
+
     #[test]
     fn base_table_dimensions_and_spot_rows() {
         assert_eq!(MINOR_BODY_TABLE.len(), 37);
@@ -3484,5 +3686,81 @@ mod nbody_source_record_tests {
             )
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod laplace_retention_tests {
+    use super::*;
+
+    /// Repeated, interleaved and evicted keys all return the quadrature's word.
+    #[test]
+    fn retained_coefficients_are_the_quadrature_words() {
+        let keys: Vec<(f64, f64, i32)> = (1..400)
+            .flat_map(|step| {
+                let alpha = f64::from(step) / 400.0;
+                [
+                    (alpha, 1.5, 1),
+                    (alpha, 1.5, 2),
+                    (alpha, 0.5, 1),
+                    // Not retained: the model never reads it.
+                    (alpha, 0.5, 2),
+                ]
+            })
+            .collect();
+        for _ in 0..2 {
+            for &(alpha, s, j) in &keys {
+                assert_eq!(
+                    laplace_coefficient(alpha, s, j).to_bits(),
+                    laplace_quadrature(alpha, s, j).to_bits()
+                );
+            }
+        }
+        for outside in [0.0, -0.0, -0.5, 1.0, 2.0] {
+            assert_eq!(laplace_coefficient(outside, 1.5, 1).to_bits(), 0);
+        }
+    }
+
+    /// Every body keeps the merge that a direct table scan produces.
+    #[test]
+    fn merged_nodes_equal_a_direct_scan_of_the_tables() {
+        for base in MINOR_BODY_TABLE {
+            let mut epochs: Vec<f64> = MINOR_BODY_MULTI_TABLE
+                .iter()
+                .filter(|row| row.body_id == base.body_id)
+                .map(|row| row.epoch)
+                .collect();
+            let nodes = merged_epoch_nodes(base.body_id);
+            if epochs.is_empty() {
+                assert!(nodes.is_none());
+                continue;
+            }
+            if epochs
+                .iter()
+                .all(|epoch| (base.epoch - epoch).abs() > EPOCH_MERGE_TOL_DAYS)
+            {
+                epochs.push(base.epoch);
+            }
+            epochs.sort_by(f64::total_cmp);
+            let merged: Vec<f64> = nodes.unwrap().iter().map(|node| node.epoch).collect();
+            assert_eq!(merged, epochs);
+        }
+        assert!(merged_epoch_nodes(999_999).is_none());
+    }
+
+    #[test]
+    fn a_colliding_key_never_reads_the_retained_one() {
+        let first = (0.25, 1.5, 1);
+        let slot = |(alpha, s, j)| laplace_slot(laplace_key(alpha, s, j).unwrap());
+        let second = (1..20_000)
+            .map(|step| (0.25 + f64::from(step) * 1e-5, 1.5, 1))
+            .find(|key| slot(*key) == slot(first))
+            .expect("the slots collide within 20000 keys");
+        for (alpha, s, j) in [first, second, first] {
+            assert_eq!(
+                laplace_coefficient(alpha, s, j).to_bits(),
+                laplace_quadrature(alpha, s, j).to_bits()
+            );
+        }
     }
 }

@@ -41,6 +41,8 @@ use crate::leb::LebFile;
 use std::collections::HashMap;
 #[path = "config/data.rs"]
 pub mod data;
+#[path = "config/deferred_warnings.rs"]
+pub(crate) mod deferred_warnings;
 #[path = "config/download_surface.rs"]
 pub mod download_surface;
 #[path = "config/hypothetical.rs"]
@@ -132,10 +134,36 @@ enum SessionResources {
     All,
 }
 
+/// Deliver this thread's acquisition warnings after `operation` returns.
+///
+/// An adapter that serializes session acquisition should take and release its
+/// own locks **inside** this closure. A host logger can then safely reenter the
+/// adapter. Nested calls queue warnings in order until the outermost scope
+/// returns, including on an `Err` result. Unwinding drops the pending queue.
+/// A returned value must not retain a lock needed by the logger.
+pub fn with_deferred_warnings<T>(operation: impl FnOnce() -> T) -> T {
+    let _warnings = deferred_warnings::DeferredWarnings::begin();
+    operation()
+}
+
+/// Look at the data a calculation would use without reporting an optional LEB
+/// that cannot be opened.
+///
+/// Automatic mode opens such a file again, and warns again, for every request.
+/// `inspect` is not a request: the first calculation reports the failure itself.
+/// Only that warning is withheld, only on this thread and only while it runs.
+pub fn inspect_available_data<T>(inspect: impl FnOnce() -> T) -> T {
+    deferred_warnings::while_inspecting(inspect)
+}
+
 // Keep this emission in the configuration module so logger targets and
 // module-path filters retain their existing meaning.
 fn warn_optional_leb_open(path: &std::path::Path, error: &Error) {
-    log::warn!("Failed to open optional LEB {}: {error}", path.display());
+    if deferred_warnings::is_inspecting() {
+        return;
+    }
+    let message = format!("Failed to open optional LEB {}: {error}", path.display());
+    deferred_warnings::warn_or_defer(message, |message| log::warn!("{message}"));
 }
 
 impl Runtime {
@@ -739,6 +767,7 @@ impl Runtime {
     /// LEB mode propagates file errors; auto returns `None` for an unavailable or
     /// invalid optional container. Resource-policy failures always propagate.
     pub fn leb_reader(&self) -> Result<Option<LebFile>> {
+        let _warnings = deferred_warnings::DeferredWarnings::begin();
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;
@@ -794,6 +823,7 @@ impl Runtime {
         if !(0..=1).contains(&index) {
             return Ok((String::new(), 0.0, 0.0, 0));
         }
+        let _warnings = deferred_warnings::DeferredWarnings::begin();
         let mut state = self.lock();
         let mut context = self.resolve(&state)?;
         self.attach_readers(&mut state, &mut context)?;

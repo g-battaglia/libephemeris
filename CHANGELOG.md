@@ -1,5 +1,50 @@
 # Changelog
 
+## 5.1.0 (Python) · 2.1.0 (Rust core)
+
+- Add `config::with_deferred_warnings()` so adapters can deliver acquisition
+  warnings after releasing their own locks, even if a logger reenters them.
+
+- Remove work that was computed and then discarded or repeated in positions,
+  houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
+  speeds, errors and warnings keep the same bits.
+- Retain decoded LEB2 chunks of the bundled image and of indexed files in a
+  compact lossless form. The bundled image keeps at most 512 KiB, and
+  `leb_limits.cache_bytes` now defaults to 3 MiB instead of 8 MiB; an explicit
+  value is still honored. A chunk is retained from its second use.
+- Apply those shortcuts only when every service they skip is native and cannot
+  refuse a request. A custom calculator, clock, observer, `fallible` trace sink
+  or a session with a single-use Delta T keeps its complete call sequence.
+- Add `LebFile::frames_fit_limits()`, which reports whether an indexed file can
+  serve all of its stored rows, frames and directories within its limits.
+- Add `LebFile::serves_every_read()`, which tells whether no read of an image can
+  fail: a published LEB2 file with limits at least as wide as the defaults. Add
+  `trace::records_operations()`, which tells whether calls are being recorded.
+- Leave out the reads of an eclipse, occultation or heliacal search only when the
+  files serve every read. A damaged, unpublished or tightly limited file runs the
+  complete search, so an unreadable frame is reported as before.
+- Apply the same rule to the rate samples of topocentric, rise/set, occultation
+  and local eclipse positions: a gap between the nutation of two files is reported
+  as before. A heliacal search over JPL kernels, or without files, is complete too.
+- Include every file with a nutation table in that rule, also one without bodies,
+  and ask the table that is really read whether it covers the whole interval.
+- Let `frames_fit_limits()` count the rows and frames that stay retained while the
+  next one is read, so an accepted file never exhausts its working budget.
+- Do not let readers of one busy allocation domain use up the decode permits of
+  independent files, and keep the retained data after a request above a fixed limit.
+- Keep every read of a heliacal or solar eclipse search while calls are being
+  recorded or IERS rows are acquired on demand, so an observer or a resolver
+  receives them all.
+- Let `frames_fit_limits()` refuse a blob made of several zstd frames, whose later
+  windows its first header does not show, and a nutation, Delta-T or star record
+  larger than one permitted read.
+- Report the overflow of extreme stored coefficients as before, and build again
+  with the declared Rust 1.86.
+- Add `config::inspect_available_data()`, which looks at the selected data without
+  reporting an unreadable optional LEB; every calculation still reports it.
+- Do not deliver a data warning again from inside its own delivery, so a logger
+  that uses the same runtime cannot recurse.
+
 ## 5.0.0 (Python) · 2.0.0 (Rust core)
 
 - Add the optional DE441-H1 harmonic model and enable it in the Python wheel.

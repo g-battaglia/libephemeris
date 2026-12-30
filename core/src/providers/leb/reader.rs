@@ -904,6 +904,40 @@ pub(super) fn decompress_body_window_words_limited(
     Ok(words)
 }
 
+/// Retain only the varying bytes of validated shuffled frame bytes.
+pub(super) fn compact_frame(
+    shuffled: &[u8],
+    segment_count: u32,
+) -> Result<compact_frame::CompactFrame> {
+    compact_frame::CompactFrame::new(shuffled, segment_count as usize).ok_or_else(|| {
+        Error::LebCorrupt {
+            what: "LEB2 coefficient blob".into(),
+            offset: 0,
+        }
+    })
+}
+
+/// Assemble consecutive complete rows of validated shuffled frame bytes.
+/// Bytes carry the payload bits without floating-point arithmetic.
+pub(super) fn shuffled_rows(
+    shuffled: &[u8],
+    segment_count: u32,
+    rows: std::ops::Range<u32>,
+) -> Vec<f64> {
+    let words = shuffled.len() / SHUFFLE_LANES;
+    let segments = segment_count as usize;
+    let lanes: [&[u8]; SHUFFLE_LANES] =
+        std::array::from_fn(|lane| &shuffled[lane * words..(lane + 1) * words]);
+    let mut values = Vec::with_capacity(rows.len() * (words / segments));
+    for segment in rows {
+        for column in 0..words / segments {
+            let word = column * segments + segment as usize;
+            values.push(f64::from_le_bytes(lanes.map(|lane| lane[word])));
+        }
+    }
+    values
+}
+
 /// Visit validated shuffled words in their final segment-major order.
 /// The shared decoder has proved exact geometry before this helper is called:
 /// `decoded.len() = segments * coefficients_per_segment * 8`. Thus every
@@ -931,7 +965,7 @@ fn for_each_segment_word(
 
 /// Decode only the shuffled coefficient-major payload. Geometry, streaming
 /// output and positional window admission belong to this single shared path.
-fn decompress_shuffled_limited(
+pub(super) fn decompress_shuffled_limited(
     compressed: &[u8],
     uncompressed_size: u64,
     segment_count: u32,
@@ -980,25 +1014,21 @@ fn decompress_shuffled_limited(
         && zstd::zstd_safe::find_frame_compressed_size(compressed)
             .is_ok_and(|frame_size| frame_size == compressed.len())
     {
-        let mut decoder = zstd::bulk::Decompressor::new().map_err(|_| Error::LebCorrupt {
-            what: "LEB2 zstd frame".into(),
+        let corrupt = |what: &str| Error::LebCorrupt {
+            what: what.into(),
             offset: 0,
-        })?;
+        };
+        let mut decoder =
+            zstd::bulk::Decompressor::new().map_err(|_| corrupt("LEB2 zstd frame"))?;
         if let Some(window) = window_log_max {
             decoder
                 .window_log_max(window)
-                .map_err(|_| Error::LebCorrupt {
-                    what: "LEB2 zstd window".into(),
-                    offset: 0,
-                })?;
+                .map_err(|_| corrupt("LEB2 zstd window"))?;
         }
         let mut decoded = Vec::with_capacity(limit);
         decoder
             .decompress_to_buffer(compressed, &mut decoded)
-            .map_err(|_| Error::LebCorrupt {
-                what: "LEB2 zstd frame".into(),
-                offset: 0,
-            })?;
+            .map_err(|_| corrupt("LEB2 zstd frame"))?;
         if decoded.len() != expected_len {
             return Err(Error::LebCorrupt {
                 what: "LEB2 zstd frame".into(),
@@ -1951,6 +1981,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -1987,6 +2018,7 @@ impl LebFile {
                 index,
                 cache,
                 sha256: std::sync::OnceLock::from(expected.to_owned()),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2007,6 +2039,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::from(storage::medium_snapshot_digest().to_owned()),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2027,6 +2060,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2049,6 +2083,7 @@ impl LebFile {
                 index,
                 cache: Arc::new(LebChunkCache::with_contiguous_window_byte_budget(max_bytes)),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2090,6 +2125,45 @@ impl LebFile {
                 crate::download::hex_of(&Sha256::digest(bytes))
             })
             .as_str())
+    }
+
+    /// Whether every read inside the coverage of a body is certain to succeed.
+    ///
+    /// A caller may then leave out a read whose value it does not need. This
+    /// holds for an image that is, byte for byte, a published LEB2 file and
+    /// whose reader has limits at least as wide as the defaults, which admit
+    /// all of those files. Any other image may hold a frame that cannot be
+    /// decoded, or that its limits refuse.
+    ///
+    /// `requested_reads` is the number of reads of the complete calculation.
+    /// An image that was not hashed yet is hashed only once its callers asked
+    /// for more work than that; until then the answer is `false`. The bundled
+    /// image and hashed ones answer at once, and a failed hash is a `false`.
+    pub fn serves_every_read(&self, requested_reads: usize) -> bool {
+        /// File bytes that are hashed in less time than one complete read.
+        const HASHED_BYTES_PER_READ: usize = 32 * 1024;
+        let Some(image) = &self.image else {
+            return false;
+        };
+        let admitted = match image.bytes.source() {
+            LebSource::Slice(_) => true,
+            LebSource::Positional(file) => file.limits.admit_published_files(),
+        };
+        if !admitted || self.format().ok() != Some(LebFormat::Leb2V2) {
+            return false;
+        }
+        if image.sha256.get().is_none() {
+            let enough = image.bytes.source().len() / HASHED_BYTES_PER_READ;
+            let requested = requested_reads.min(enough);
+            let before = image
+                .requested_reads
+                .fetch_add(requested, std::sync::atomic::Ordering::Relaxed);
+            if before.saturating_add(requested) < enough {
+                return false;
+            }
+        }
+        self.sha256()
+            .is_ok_and(crate::download::is_published_leb_digest)
     }
 
     /// Borrow the cache paired with this immutable image. Kept crate-local so
@@ -2197,6 +2271,7 @@ impl LebFile {
                     DEFAULT_CHUNK_CACHE_BYTES,
                 )),
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
@@ -2217,6 +2292,33 @@ impl LebFile {
         Self::open_indexed_with_resources(path, IndexedResources::new(limits))
     }
 
+    /// Whether every stored coefficient read fits the limits of this positional
+    /// image. Contiguous images have none and return `true`.
+    ///
+    /// A valid file may exceed the limits, and each read would then fail only
+    /// when it is first requested. A caller that chose positional reads on its
+    /// own, without a request for these limits, can check once after opening and
+    /// choose another reader. The check covers the compressed and decoded size
+    /// of each frame, its advertised zstd window, uncompressed rows and all the
+    /// directories retained together. Every decode must fit next to a full
+    /// coefficient cache, because retained words use the working budget too. It
+    /// assumes one decode at a time and no later image in the same allocation
+    /// domain. After other reads the answer
+    /// can only be more cautious.
+    ///
+    /// Only directories and frame headers are read, without retaining them. A
+    /// frame that does not declare its decoded size returns `false`; malformed
+    /// directories propagate their error.
+    pub fn frames_fit_limits(&self) -> Result<bool> {
+        match self.source()? {
+            access::LebSource::Slice(_) => Ok(true),
+            access::LebSource::Positional(file) => match limits::reads_fit(self.index()?, file) {
+                Err(Error::ResourceLimit { .. }) => Ok(false),
+                outcome => outcome,
+            },
+        }
+    }
+
     /// Attach another immutable image to an existing indexed allocation domain.
     pub(crate) fn open_indexed_with_resources(
         path: &std::path::Path,
@@ -2232,12 +2334,14 @@ impl LebFile {
                 index,
                 cache,
                 sha256: std::sync::OnceLock::new(),
+                requested_reads: Default::default(),
             })),
         })
     }
 
     /// Whether this live handle owns immutable heap bytes, without mappings or
     /// positional admission. Session reuse must also establish native dispatch.
+    #[cfg(test)]
     pub(crate) fn is_owned_image(&self) -> bool {
         self.image.as_ref().is_some_and(|image| {
             matches!(

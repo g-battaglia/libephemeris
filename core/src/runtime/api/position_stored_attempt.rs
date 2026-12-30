@@ -15,6 +15,28 @@ use crate::sidereal::{DynamicAnchorProvider, resolve_sidereal_route, strip_to_ba
 use super::super::owned_apparent_session_tests::record_owned_apparent_admission;
 
 impl Session {
+    /// Token under which this request may reuse states of the Session's images.
+    ///
+    /// Both stored modes serve from the same Session-owned images. An indexed or
+    /// mapped image is immutable for as long as its handle lives, the contract
+    /// its decoded-chunk cache already relies on. A refused request retains
+    /// nothing, so Auto's later routes are unaffected. Opaque models and anchor
+    /// rows, or a closed image, never opt in.
+    pub(super) fn immutable_producer(
+        &self,
+        acquisitions: &PositionAcquisitions<'_>,
+    ) -> Option<std::num::NonZeroU64> {
+        let images = self.ctx.leb_files();
+        let admitted = matches!(
+            self.ctx.mode(),
+            ProviderMode::SealedLeb | ProviderMode::Auto
+        ) && !images.is_empty()
+            && !images.iter().any(crate::leb::LebFile::is_closed)
+            && acquisitions.anchor_rows.is_none()
+            && acquisitions.models.is_none();
+        self.owned_apparent_id.filter(|_| admitted)
+    }
+
     /// Attempt stored body serving after raw flag admission and the diagnostic
     /// snapshot. The coordinator owns early routes, retries and final packaging.
     ///
@@ -66,17 +88,7 @@ impl Session {
         let fast_live = fast_owner
             .as_ref()
             .map(|owner| owner as &dyn crate::sidereal::DynamicAnchorProvider);
-        let owned_apparent_id = (self.ctx.mode() == ProviderMode::SealedLeb
-            && !self.ctx.leb_files().is_empty()
-            && self
-                .ctx
-                .leb_files()
-                .iter()
-                .all(crate::leb::LebFile::is_owned_image)
-            && acquisitions.anchor_rows.is_none()
-            && acquisitions.models.is_none())
-        .then_some(self.owned_apparent_id)
-        .flatten();
+        let owned_apparent_id = self.immutable_producer(acquisitions);
         self.with_serving_stack(|stack| {
             // The existing constructor has already admitted the actual native
             // provider and strict handle state. Opaque models/anchors never opt in.

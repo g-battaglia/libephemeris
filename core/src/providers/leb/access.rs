@@ -37,12 +37,53 @@ impl Default for IndexedLimits {
     fn default() -> Self {
         Self {
             metadata_bytes: 8 * 1024 * 1024,
-            cache_bytes: 8 * 1024 * 1024,
+            cache_bytes: index::INDEXED_FRAME_CACHE_BYTES,
             working_bytes: 64 * 1024 * 1024,
             compressed_bytes: 4 * 1024 * 1024,
             frame_bytes: 8 * 1024 * 1024,
             window_log_max: 23,
         }
+    }
+}
+
+impl IndexedLimits {
+    /// Whether a full retained cache leaves room for the largest decode
+    /// reservation these limits admit (see `LebSource::reserve_decode`).
+    pub(super) fn fits_retained_and_decoding(&self) -> bool {
+        let largest_decode = self
+            .frame_bytes
+            .checked_mul(4)
+            .and_then(|bytes| bytes.checked_add(self.compressed_bytes))
+            .and_then(|bytes| bytes.checked_add(1usize.checked_shl(self.window_log_max)?))
+            .and_then(|bytes| bytes.checked_add(1));
+        largest_decode
+            .and_then(|bytes| bytes.checked_add(self.cache_bytes))
+            .is_some_and(|bytes| bytes <= self.working_bytes)
+    }
+
+    /// Whether each read of a published file fits: the defaults admit them all.
+    /// The cache only decides what is kept, so any size of it qualifies.
+    pub(super) fn admit_published_files(&self) -> bool {
+        let default = Self::default();
+        self.metadata_bytes >= default.metadata_bytes
+            && self.working_bytes >= default.working_bytes
+            && self.compressed_bytes >= default.compressed_bytes
+            && self.frame_bytes >= default.frame_bytes
+            && self.window_log_max >= default.window_log_max
+            && self.fits_retained_and_decoding()
+    }
+}
+
+impl IndexedLimits {
+    /// Working bytes reserved to decode one frame.
+    pub(super) fn decode_bytes(&self, frame: u64, compressed: u64) -> Result<usize> {
+        frame
+            .checked_mul(4)
+            .and_then(|count| count.checked_add(compressed))
+            .and_then(|count| count.checked_add(1u64 << self.window_log_max))
+            .and_then(|count| count.checked_add(1))
+            .and_then(|count| usize::try_from(count).ok())
+            .ok_or_else(|| corrupt("decode reservation", 0))
     }
 }
 
@@ -188,14 +229,21 @@ impl PositionalFile {
         Ok(())
     }
 
-    pub(super) fn read_exact(&self, offset: usize, mut output: &mut [u8]) -> Result<()> {
+    pub(super) fn read_exact(&self, offset: usize, output: &mut [u8]) -> Result<()> {
+        self.validate_identity()?;
+        self.read_unvalidated(offset, output)?;
+        self.validate_identity()
+    }
+
+    /// [`Self::read_exact`] for one of many small reads, whose caller validates
+    /// the identity of the file once after the last one.
+    pub(super) fn read_unvalidated(&self, offset: usize, mut output: &mut [u8]) -> Result<()> {
         if offset
             .checked_add(output.len())
             .is_none_or(|end| end > self.len())
         {
             return Err(corrupt("positional range", offset));
         }
-        self.validate_identity()?;
         let mut at = offset as u64;
         while !output.is_empty() {
             #[cfg(unix)]
@@ -223,7 +271,7 @@ impl PositionalFile {
                 Err(error) => return Err(io_error(&self.path, error)),
             }
         }
-        self.validate_identity()
+        Ok(())
     }
 
     pub(super) fn read_index(&mut self) -> Result<FileIndex> {
@@ -348,6 +396,19 @@ impl<'a> LebSource<'a> {
         Ok(())
     }
 
+    /// Whether the working budget refused this decode only because other words
+    /// were live. Every other limit refuses the same decode again.
+    pub(super) fn refused_for_live_words(self, error: &Error, frame: u64, compressed: u64) -> bool {
+        let Self::Positional(file) = self else {
+            return false;
+        };
+        matches!(error, Error::ResourceLimit { resource, .. } if *resource == resources::WORKING)
+            && file
+                .limits
+                .decode_bytes(frame, compressed)
+                .is_ok_and(|bytes| bytes <= file.limits.working_bytes)
+    }
+
     /// Reserve scratch before reading compressed bytes. Four frame capacities
     /// cover decoded/shuffled/reordered/word buffers; the gate permits one
     /// decoder window per shared store. Only final word capacity remains leased.
@@ -359,13 +420,7 @@ impl<'a> LebSource<'a> {
         let Self::Positional(file) = self else {
             return Ok(None);
         };
-        let bytes = frame
-            .checked_mul(4)
-            .and_then(|count| count.checked_add(compressed))
-            .and_then(|count| count.checked_add(1u64 << file.limits.window_log_max))
-            .and_then(|count| count.checked_add(1))
-            .and_then(|count| usize::try_from(count).ok())
-            .ok_or_else(|| corrupt("decode reservation", 0))?;
+        let bytes = file.limits.decode_bytes(frame, compressed)?;
         Ok(Some(file.resources.working.reserve(bytes)?))
     }
 

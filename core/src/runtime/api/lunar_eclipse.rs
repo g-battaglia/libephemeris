@@ -90,7 +90,12 @@ impl Session {
                     geopos[0],
                     geopos[1],
                     geopos[2],
-                )?;
+                )?
+                .with_native_sources(
+                    stack.delta_cfg,
+                    self.ctx.leb_files(),
+                    crate::events::EVENT_READS,
+                );
                 events::LunarLocalEphemeris::how_attr(&bound, jd_ut)
             });
         }

@@ -79,7 +79,12 @@ impl Session {
                     site[0],
                     site[1],
                     site[2],
-                )?;
+                )?
+                .with_native_sources(
+                    stack.delta_cfg,
+                    self.ctx.leb_files(),
+                    crate::events::LOCAL_SEARCH_READS,
+                );
                 lunar::lun_eclipse_when_loc_sealed(&serving, jd_ut, backwards)
             });
         }

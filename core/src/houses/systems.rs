@@ -666,10 +666,11 @@ pub(super) fn clamp_ascensional_product(prod: f64) -> f64 {
 fn iterate_placidus(armc_deg: f64, rad_lat: f64, rad_eps: f64, offset_deg: f64) -> Option<f64> {
     let mut ra = wrap360(armc_deg + offset_deg);
     let mut prev_diff = f64::INFINITY;
+    let (tan_lat, tan_eps) = (rad_lat.tan(), rad_eps.tan());
     for iteration in 0..PLACIDUS_MAX_ITERATIONS {
         let sin_ra = ra.to_radians().sin();
-        let tan_dec = sin_ra * rad_eps.tan();
-        let prod = clamp_ascensional_product(rad_lat.tan() * tan_dec);
+        let tan_dec = sin_ra * tan_eps;
+        let prod = clamp_ascensional_product(tan_lat * tan_dec);
         let ad_deg = prod.asin().to_degrees();
         let mut new_ra = ra;
         if offset_deg == 30.0 {
@@ -709,11 +710,11 @@ fn iterate_placidus(armc_deg: f64, rad_lat: f64, rad_eps: f64, offset_deg: f64) 
 }
 
 /// Ascensional difference in degrees at a degree-valued right ascension.
-/// Latitude and obliquity are radians. The circumpolar product is clamped
+/// Latitude and obliquity are supplied as their tangents. The circumpolar product is clamped
 /// consistently with the fixed-point solver, giving a result in `[-90, 90]`.
-fn placidus_ad_deg_at(armc_term: f64, rad_lat: f64, rad_eps: f64) -> f64 {
-    let tan_dec = armc_term.to_radians().sin() * rad_eps.tan();
-    let prod = clamp_ascensional_product(rad_lat.tan() * tan_dec);
+fn placidus_ad_deg_at(armc_term: f64, tan_lat: f64, tan_eps: f64) -> f64 {
+    let tan_dec = armc_term.to_radians().sin() * tan_eps;
+    let prod = clamp_ascensional_product(tan_lat * tan_dec);
     prod.asin().to_degrees()
 }
 
@@ -741,12 +742,13 @@ fn bisect_placidus(armc_deg: f64, rad_lat: f64, rad_eps: f64, offset_deg: f64) -
     } else {
         (1.0 / 3.0, 60.0, true)
     };
+    let (tan_lat, tan_eps) = (rad_lat.tan(), rad_eps.tan());
     let g = |x: f64| -> f64 {
         if from_ic {
-            let ad = placidus_ad_deg_at(armc_deg + 180.0 - x, rad_lat, rad_eps);
+            let ad = placidus_ad_deg_at(armc_deg + 180.0 - x, tan_lat, tan_eps);
             x - frac * (90.0 - ad)
         } else {
-            let ad = placidus_ad_deg_at(armc_deg + x, rad_lat, rad_eps);
+            let ad = placidus_ad_deg_at(armc_deg + x, tan_lat, tan_eps);
             x - frac * (90.0 + ad)
         }
     };

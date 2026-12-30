@@ -48,6 +48,7 @@ impl Runtime {
             }
         }
         let remote_client = self.get_horizons_client()?;
+        let _warnings = super::deferred_warnings::DeferredWarnings::begin();
         let (mut state, mut context) = self.reader_snapshot_selected(resources)?;
         if let Some(client) = remote_client {
             context = context.with_shared_horizons_client(client);

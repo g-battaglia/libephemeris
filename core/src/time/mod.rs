@@ -1439,6 +1439,15 @@ pub struct DeltaTConfig<'a> {
     pub smh2016_lookup_seconds: Option<&'a dyn Fn(f64) -> Option<f64>>,
 }
 
+impl DeltaTConfig<'_> {
+    /// Whether an equal epoch always has the same outcome and nothing else
+    /// to observe. Observed IERS rows are acquired on demand: a read can
+    /// change the next one, so every original read must be kept.
+    pub(crate) fn repeats_exactly(&self) -> bool {
+        self.user_override_days.is_some() || !self.iers_enabled
+    }
+}
+
 impl Default for DeltaTConfig<'_> {
     /// the model global defaults: `smh2016`, no override, default tidal
     /// acceleration, IERS disabled, no providers. A bare default carries
@@ -2242,7 +2251,7 @@ pub(crate) fn sample_geometric_tt(
 // specifies; nonfinite epochs and required provider failures return errors.
 
 use crate::positions::{
-    ecliptic_pole_vondrak, equator_pole_vondrak, vondrak_mean_obliquity_deg,
+    ecliptic_pole_vondrak, equator_pole_vondrak, mean_obliquity_between_poles_rad,
     vondrak_mean_obliquity_rad,
 };
 
@@ -2613,6 +2622,18 @@ pub fn apparent_sidereal_time_deg(
         });
     }
     let gmst = mean_sidereal_time_deg(jd_ut1, dt)?;
+    apparent_from_mean_deg(gmst, jd_ut1, longitude_deg, dt, dpsi_deg, eps_true_deg)
+}
+
+/// Add the equation of the equinoxes and the longitude to a mean angle.
+fn apparent_from_mean_deg(
+    gmst: f64,
+    jd_ut1: f64,
+    longitude_deg: f64,
+    dt: &SiderealDeltaT,
+    dpsi_deg: f64,
+    eps_true_deg: f64,
+) -> Result<f64> {
     let eoe = equation_of_equinoxes_deg(dpsi_deg, eps_true_deg)?;
     if gmst.is_nan() {
         return Ok(gmst);
@@ -2785,9 +2806,17 @@ pub fn house_armc_obliquity_deg(
         return Err(Error::NonFiniteArgument { value: deps_deg });
     }
     let jd_tt = tjdut + dt.delta_t_days();
-    let eps_mean = vondrak_mean_obliquity_deg(jd_tt)?;
+    if !jd_tt.is_finite() {
+        return Err(Error::NonFiniteArgument { value: jd_tt });
+    }
+    // The obliquity and the equinox phase use the same mean poles.
+    let equator_pole = equator_pole_vondrak(jd_tt);
+    let ecliptic_pole = ecliptic_pole_vondrak(jd_tt);
+    let eps_mean = mean_obliquity_between_poles_rad(ecliptic_pole, equator_pole).to_degrees();
     let eps_true = eps_mean + deps_deg;
-    let armc0 = apparent_sidereal_time_deg(tjdut, 0.0, dt, dpsi_deg, eps_true)?;
+    let gmst =
+        canonical_sidereal::mean_degrees_from_poles(tjdut, jd_tt, equator_pole, ecliptic_pole)?;
+    let armc0 = apparent_from_mean_deg(gmst, tjdut, 0.0, dt, dpsi_deg, eps_true)?;
     Ok((armc0, eps_true))
 }
 
@@ -2796,6 +2825,7 @@ pub(crate) mod public_sidereal;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::positions::vondrak_mean_obliquity_deg;
 
     const GREG: Calendar = Calendar::Gregorian;
     const JUL: Calendar = Calendar::Julian;
@@ -6247,7 +6277,8 @@ mod time11_pipeline_a_tests {
             SiderealDeltaT::try_new(dt, bound.offset_lo_deg(), bound.offset_hi_deg()).unwrap();
         let expected = greenwich_apparent_sidereal_time_hours(
             jd,
-            vondrak_mean_obliquity_deg(jd + dt).unwrap() + (-0.0001f64).to_degrees(),
+            crate::positions::vondrak_mean_obliquity_deg(jd + dt).unwrap()
+                + (-0.0001f64).to_degrees(),
             0.0002f64.to_degrees(),
             &sdt,
         )

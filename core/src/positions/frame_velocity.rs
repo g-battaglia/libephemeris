@@ -1118,8 +1118,15 @@ pub(super) fn frame_sin_cos_words(
         let k = 2 * n;
         sine_term = sine_term * negative_square / Word::from((k * (k + 1)) as f64);
         cosine_term = cosine_term * negative_square / Word::from(((k - 1) * k) as f64);
-        sine = sine + sine_term;
-        cosine = cosine + cosine_term;
+        let sums = [sine + sine_term, cosine + cosine_term];
+        // Below half a unit of a sum's low word a term changes nothing. From the
+        // third on every term is under a quarter of its predecessor, which also
+        // covers the narrower spacing below a power of two: the rest is idle.
+        let settled = n > 2 && same_words(sums[0], sine) && same_words(sums[1], cosine);
+        [sine, cosine] = sums;
+        if settled {
+            break;
+        }
     }
     Ok(match (quadrant_hi + quadrant_lo) & 3 {
         0 => (sine, cosine),
@@ -1127,6 +1134,10 @@ pub(super) fn frame_sin_cos_words(
         2 => (-sine, -cosine),
         _ => (-cosine, sine),
     })
+}
+
+fn same_words(a: super::derivative::AngularWord, b: super::derivative::AngularWord) -> bool {
+    a.hi.to_bits() == b.hi.to_bits() && a.lo.to_bits() == b.lo.to_bits()
 }
 
 /// Reduce one exact binary64 operand to a quarter-turn and a small residual.
@@ -1320,6 +1331,67 @@ mod compensated_frame_tests {
 mod date_frame_word_tests {
     use super::super::derivative::AngularWord as Word;
     use super::*;
+
+    /// The complete 24-update series after the same reduction.
+    fn complete_sin_cos_words(angle: Word) -> (Word, Word) {
+        let (quadrant_hi, hi) = reduce_frame_angle(angle.hi);
+        let (quadrant_lo, lo) = reduce_frame_angle(angle.lo);
+        let x = hi + lo;
+        let negative_square = -(x * x);
+        let (mut sine, mut cosine) = (x, Word::from(1.0));
+        let (mut sine_term, mut cosine_term) = (sine, cosine);
+        for n in 1..=24 {
+            let k = 2 * n;
+            sine_term = sine_term * negative_square / Word::from((k * (k + 1)) as f64);
+            cosine_term = cosine_term * negative_square / Word::from(((k - 1) * k) as f64);
+            sine = sine + sine_term;
+            cosine = cosine + cosine_term;
+        }
+        match (quadrant_hi + quadrant_lo) & 3 {
+            0 => (sine, cosine),
+            1 => (cosine, -sine),
+            2 => (-sine, -cosine),
+            _ => (-cosine, sine),
+        }
+    }
+
+    #[test]
+    fn settled_rotation_words_equal_the_complete_series() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut random = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut angles = vec![
+            Word::from(f64::MIN_POSITIVE),
+            Word::from(f64::from_bits(1)),
+            Word::from(std::f64::consts::FRAC_PI_2),
+            Word::from(-std::f64::consts::PI),
+        ];
+        for _ in 0..200_000 {
+            // Magnitudes from 2^-120 to 2^4, with an independent low word.
+            let exponent = 2.0_f64.powi((random() % 124) as i32 - 120);
+            let hi = ((random() >> 11) as f64 / 2.0_f64.powi(52) - 1.0) * exponent;
+            let lo = ((random() >> 11) as f64 / 2.0_f64.powi(52) - 1.0) * hi.abs() * f64::EPSILON;
+            angles.push(Word { hi, lo: lo / 2.0 });
+            // The range of the precession arguments.
+            let small = (random() >> 11) as f64 / 2.0_f64.powi(53) - 0.5;
+            angles.push(Word::from(std::f64::consts::TAU) * Word::from(small));
+        }
+        for angle in angles {
+            let settled = frame_sin_cos_words(angle).unwrap();
+            let complete = complete_sin_cos_words(angle);
+            assert!(
+                same_words(settled.0, complete.0) && same_words(settled.1, complete.1),
+                "angle=({:e}, {:e})",
+                angle.hi,
+                angle.lo
+            );
+        }
+    }
+
     #[test]
     fn rotation_words_cover_large_finite_angles_and_original_value_residuals() {
         // Independent 1000-decimal mathematical sin/cos of exact input words.

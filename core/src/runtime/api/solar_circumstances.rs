@@ -96,7 +96,12 @@ impl Session {
                     site[0],
                     site[1],
                     site[2],
-                )?;
+                )?
+                .with_native_sources(
+                    stack.delta_cfg,
+                    self.ctx.leb_files(),
+                    crate::events::EVENT_READS,
+                );
                 solar::sol_how_sealed(&bound, jd)
             });
         }
@@ -125,7 +130,12 @@ impl Session {
                     stack.serving,
                     &dt,
                     solar::strip_one_try_bit(flags),
-                )?;
+                )?
+                .with_native_sources(
+                    stack.delta_cfg,
+                    self.ctx.leb_files(),
+                    crate::events::EVENT_READS,
+                );
                 solar::sol_eclipse_where_sealed(&bound, jd)
             });
         }

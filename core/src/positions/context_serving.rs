@@ -498,6 +498,15 @@ impl BoundProvider<'_> {
         }
     }
 
+    /// Whether [`Self::nutation_at`] reads one table between two TT days.
+    fn nutation_covers(&self, start: f64, end: f64) -> bool {
+        match self {
+            Self::Composite(index) => index.nutation_covers(start, end),
+            Self::Tiered(index) => index.nutation_covers(start, end),
+            Self::WithCenters(index, _) => index.nutation_covers(start, end),
+        }
+    }
+
     /// Stored nutation in radians at TT JD, selected by the same provider.
     fn nutation_at(&self, jd: f64) -> Result<(f64, f64)> {
         match self {
@@ -2065,7 +2074,6 @@ pub fn with_shared_calc_engine_at_entry<R>(
             let site = observer
                 .map(|observer| (observer.lon_deg(), observer.lat_deg(), observer.height_m()));
             let to_tt = |jd| Ok(jd + deltat_with_config(jd, stack.delta_cfg)?);
-            let rotation = |tt, ut| crate::erfa::c2t06a(tt, ut, 0.0, 0.0);
             let compute = |tt: f64, id: i32, flags: i32| {
                 if flags & crate::constants::FLG_TOPOCTR != 0 {
                     match positions::resolve_topo_request(flags, id, site, None)? {
@@ -2104,7 +2112,7 @@ pub fn with_shared_calc_engine_at_entry<R>(
                                 id,
                                 flags,
                                 (lon_deg, lat_deg, height_m),
-                                &rotation,
+                                super::serving::SiteRotation::native(),
                                 false,
                                 &ut1_at,
                                 if flags & crate::constants::FLG_SPEED != 0 {
