@@ -800,8 +800,8 @@ pub const SOLAR_MAXIMUM_TOLERANCE_DAYS: f64 = 1e-8;
 /// Whether files certainly serve every read of an event of `body`, which may
 /// then leave out the reads whose values it does not need.
 ///
-/// Every file holding the Sun, the Moon, a planet or `body` must qualify; the
-/// other ones are never read. Without any such file the positions come from
+/// Every file holding the Sun, the Moon, a planet, `body` or a nutation table
+/// must qualify; the other ones are never read. Without any such file the positions come from
 /// another source, which this does not judge.
 /// See [`crate::leb::LebFile::serves_every_read`].
 pub(crate) fn files_serve_every_read(
@@ -816,7 +816,8 @@ pub(crate) fn files_serve_every_read(
             serves_earth |= index.has_body(EARTH);
             let is_read = (SUN..=PLUTO)
                 .chain([EARTH, body])
-                .any(|id| index.has_body(id));
+                .any(|id| index.has_body(id))
+                || index.section(crate::leb::SECTION_NUTATION).is_some();
             !is_read || file.serves_every_read(requested_reads)
         })
     }) && serves_earth

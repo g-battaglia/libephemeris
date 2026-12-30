@@ -890,6 +890,42 @@ fn a_gap_between_two_nutation_tables_is_reported() {
     assert_eq!(failures, 25);
 }
 
+/// A file without bodies can still be the one whose nutation is read.
+#[test]
+fn a_short_nutation_table_before_the_core_file_is_reported() {
+    const TABLE_END: f64 = 2_460_409.3;
+    let core = std::fs::read(leb_path()).unwrap();
+    let index = FileIndex::decode(&core).unwrap();
+    let table = index.section(SECTION_NUTATION).unwrap().offset() as usize;
+    let mut nutation_only = core.clone();
+    nutation_only[12..16].copy_from_slice(&0_u32.to_le_bytes());
+    nutation_only[table + 8..table + 16].copy_from_slice(&TABLE_END.to_le_bytes());
+    let mut context = EphemerisContext::new().with_mode(ProviderMode::SealedLeb);
+    for (label, bytes) in [("nutation", nutation_only), ("core", core)] {
+        context.attach_leb_file(LebFile::from_bytes(label.into(), bytes).unwrap());
+    }
+    let runtime = Runtime::from_context(context);
+    runtime.set_iers_delta_t_enabled(Some(false));
+    let session = runtime.session().unwrap();
+    let site = [-96.8, 32.8, 0.0];
+
+    // The Moon of the last contact lies after the end of the table.
+    let search = || session.sol_eclipse_when_loc(2_460_400.0, site, FLG_SWIEPH, false);
+    let error = search().unwrap_err();
+    assert!(
+        matches!(error, Error::EclipseSearchExhausted { .. }),
+        "{error:?}"
+    );
+    // A recorded calculation leaves nothing out, so it gives the reference.
+    assert_eq!(trace::capture_events(search).0.unwrap_err(), error);
+    for days_before_end in [0.0009, 0.004, 0.1] {
+        let circumstances =
+            || session.sol_eclipse_how(TABLE_END - days_before_end, site, FLG_SWIEPH);
+        let (complete, _) = trace::capture_events(circumstances);
+        assert_eq!(circumstances().unwrap(), complete.unwrap());
+    }
+}
+
 /// Retained rows stay in the working budget while the next one is read.
 #[test]
 fn an_accepted_image_leaves_room_for_the_retained_rows() {

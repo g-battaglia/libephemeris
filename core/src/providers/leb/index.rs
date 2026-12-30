@@ -3035,6 +3035,17 @@ impl<'a> CompositeIndex<'a> {
         batch_eval_epochs(epochs, |epoch| self.eval_body_any_two_part(body_id, epoch))
     }
 
+    /// Whether the table read by [`Self::eval_nutation`] holds every TT Julian
+    /// day between `start` and `end`.
+    pub(crate) fn nutation_covers(&self, start: f64, end: f64) -> bool {
+        self.nutation_at.is_some_and(|position| {
+            let (index, bytes) = self.entries.get(position);
+            index
+                .nutation_table(bytes)
+                .is_ok_and(|(_, table)| table.jd_start <= start && end <= table.jd_end)
+        })
+    }
+
     /// Nutation pair from the first constituent carrying usable data.
     /// No carrier is [`Error::LebCorrupt`].
     pub fn eval_nutation(&self, jd: f64) -> Result<(f64, f64)> {
@@ -3410,6 +3421,22 @@ impl<'a> TieredIndex<'a> {
             what: format!("LEB tiered nutation (no coverage at JD {jd})"),
             offset: 0,
         })
+    }
+
+    /// Whether one table serves [`Self::eval_nutation`] for every TT Julian day
+    /// between `start` and `end`: two of them may leave a gap.
+    pub(crate) fn nutation_covers(&self, start: f64, end: f64) -> bool {
+        self.tiers
+            .iter()
+            .filter(|(_, composite)| composite.has_nutation())
+            .find(|(_, composite)| {
+                let (tier_start, tier_end) = composite.jd_range();
+                tier_start <= end && start <= tier_end
+            })
+            .is_some_and(|(_, composite)| {
+                let (tier_start, tier_end) = composite.jd_range();
+                tier_start <= start && end <= tier_end && composite.nutation_covers(start, end)
+            })
     }
 
     /// Exact nutation derivative from the date-selected tier, radians/TT day.

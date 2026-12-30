@@ -498,6 +498,15 @@ impl BoundProvider<'_> {
         }
     }
 
+    /// Whether [`Self::nutation_at`] reads one table between two TT days.
+    fn nutation_covers(&self, start: f64, end: f64) -> bool {
+        match self {
+            Self::Composite(index) => index.nutation_covers(start, end),
+            Self::Tiered(index) => index.nutation_covers(start, end),
+            Self::WithCenters(index, _) => index.nutation_covers(start, end),
+        }
+    }
+
     /// Stored nutation in radians at TT JD, selected by the same provider.
     fn nutation_at(&self, jd: f64) -> Result<(f64, f64)> {
         match self {

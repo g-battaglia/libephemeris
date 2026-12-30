@@ -23,6 +23,8 @@
 - Apply the same rule to the rate samples of topocentric, rise/set, occultation
   and local eclipse positions: a gap between the nutation of two files is reported
   as before. A heliacal search over JPL kernels, or without files, is complete too.
+- Include every file with a nutation table in that rule, also one without bodies,
+  and ask the table that is really read whether it covers the whole interval.
 - Let `frames_fit_limits()` count the rows and frames that stay retained while the
   next one is read, so an accepted file never exhausts its working budget.
 - Do not let readers of one busy allocation domain use up the decode permits of

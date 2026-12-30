@@ -2964,6 +2964,9 @@ pub fn serving_channel_gate<P: StateProvider>(provider: &P, body_id: i32) -> Res
 /// The files behind a stored serving, with the answers already obtained.
 pub(super) struct StoredFiles<'a> {
     files: &'a [crate::leb::LebFile],
+    /// Whether the nutation table that the provider selects holds every TT day
+    /// between two ones.
+    nutation_covers: &'a dyn Fn(f64, f64) -> bool,
     /// Whether every read of the Sun, the Moon and the planets succeeds.
     planets: std::cell::Cell<Option<bool>>,
     /// The same with one further body.
@@ -2971,9 +2974,13 @@ pub(super) struct StoredFiles<'a> {
 }
 
 impl<'a> StoredFiles<'a> {
-    fn new(files: &'a [crate::leb::LebFile]) -> Self {
+    fn new(
+        files: &'a [crate::leb::LebFile],
+        nutation_covers: &'a dyn Fn(f64, f64) -> bool,
+    ) -> Self {
         Self {
             files,
+            nutation_covers,
             planets: Default::default(),
             with_body: Default::default(),
         }
@@ -2983,16 +2990,7 @@ impl<'a> StoredFiles<'a> {
         use crate::constants::PLUTO;
         /// Reads saved by one event search without rates.
         const RATE_READS: usize = 100;
-        // One file must cover the whole span: two may leave a gap between them.
-        let nutation_is_continuous = self.files.iter().any(|file| {
-            file.index().is_ok_and(|index| {
-                let header = index.header();
-                index.section(crate::leb::SECTION_NUTATION).is_some()
-                    && header.jd_start() <= start
-                    && end <= header.jd_end()
-            })
-        });
-        if !nutation_is_continuous {
+        if !(self.nutation_covers)(start, end) {
             return false;
         }
         let ask = || crate::events::files_serve_every_read(self.files, body_id, RATE_READS);
@@ -3063,7 +3061,7 @@ impl<'a, P> SealedServing<'a, P> {
             stored_files: self
                 .stored_files
                 .as_ref()
-                .map(|stored| StoredFiles::new(stored.files)),
+                .map(|stored| StoredFiles::new(stored.files, stored.nutation_covers)),
             rate_policy: RatePolicy::Sampled,
             owned_apparent_id: None,
             output_motion: OutputMotionCapture::default(),
@@ -3104,10 +3102,14 @@ impl<'a, P> SealedServing<'a, P> {
         }
     }
 
-    /// Name every file behind the provider and its nutation, so that a caller
-    /// may leave out rate samples that certainly succeed.
-    pub(crate) fn over_files(mut self, files: &'a [crate::leb::LebFile]) -> Self {
-        self.stored_files = Some(StoredFiles::new(files));
+    /// Name every file behind the provider, and the coverage of its nutation, so
+    /// that a caller may leave out rate samples that certainly succeed.
+    pub(crate) fn over_files(
+        mut self,
+        files: &'a [crate::leb::LebFile],
+        nutation_covers: &'a dyn Fn(f64, f64) -> bool,
+    ) -> Self {
+        self.stored_files = Some(StoredFiles::new(files, nutation_covers));
         self
     }
 
@@ -3143,7 +3145,7 @@ impl<'a, P> SealedServing<'a, P> {
             stored_files: self
                 .stored_files
                 .as_ref()
-                .map(|stored| StoredFiles::new(stored.files)),
+                .map(|stored| StoredFiles::new(stored.files, stored.nutation_covers)),
             output_motion: OutputMotionCapture::default(),
             rate_policy: self.rate_policy,
             owned_apparent_id: token,
