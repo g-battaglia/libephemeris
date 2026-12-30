@@ -1,5 +1,12 @@
 # Migrating to LibEphemeris 5
 
+## From Python 5.0 and Rust core 2.0
+
+No data migration is needed. The default indexed cache is now 3 MiB; set
+`leb_limits.cache_bytes` explicitly to retain a different budget. Rust hosts
+that protect a runtime with an additional lock can wrap the entire critical
+section in `config::with_deferred_warnings` so logging occurs after unlocking.
+
 ## From Python 4 and Rust core 1
 
 - Use `jpl` for the native SPK reader. `skyfield` remains accepted in the

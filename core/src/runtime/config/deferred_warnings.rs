@@ -13,7 +13,9 @@ use std::cell::{Cell, RefCell};
 /// One rendered warning, and the function that logs it under the target and
 /// module path of its own module.
 struct Warning {
+    /// Rendered text, also used to detect reentrant delivery.
     message: String,
+    /// Original logging site, preserving the host's target filters.
     log: fn(&str),
 }
 
@@ -32,10 +34,12 @@ thread_local! {
 /// guards are released first. A nested scope leaves emission to the outer one.
 #[must_use = "warnings are emitted as soon as the scope is dropped"]
 pub(crate) struct DeferredWarnings {
+    /// Only the outermost scope drains this thread's queue.
     owns_queue: bool,
 }
 
 impl DeferredWarnings {
+    /// Start a queue or join the one already active on this thread.
     pub(crate) fn begin() -> Self {
         let owns_queue = PENDING.with_borrow_mut(|pending| {
             let is_outermost = pending.is_none();
@@ -126,6 +130,7 @@ mod tests {
         static LOGGED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     }
 
+    /// Record a delivered warning without installing a process-wide logger.
     fn record(message: &str) {
         LOGGED.with_borrow_mut(|logged| logged.push(message.into()));
     }
@@ -156,6 +161,25 @@ mod tests {
             assert!(LOGGED.take().is_empty());
         }
         assert_eq!(LOGGED.take(), ["second", "third"]);
+    }
+
+    /// The public adapter scope delays delivery even on an acquisition error.
+    #[test]
+    fn adapter_lock_is_released_before_reporting_an_error() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let result = crate::config::with_deferred_warnings(|| {
+            let _guard = LOCK.lock().unwrap();
+            crate::config::with_deferred_warnings(|| {
+                warn_or_defer("optional".into(), |message| {
+                    let _reentered = LOCK.try_lock().expect("adapter still locked");
+                    record(message);
+                });
+            });
+            assert!(LOGGED.take().is_empty());
+            Err::<(), _>("unavailable")
+        });
+        assert_eq!(result, Err("unavailable"));
+        assert_eq!(LOGGED.take(), ["optional"]);
     }
 
     #[test]

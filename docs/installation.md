@@ -1,7 +1,7 @@
 # Installation
 
-Python requires **3.12+**. This stable preparation uses Python `5.0.0` and Rust
-core `2.0.0` with base data and harmonics `1.0.0`. These instructions do not imply that the packages have already
+Python requires **3.12+**. This stable preparation uses Python `5.1.0` and Rust
+core `2.1.0` with base data and harmonics `1.0.0`. These instructions do not imply that the packages have already
 been published to PyPI or crates.io; those are separate maintainer actions.
 
 ## Python wheel
@@ -9,7 +9,7 @@ been published to PyPI or crates.io; those are separate maintainer actions.
 After publication, select v5 explicitly:
 
 ```sh
-python -m pip install "libephemeris==5.0.0"
+python -m pip install "libephemeris==5.1.0"
 ```
 
 Before publication, install a locally built wheel using the instructions below.
@@ -56,7 +56,7 @@ After registry publication:
 
 ```toml
 [dependencies]
-libephemeris-core = { version = "2.0.0", features = ["bundled-data", "analytical"] }
+libephemeris-core = { version = "2.1.0", features = ["bundled-data", "analytical"] }
 ```
 
 Before publication, use `path = "/path/to/libephemeris/core"` instead of the
@@ -74,7 +74,7 @@ compiler for Zstandard. From the repository root:
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python maturin==1.9.4
 .venv/bin/maturin build --release --locked --interpreter .venv/bin/python --out dist
-uv pip install --python .venv/bin/python dist/libephemeris-5.0.0-*.whl
+uv pip install --python .venv/bin/python dist/libephemeris-5.1.0-*.whl
 cargo build --locked -p libephemeris-core --release
 ```
 

@@ -5,7 +5,7 @@
   <a href="https://pypi.org/project/libephemeris/"><img src="https://img.shields.io/pypi/pyversions/libephemeris.svg" alt="Python versions"></a>
   <a href="https://pepy.tech/project/libephemeris"><img src="https://static.pepy.tech/badge/libephemeris/month" alt="Monthly downloads"></a>
   <a href="https://pepy.tech/project/libephemeris"><img src="https://static.pepy.tech/personalized-badge/libephemeris?period=total&units=INTERNATIONAL_SYSTEM&left_color=GREY&right_color=BLUE&left_text=downloads/total" alt="Total downloads"></a>
-  <a href="https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/COPYING"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
 </p>
 
 **High-precision astronomical and astrological ephemerides for Python and Rust.**
@@ -17,7 +17,7 @@ and computes both geometric and apparent positions.
 Find the Moon’s ecliptic longitude, track a planet’s motion in right ascension
 and declination, or calculate sunrise and sunset for a specific location.
 
-[Python quick start](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/installation.md#first-python-calculation) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/rust.md#first-calculation) · [Documentation](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/README.md) · [Migrating to Python 5.0 / Rust 2.0](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/MIGRATION.md)
+[Python quick start](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/installation.md#first-python-calculation) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/rust.md#first-calculation) · [Documentation](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/README.md) · [Migrating to Python 5.0 / Rust 2.0](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/MIGRATION.md)
 
 ## Calculate planetary positions in Python
 
@@ -66,14 +66,14 @@ cusps, angles = ephe.houses(jd_ut1, 41.9028, 12.4964, b"P")
 print(f"Ascendant: {angles[0]:.4f}°   Midheaven: {angles[1]:.4f}°")
 ```
 
-[Compare tropical and Lahiri sidereal longitudes](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/offline-chart.md)
+[Compare tropical and Lahiri sidereal longitudes](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/offline-chart.md)
 using separate calculation contexts.
 
 ## Astronomy and astrology guides
 
-- [Python API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/python.md) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/rust.md) · [Scientific references](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/sources.md) · [Precision and coverage](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/data.md#validation-against-jpl-ephemerides) · [Benchmarks](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/tools/bench/README.md)
-- [English manual](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/README.md) · [Manuale italiano](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/it/README.md) — houses, lunar nodes, fixed stars, eclipses and local sky events.
-- [Python cookbook](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/en/15-cookbook.md) · [Command-line tools](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/docs/cli.md) · [Changelog](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/CHANGELOG.md)
+- [Python API](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/python.md) · [Rust API](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/rust.md) · [Scientific references](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/sources.md) · [Precision and coverage](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/data.md#validation-against-jpl-ephemerides) · [Benchmarks](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/tools/bench/README.md)
+- [English manual](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/beginners-manual/en/README.md) · [Manuale italiano](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/beginners-manual/it/README.md) — houses, lunar nodes, fixed stars, eclipses and local sky events.
+- [Python cookbook](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/beginners-manual/en/15-cookbook.md) · [Command-line tools](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/docs/cli.md) · [Changelog](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/CHANGELOG.md)
 
 ## How Kerykeion uses LibEphemeris
 
@@ -92,9 +92,9 @@ Prefer an HTTP API for a mobile app, SaaS product or closed-source application?
 
 ## License
 
-LibEphemeris is distributed under the [AGPL-3.0](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/COPYING).
-See [third-party notices](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/THIRD_PARTY_NOTICES.md),
-[manual licensing](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/beginners-manual/README.md#provenance-and-license),
-[contributing](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/CONTRIBUTING.md) and the
-[CLA](https://github.com/g-battaglia/libephemeris/blob/python-v5.0.0/CLA.md).
+LibEphemeris is distributed under the [AGPL-3.0](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/COPYING).
+See [third-party notices](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/THIRD_PARTY_NOTICES.md),
+[manual licensing](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/beginners-manual/README.md#provenance-and-license),
+[contributing](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/CONTRIBUTING.md) and the
+[CLA](https://github.com/g-battaglia/libephemeris/blob/python-v5.1.0/CLA.md).
 For private licensing, contact [Giacomo Battaglia](mailto:kerykeion.astrology@gmail.com).

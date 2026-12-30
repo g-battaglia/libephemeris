@@ -134,6 +134,18 @@ enum SessionResources {
     All,
 }
 
+/// Deliver this thread's acquisition warnings after `operation` returns.
+///
+/// An adapter that serializes session acquisition should take and release its
+/// own locks **inside** this closure. A host logger can then safely reenter the
+/// adapter. Nested calls queue warnings in order until the outermost scope
+/// returns, including on an `Err` result. Unwinding drops the pending queue.
+/// A returned value must not retain a lock needed by the logger.
+pub fn with_deferred_warnings<T>(operation: impl FnOnce() -> T) -> T {
+    let _warnings = deferred_warnings::DeferredWarnings::begin();
+    operation()
+}
+
 /// Look at the data a calculation would use without reporting an optional LEB
 /// that cannot be opened.
 ///

@@ -1,5 +1,16 @@
 # LibEphemeris release notes
 
+## Python 5.1.0 / Rust core 2.1.0
+
+Position and event searches avoid redundant calculations. Indexed readers
+retain compact coefficient frames and default to a 3 MiB cache instead of
+8 MiB. The bundled image uses 512 KiB. Existing explicit budgets remain valid.
+The published data and harmonics crates stay at 1.0.0.
+
+Rust adapters can check file and trace eligibility before skipping reads and
+use `config::with_deferred_warnings` to keep host loggers outside their locks.
+See the [changelog](CHANGELOG.md) for the full safeguards and API additions.
+
 ## Python 5.0.0 / Rust core 2.0.0
 
 `auto` can now return embedded DE441-H1 planetary positions when no local

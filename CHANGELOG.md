@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## 5.1.0 (Python) · 2.1.0 (Rust core)
+
+- Add `config::with_deferred_warnings()` so adapters can deliver acquisition
+  warnings after releasing their own locks, even if a logger reenters them.
 
 - Remove work that was computed and then discarded or repeated in positions,
   houses, stars, eclipses, rise/set and stored-coefficient reads. Positions,
